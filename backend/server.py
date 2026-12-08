@@ -125,22 +125,35 @@ async def public_url(url: str) -> bool:
         return False
 
 
-async def search_web(query: str) -> list[dict]:
+async def search_web(query: str, job: Job | None = None) -> list[dict]:
     from ddgs import DDGS
 
-    def run():
+    def run(backend):
         with DDGS(timeout=8) as search:
-            return list(search.text(query, max_results=3, backend="duckduckgo"))
+            return list(search.text(query, max_results=3, backend=backend))
 
-    results = await asyncio.wait_for(asyncio.to_thread(run), timeout=12)
-    sources = []
-    for item in results[:3]:
-        url = item.get("href", "")
-        if await public_url(url):
-            sources.append({"index": len(sources) + 1,
-                            "title": str(item.get("title", "Untitled"))[:200],
-                            "url": url, "text": str(item.get("body", ""))[:1200]})
-    return sources
+    # DuckDuckGo stays primary. Do not bypass challenges: try a declared
+    # public-search fallback instead. Exclude engines returning opaque relative
+    # redirect links: source URLs must remain independently inspectable.
+    for backend in ("duckduckgo", "yahoo,wikipedia"):
+        if backend != "duckduckgo" and job:
+            await emit(job, "status", message="DuckDuckGo is unavailable; trying Yahoo/Wikipedia search fallback…")
+        try:
+            results = await asyncio.wait_for(asyncio.to_thread(run, backend), timeout=12)
+        except Exception:
+            continue
+        sources = []
+        seen = set()
+        for item in results[:3]:
+            url = item.get("href", "")
+            if isinstance(url, str) and len(url) <= 2048 and url not in seen and await public_url(url):
+                seen.add(url)
+                sources.append({"index": len(sources) + 1,
+                                "title": str(item.get("title", "Untitled"))[:200],
+                                "url": url, "text": str(item.get("body", ""))[:1200]})
+        if sources:
+            return sources
+    return []
 
 
 async def read_pages(sources: list[dict]):
@@ -251,15 +264,20 @@ async def generate(job: Job, manager: "QueueManager"):
             query = await rewrite_query(client, payload.messages[-1].content)
             await emit(job, "status", message="Searching DuckDuckGo…")
             try:
-                sources = await search_web(query)
+                sources = await search_web(query, job)
+                if not sources:
+                    await emit(job, "status", message="Web search returned no usable sources; this answer cannot be verified against retrieved evidence.")
             except Exception:
                 await emit(job, "status", message="Web search is unavailable; retrieved sources cannot verify this answer.")
-            if sources and payload.deep_read and not manager.heavy_load:
+            browser_disabled = os.getenv("BROWSER_AVAILABLE", "unknown") == "0"
+            if sources and payload.deep_read and not manager.heavy_load and not browser_disabled:
                 await emit(job, "status", message="Reading top web pages with Chromium…")
                 try:
                     await asyncio.wait_for(read_pages(sources), timeout=40)
                 except Exception:
                     await emit(job, "status", message="Page reading is unavailable; using search excerpts.")
+            elif sources and payload.deep_read and browser_disabled:
+                await emit(job, "status", message="Chromium is unavailable on this host; using search excerpts.")
             elif sources and payload.deep_read:
                 await emit(job, "status", message="Heavy load: using search excerpts to keep the queue moving.")
         await emit(job, "sources", sources=[{k: s[k] for k in ("index", "title", "url")} for s in sources])
@@ -419,10 +437,12 @@ async def health():
             ready = response.status_code == 200
     except httpx.HTTPError:
         pass
+    browser_available = os.getenv("BROWSER_AVAILABLE", "unknown")
     return {"status": "ok" if ready else "degraded", "model_ready": ready,
             "queue_size": len(manager.pending), "active_jobs": int(manager.active_id is not None),
             "heavy_load": manager.heavy_load,
-            "mode": "fast_search" if manager.heavy_load else "full_browser",
+            "mode": "fast_search" if manager.heavy_load or browser_available == "0" else "full_browser",
+            "browser_available": {"1": True, "0": False}.get(browser_available),
             "estimated_job_sec": round(manager.average_seconds), "model": MODEL_NAME}
 
 

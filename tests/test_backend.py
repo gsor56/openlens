@@ -103,9 +103,17 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         await self.started.wait()
         second = (await self.client.post("/enqueue", json=self.payload(1), headers=headers)).json()
         self.assertEqual((await self.client.get("/stream/" + second["job_id"])).status_code, 401)
-        with patch.object(server, "HEARTBEAT", 0.02):
+        heartbeat_seen = asyncio.Event()
+        original_position = server.manager.position
+        def observe_heartbeat(job):
+            position = original_position(job)
+            heartbeat_seen.set()
+            return position
+        with patch.object(server, "HEARTBEAT", 0.02), patch.object(server.manager, "position", observe_heartbeat):
             task = asyncio.create_task(self.client.get("/stream/" + second["job_id"], headers=headers))
-            await asyncio.sleep(0.2)
+            # Wait for the actual heartbeat path, not a wall-clock scheduling
+            # guess that becomes flaky while browsers/builds saturate the CPU.
+            await asyncio.wait_for(heartbeat_seen.wait(), timeout=10)
             self.gate.set()
             response = await task
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
@@ -198,6 +206,47 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             responses = await asyncio.gather(*(self.client.get("/stream/" + ticket["job_id"]) for ticket in [first] + tickets))
             self.assertIn("Heavy load: using search excerpts", responses[1].text)
             reader.assert_not_awaited()
+
+    async def test_ddg_failure_uses_declared_search_fallback_and_filters_sources(self):
+        import ddgs
+        called = []
+        class Search:
+            def __init__(self, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def text(self, query, **kwargs):
+                called.append(kwargs["backend"])
+                if kwargs["backend"] == "duckduckgo":
+                    raise RuntimeError("Search blocked")
+                return [{"href": "http://127.0.0.1/", "title": "Blocked", "body": "private"},
+                        {"href": "https://example.com/", "title": "Example", "body": "public"},
+                        {"href": "https://example.com/", "title": "Duplicate", "body": "public"}]
+        job = server.Job("test", "owner", "ip", server.EnqueueRequest(**self.payload(0)))
+        async def allowed(url):
+            return url == "https://example.com/"
+        with patch.object(ddgs, "DDGS", Search), patch.object(server, "public_url", allowed):
+            result = await server.search_web("query", job)
+        self.assertEqual(called, ["duckduckgo", "yahoo,wikipedia"])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["url"], "https://example.com/")
+        self.assertIn("Yahoo/Wikipedia", (await job.events.get())["message"])
+
+    async def test_both_search_engines_fail_without_fabricated_sources(self):
+        import ddgs
+        class Search:
+            def __init__(self, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def text(self, *args, **kwargs):
+                raise RuntimeError("Unavailable")
+        with patch.object(ddgs, "DDGS", Search):
+            self.assertEqual(await server.search_web("query"), [])
 
 
 if __name__ == "__main__":

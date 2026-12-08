@@ -12,6 +12,7 @@ export OPENBLAS_NUM_THREADS=1
 # Only our local cloudflared reaches loopback: accepting its visitor header is
 # safe here and avoids treating every public visitor as the same localhost IP.
 export TRUST_CLOUDFLARE_HEADERS=1
+if [[ -f runtime/browser-ready ]]; then export BROWSER_AVAILABLE=1; else export BROWSER_AVAILABLE=0; fi
 mkdir -p runtime/logs
 [[ -f runtime/install-complete ]] || { echo 'Run bash backend/install.sh first'; exit 1; }
 [[ -f backend/server.py ]] || { echo 'backend/server.py is missing'; exit 1; }
@@ -44,7 +45,7 @@ watch() {
 # Never exceed 2 slots or remove --no-mmap under the 4 GB memory ceiling.
 watch llama llama.cpp/build/bin/llama-server -m models/model.gguf \
   --host 127.0.0.1 --port 8080 -t 2 -c 4096 --parallel 1 \
-  --cache-type-k q8_0 --cache-type-v q8_0 -fa on --no-mmap & PIDS+=("$!")
+  --cache-type-k q8_0 --cache-type-v q8_0 -fa on --load-mode none & PIDS+=("$!")
 watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers & PIDS+=("$!")
 watch status .venv/bin/python backend/status.py & PIDS+=("$!")
 TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-${CLOUDFLARED_TOKEN:-}}"

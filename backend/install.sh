@@ -4,6 +4,10 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 mkdir -p runtime/bin runtime/logs models
+mkdir -p runtime/tmp
+export TMPDIR="$ROOT/runtime/tmp"
+export TMP="$TMPDIR"
+export TEMP="$TMPDIR"
 exec > >(tee -a runtime/logs/install.log) 2>&1
 export PATH="$ROOT/runtime/bin:$ROOT/.venv/bin:$PATH"
 export PLAYWRIGHT_BROWSERS_PATH="$ROOT/runtime/browsers"
@@ -67,7 +71,7 @@ fi
 if [[ "$(id -u)" == 0 ]]; then
   .venv/bin/python -m playwright install --with-deps chromium
 else
-  .venv/bin/python -m playwright install chromium
+  .venv/bin/python -m playwright install chromium --only-shell
   # The Node egg lacks some Chromium system libraries. Extract distro packages
   # into runtime/sysroot without root or changing the container's OS.
   if command -v apt >/dev/null && command -v dpkg-deb >/dev/null; then

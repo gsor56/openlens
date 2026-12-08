@@ -39,7 +39,7 @@ def snapshot():
             memory = next((line.split(':', 1)[1].strip() for line in (entry / 'status').read_text().splitlines() if line.startswith('VmRSS:')), None)
             item = {"kind": kind, "pid": int(entry.name), "rss": memory}
             if kind == 'llama':
-                item['no_mmap'] = '--no-mmap' in args
+                item['no_mmap'] = ('--no-mmap' in args or '--load-mode none' in args)
                 item['parallel_one'] = '--parallel 1' in args
                 item['context_4096'] = '-c 4096' in args
             processes.append(item)

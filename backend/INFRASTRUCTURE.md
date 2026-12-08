@@ -41,18 +41,19 @@ the install log. A successful Chromium check creates `runtime/browser-ready`.
 Failure does not prove live page reading works: inspect the log and test a real
 web-grounded query before declaring browser readiness.
 
-`start.sh` supervises three services, restarting a failed process after three
-seconds. llama-server is reachable only at `127.0.0.1:8080`; FastAPI listens at
+`start.sh` supervises three application services and a small diagnostic sampler,
+restarting a failed process after three seconds. llama-server is reachable only
+at `127.0.0.1:8080`; FastAPI listens at
 loopback port 8000; cloudflared provides HTTPS. The API runs one uvicorn worker
 with access logging disabled and does not trust arbitrary proxy headers.
 `TRUST_CLOUDFLARE_HEADERS=1` accepts the visitor IP only from the loopback
 cloudflared connection. Do not enable this setting with a publicly bound API.
 
 The model uses two CPU threads, a **single** inference slot, 4,096 tokens of
-context, q8 KV caches and `--no-mmap`. This resolves the original prompts'
+context, q8 KV caches and `--load-mode none` (the current equivalent of `--no-mmap`). This resolves the original prompts'
 conflicting `--parallel 1` / `--parallel 2` directives conservatively: llama.cpp
 can split total context across slots, and the FIFO application already runs only
-one generation at once. Never increase slots above two or remove `--no-mmap`
+one generation at once. Never increase slots above two or remove `--load-mode none` (the current equivalent of `--no-mmap`)
 without remeasuring memory and context behavior. Do not remove the backend's
 single Chromium lock or increase generation temperature above 0.2.
 

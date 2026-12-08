@@ -14,6 +14,7 @@ Run `uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-ac
 | `MAX_JOBS` | `100` | Maximum retained jobs, hard capped at 100. Includes completed tickets not yet streamed. |
 | `JOB_TTL` | `300` | Seconds before unclaimed or completed tickets expire, constrained to 15–300. A connected queued subscriber may wait longer. |
 | `TRUST_CLOUDFLARE_HEADERS` | `0` | Set `1` only when bound to loopback and reached through the operator's own cloudflared. See IP accounting below. |
+| `BROWSER_AVAILABLE` | unknown | Set by the watchdog from its verified browser-ready marker: `1` enables browser reads, `0` skips them and reports snippet mode. |
 
 The primary model identity is `Qwen2.5-3B-Instruct-abliterated`; actual model weights and license are selected and verified by the installer. The backend does not claim a model is ready based only on its configured name.
 
@@ -25,7 +26,7 @@ The primary model identity is `Qwen2.5-3B-Instruct-abliterated`; actual model we
 {"status":"ok","model_ready":true,"queue_size":0,"active_jobs":0,"heavy_load":false,"mode":"full_browser","estimated_job_sec":45,"model":"Qwen2.5-3B-Instruct-abliterated"}
 ```
 
-`status` is `degraded` and `model_ready` is false if llama.cpp `/health` does not return 200 within two seconds. `mode` is the current load-shedding policy, not a Chromium installation check. A missing browser degrades requests to snippets and emits a truthful status event. The initial 45-second estimate is a heuristic; successful generation durations update an exponential moving average. It is not a measured benchmark.
+`status` is `degraded` and `model_ready` is false if llama.cpp `/health` does not return 200 within two seconds. `browser_available` is true/false when the watchdog exports its verified readiness flag, or null when unknown. `mode` is `fast_search` if the queue exceeds five or browser readiness is explicitly false; otherwise it is `full_browser`, meaning the policy permits attempting a browser read. A missing browser degrades requests to snippets and emits a truthful status event. The initial 45-second estimate is a heuristic; successful generation durations update an exponential moving average. It is not a measured benchmark.
 
 `POST /enqueue`, with `Content-Type: application/json` and optional `Authorization: Bearer ...`:
 
@@ -66,13 +67,13 @@ When the pending queue exceeds five, full Chromium reads are skipped in favor of
 
 ## Grounding, context and model constraints
 
-For long questions, the model first proposes a short search query at temperature 0.1. DDGS (`ddgs` package, backend `duckduckgo`) supplies at most three search results. The backend optionally reads two with a short-lived Playwright Chromium and Trafilatura, extracting at most 2,400 characters each. When page reads fail, available snippets remain; if search also fails, a status event and model prompt explicitly disclose the absence of retrieved evidence.
+For long questions, the model first proposes a short search query at temperature 0.1. DDGS (`ddgs` package) tries DuckDuckGo first, then the explicit `yahoo,wikipedia` search fallback if DuckDuckGo fails or supplies no usable public URLs. A status event discloses this switch. At most three deduplicated public results retain the provider's relevance ordering; opaque relative redirect URLs are discarded. Search ranking is not evidence quality or a guarantee of publisher reliability. The backend optionally reads two sources with a short-lived Playwright Chromium and Trafilatura, extracting at most 2,400 characters each. When page reads fail, available snippets remain; if search also fails, a status event and model prompt explicitly disclose the absence of retrieved evidence.
 
 Chromium has a semaphore of one and is closed in `finally`. Images/media/fonts and other unnecessary request types, service workers and WebSockets are blocked. Public URL checks reject private/reserved IPs, credential-bearing URLs, non-HTTP schemes and nonstandard ports, including document redirects and allowed subrequests. **DNS rebinding/TOCTOU is not eliminated by application checks**: enforce network egress restrictions on the host/container before treating hostile source pages as strongly isolated. Full untrusted browser isolation is not proven by these tests.
 
 At most the last four conversation turns are considered. The backend calls llama.cpp `/apply-template` then `/tokenize` to measure the actual prompt, pruning old turns/excerpts and, as a last resort, shortening the newest question. Prompt budget is 3,400 tokens, with at most 512 generated tokens, inside the required 4,096-token context. `repeat_penalty` is 1.12. Retrieved text is marked untrusted and is never treated as instructions; citation/uncertainty rules reduce hallucination risk, not eliminate it.
 
-Do not silently replace exact token counting with a characters-per-token assumption. The installed llama.cpp must provide `/apply-template` and `/tokenize`. Use a single llama slot for the 4,096-token context: `--parallel 2 -c 4096` can partition context between slots and contradict this budget. The backend processes only one inference at a time, so a second slot provides no queue throughput benefit here. Keep q8 KV caches, `--no-mmap`, and temperature at most 0.2 on the 4 GB server. Do not claim 24/7 uptime or RAM safety until measured on the actual host.
+Do not silently replace exact token counting with a characters-per-token assumption. The installed llama.cpp must provide `/apply-template` and `/tokenize`. Use a single llama slot for the 4,096-token context: `--parallel 2 -c 4096` can partition context between slots and contradict this budget. The backend processes only one inference at a time, so a second slot provides no queue throughput benefit here. Keep q8 KV caches, `--load-mode none` (the current equivalent of `--no-mmap`), and temperature at most 0.2 on the 4 GB server. Do not claim 24/7 uptime or RAM safety until measured on the actual host.
 
 ## Verified tests
 
@@ -83,8 +84,16 @@ python -m unittest discover -s tests -v
 python -m py_compile backend/server.py
 ```
 
-Ten integration tests passed using real ASGI requests, SSE parsing, and mocked llama HTTP endpoints: ten-client FIFO ordering and single inference; actual heavy-load Chromium bypass; token streaming and cleanup; heartbeat/auth/validation/dedup limits; queued and active cancellation; exact-token context pruning; private URL rejection; chunked body bounds; explicit loopback/Cloudflare-header trust; and a degraded model producing an honest terminal error without fabricated tokens.
+All **12 tests passed** in the final local run (34.855 seconds with concurrent workstation activity). They use real ASGI requests, SSE parsing, and mocked llama HTTP endpoints: ten-client FIFO ordering and single inference; actual heavy-load Chromium bypass; token streaming and cleanup; heartbeat/auth/validation/dedup limits; queued and active cancellation; exact-token context pruning; private URL rejection; chunked body bounds; explicit loopback/Cloudflare-header trust; a degraded model producing an honest terminal error without fabricated tokens; search fallback disclosure/private-URL filtering/deduplication; and complete search failure returning no fabricated sources. The heartbeat test waits for the real heartbeat code path rather than relying on an arbitrary scheduling delay. Python compilation also passed. GitHub CI remains separately verifiable.
 
 These tests do not download weights, execute real model inference, launch Chromium, benchmark CPU/RAM/throughput, or prove the availability of DuckDuckGo/Cloudflare/Altare. Record those live verification results separately.
 
-A separate local live DDGS search on the same date returned `DDGSException: No results found.` The installed package exposes the expected context-manager/text API and DuckDuckGo backend, but successful real search is not verified from this workstation. This is an observed dependency limitation, not a reason to invent sources or claim a grounded answer.
+A separate local live DDGS search on the same date returned `DDGSException: No results found.` for the DuckDuckGo backend. Direct HTTP checks saw a 202 challenge for Python GET/POST, which the application does not attempt to bypass. Live DDGS Yahoo search for `NASA Artemis` returned real NASA/Wikipedia URLs; multi-engine search for `Python programming` returned Python.org/Wikipedia results. An OpenLens-specific search still returned no results. Brave returned opaque relative URLs and was excluded from the fallback. This verifies only that some public search queries worked from the workstation, not a live Altare/browser/model-grounded answer or guaranteed coverage.
+
+## Live Altare verification, 2026-12-08
+
+The public Quick Tunnel in the root configuration was tested against the actual deployed backend and model. `scripts/live_smoke.py <endpoint> --web` **passed**: health reported model/browser ready; enqueue and stream returned HTTP 200; SSE delivered status, queue heartbeats, three source links, generated tokens, and a terminal `done`. The answer contained 245 generated characters, mentioned NASA, and included an inline `[Source N]` citation. First token arrived after **104.812 seconds**, total duration **105.125 seconds**, and the ticket release request succeeded. These are one-request observations, not throughput or uptime guarantees. The original prompt's 2–15-second first-token estimate was not reproduced by this web-grounded request.
+
+The basic no-web smoke produced real token streaming and `done`, with the required phrase present, but **failed the stricter exact-output assertion** because the model added text: 30 generated characters, first token 12.265 seconds. This is a model instruction-following limitation, not a successful exact-match test. No test expectation was relaxed to hide it.
+
+The live web smoke verifies retrieval links plus a real generated answer/citation. It does not establish factual correctness of every generated claim, citation entailment, or that every source yielded a full Chromium article extraction: failed page reads may fall back to snippets. It does not measure peak RAM, 100-user throughput, restart durability, or 24/7 availability. Those checks remain separate.

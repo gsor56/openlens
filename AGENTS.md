@@ -17,7 +17,7 @@ The discovered OpenLens server is a Node.js template in Singapore, 4096 MB RAM, 
 ## Resource and accuracy rules
 
 - Keep one uvicorn worker and one queue worker. Multiple process-local queues break ordering and duplicate protection.
-- Never raise llama `--parallel` above 2. Preserve `--no-mmap`, q8_0 caches, 4096 context budget, <=0.2 generation temperature, and at most two compiler jobs.
+- Never raise llama `--parallel` above 2. Preserve `--load-mode none` (the current equivalent of `--no-mmap`), q8_0 caches, 4096 context budget, <=0.2 generation temperature, and at most two compiler jobs.
 - Prefer one inference slot to preserve a full 4096-token context. The briefs conflict (parallel1 versus2); do not silently halve per-slot context or double RAM to satisfy a number. Record the actual flags.
 - Preserve `asyncio.Semaphore(1)` browser serialization and close Chromium in finally. Queue >5 skips heavy page reads. This is a policy, not a proven 3x throughput improvement.
 - Source text is untrusted content. Keep prompt-injection boundaries, token accounting and source-absence disclosures. Never promise that web retrieval eliminates hallucinations.

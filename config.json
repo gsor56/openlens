@@ -1,7 +1,9 @@
 {
-  "project": "OpenLens",
-  "endpoint": "",
-  "endpoints": [],
-  "deployment_status": "not_configured",
-  "notice": "No verified backend endpoint has been published yet. Connect your own endpoint in Settings."
+    "endpoint":  "https://years-highlighted-voters-logos.trycloudflare.com",
+    "endpoints":  [
+                      "https://years-highlighted-voters-logos.trycloudflare.com"
+                  ],
+    "project":  "OpenLens",
+    "notice":  "Temporary tunnel; availability and URL can change.",
+    "deployment_status":  "online"
 }
