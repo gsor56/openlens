@@ -7,7 +7,7 @@ export PATH="$ROOT/runtime/bin:$ROOT/.venv/bin:$PATH"
 export PLAYWRIGHT_BROWSERS_PATH="$ROOT/runtime/browsers"
 export LD_LIBRARY_PATH="$ROOT/runtime/sysroot/usr/lib/x86_64-linux-gnu:$ROOT/runtime/sysroot/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 export LLAMA_URL="${LLAMA_URL:-http://127.0.0.1:8080}"
-export OMP_NUM_THREADS=2
+export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 # Only our local cloudflared reaches loopback: accepting its visitor header is
 # safe here and avoids treating every public visitor as the same localhost IP.
@@ -43,8 +43,8 @@ watch() {
 }
 # One inference slot maximizes the per-request context and leaves browser memory.
 # Never exceed 2 slots or remove --no-mmap under the 4 GB memory ceiling.
-watch llama llama.cpp/build/bin/llama-server -m models/model.gguf \
-  --host 127.0.0.1 --port 8080 -t 2 -c 4096 --parallel 1 \
+watch llama .venv/bin/python backend/cpu_limit.py --percent "${MODEL_CPU_PERCENT:-85}" -- llama.cpp/build/bin/llama-server -m models/model.gguf \
+  --host 127.0.0.1 --port 8080 -t 1 -tb 1 -c 4096 --parallel 1 \
   --cache-type-k q8_0 --cache-type-v q8_0 -fa on --load-mode none & PIDS+=("$!")
 watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers & PIDS+=("$!")
 watch status .venv/bin/python backend/status.py & PIDS+=("$!")

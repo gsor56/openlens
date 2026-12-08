@@ -49,7 +49,7 @@ with access logging disabled and does not trust arbitrary proxy headers.
 `TRUST_CLOUDFLARE_HEADERS=1` accepts the visitor IP only from the loopback
 cloudflared connection. Do not enable this setting with a publicly bound API.
 
-The model uses two CPU threads, a **single** inference slot, 4,096 tokens of
+The model uses one inference thread and one batch thread, an 85% single-core CPU budget, a **single** inference slot, 4,096 tokens of
 context, q8 KV caches and `--load-mode none` (the current equivalent of `--no-mmap`). This resolves the original prompts'
 conflicting `--parallel 1` / `--parallel 2` directives conservatively: llama.cpp
 can split total context across slots, and the FIFO application already runs only
@@ -124,3 +124,7 @@ only the hosting control plane can do that.
 - [Files API](https://docs.altare.gg/altare-api/files)
 - [Node.js image definition](https://github.com/pelican-eggs/yolks/blob/master/nodejs/20/Dockerfile)
 - [Model repository and upstream license](https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF)
+
+## Model CPU budget
+
+The user's latest preference is lower normal-chat CPU use. The default runtime now uses `-t 1 -tb 1`, OMP_NUM_THREADS=1 and `backend/cpu_limit.py --percent 85`. The limiter meters Linux `/proc` process CPU time with a small token bucket and SIGSTOP/SIGCONT on its child group. It is not a container-wide hard quota: the API, search libraries, browser and tunnel remain outside it. It may slow generation, and browser work can still raise total CPU above normal-chat observations. MODEL_CPU_PERCENT is clamped to 10–90. Always resume before terminating a paused child. `runtime/status.json` includes cgroup cpu.stat and per-service CPU seconds for measurement.

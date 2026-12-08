@@ -32,16 +32,20 @@ def snapshot():
             continue
         try:
             args = (entry / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
-            if not any(label in args for label in ('llama-server', 'uvicorn backend.server:app', 'cloudflared tunnel')):
+            comm = (entry / 'comm').read_text().strip()
+            if not (comm == 'llama-server' or 'uvicorn backend.server:app' in args or 'cloudflared tunnel' in args or 'backend/cpu_limit.py' in args):
                 continue
             # Executable label and memory only; never persist arbitrary argv.
-            kind = 'llama' if 'llama-server' in args else ('api' if 'uvicorn' in args else 'tunnel')
+            kind = 'llama' if comm == 'llama-server' else ('cpu_limiter' if 'backend/cpu_limit.py' in args else ('api' if 'uvicorn' in args else 'tunnel'))
             memory = next((line.split(':', 1)[1].strip() for line in (entry / 'status').read_text().splitlines() if line.startswith('VmRSS:')), None)
             item = {"kind": kind, "pid": int(entry.name), "rss": memory}
+            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+            item['cpu_seconds'] = round((int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK'), 3)
             if kind == 'llama':
                 item['no_mmap'] = ('--no-mmap' in args or '--load-mode none' in args)
                 item['parallel_one'] = '--parallel 1' in args
                 item['context_4096'] = '-c 4096' in args
+                item['one_thread'] = '-t 1 ' in args and '-tb 1 ' in args
             processes.append(item)
         except (OSError, StopIteration):
             pass

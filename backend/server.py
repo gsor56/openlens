@@ -247,7 +247,13 @@ async def read_pages(sources: list[dict]):
 async def rewrite_query(client: httpx.AsyncClient, query: str) -> str:
     # Default does no second inference. It used to occupy the same constrained
     # CPU before every long-question search, then discard its KV prompt cache.
-    prepared = " ".join(query.split()[:24])[:200]
+    # Keep question content while dropping presentation instructions that make
+    # search engines treat phrases such as "cite source" as search keywords.
+    cleaned = re.sub(r"\b(?:please\s+)?(?:cite|include|provide|list)\s+(?:(?:your|the|reliable|web)\s+)?sources?\b[.!?]*", "", query, flags=re.I)
+    cleaned = re.sub(r"^(?:please\s+)?(?:search|browse|look up)(?:\s+(?:the\s+)?(?:web|internet))?(?:\s+for)?\s*[:,-]?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"^(?:what|who)\s+(?:is|are|was|were)\s+", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"[?!]+", " ", cleaned)
+    prepared = " ".join(cleaned.split()[:24])[:200] or " ".join(query.split()[:24])[:200]
     if not QUERY_REWRITE or len(query.split()) <= 6:
         return prepared
     try:

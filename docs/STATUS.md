@@ -1,6 +1,6 @@
 # OpenLens build status
 
-Updated 2026-12-08, 23:40 IST. Backend currently unavailable after restart; recovery checks below supersede earlier readiness observations.
+Updated 2026-12-08, 23:48 IST. Backend recovered; CPU-limited runtime and revised search verified live. The recovery results below supersede the earlier interruption.
 
 ## Verified deployment
 
@@ -47,3 +47,13 @@ Added a searchable Topics index and 25 separate useful topic outlines, clearly m
 At approximately 17:58 UTC, Altare accepted uploads of backend/server.py and backend/status.py and accepted a restart signal. Since then the prior Quick Tunnel returns Cloudflare 1033; Files API reads time out or return HTTP 502. Control-plane list/details still respond, but the sg-sgp03 node HTTPS address was unreachable from the workstation. Subsequent documented API start requests timed out (15 and 25 seconds), without a confirmed queued/started response. Root cause is unverified: do not claim either application failure or platform outage as established.
 
 New live speed, quality and CPU measurements are BLOCKED by this connectivity failure. Earlier successful health/model/browser results describe the previous runtime only. config.json reports recovering. No model swap, resource increase, reinstall, kill, token exposure or data deletion was attempted. Next agent: use the private control .env and documented Altare API to recheck node/file access, read bootstrap/tunnel/status, confirm the uploaded revision, publish the new tunnel, then run scripts/live_smoke.py ENDPOINT --web (fast default) and --web --deep-read separately. Verify greeting, exact model identity and a simple HTML request in a fresh chat. Do not claim success from mocked tests.
+
+## Recovered runtime and measured results, 18:17 UTC
+
+Altare API file access returned and the user reported the server back. Verified the uploaded optimized backend, then deployed the latest CPU-limited startup through the Files API and restarted. New public tunnel is https://smtp-collectors-throw-eos.trycloudflare.com; config.json updated after model-ready health passed. No root-cause claim is made for the prior outage.
+
+Per latest user request, normal-chat CPU is prioritized over maximum token speed: one inference thread, one batch thread, OMP_NUM_THREADS=1, model CPU budget85% of one core enforced by backend/cpu_limit.py. All original context/no-mmap/cache/queue guards remain. Runtime diagnostics show one llama process plus limiter/API/tunnel. Whole-container CPU averaged74.34% and83.27% over consecutive30second windows during the real greeting/identity/HTML/search test sequence. These averages do not establish an instantaneous peak limit, and optional Chromium work remains outside the model limiter. Memory snapshot3,018,260,480bytes, zeroOOM/OOMkill.
+
+Real HTTPS results: greeting13.343s; identity9.360s, namedQwen2.5-3B-Instruct-abliterated/AlibabaCloud without fakecitation; simpleHTML15.500s, validminimaldocumentwithHelloheading. DefaultliveNASAsearch27.984s,firsttoken27.281s,2realsources,correctexpansionwith[Source1]. Measuredsearchphase805ms,queryprep1ms,contextprep13ms,model-first-token21.818s. This compares with the earlier105.125s page-readingrequest, but is not an identical-workload benchmark because page reading now defaultsOFF. An intermediatefastcheckbeforequerycleanupfoundnosources andfailedgrounding; cleanupremovedcitationinstructionsfromsearchquery,andthefinalrequestretrievedsources. No test failure was hidden.
+
+See PERFORMANCE.json for exact metrics and phase values. All21localtests(19backend+2CPUbudget) pass; earlier9UIcapturechecks and25topicchecks pass. Live quality sampling demonstrates those particular answers improved; it does not eliminate hallucinations. The current site includes soft dynamicchat,individualdeletion,and25topicoutlines.

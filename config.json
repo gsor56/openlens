@@ -1,9 +1,9 @@
-﻿{
-    "endpoint":  "https://years-highlighted-voters-logos.trycloudflare.com",
-    "endpoints":  [
-                      "https://years-highlighted-voters-logos.trycloudflare.com"
-                  ],
-    "project":  "OpenLens",
-    "notice":  "Backend restart recovery in progress; previous tunnel is currently unavailable.",
-    "deployment_status":  "recovering"
+{
+  "endpoint": "https://smtp-collectors-throw-eos.trycloudflare.com",
+  "endpoints": [
+    "https://smtp-collectors-throw-eos.trycloudflare.com"
+  ],
+  "project": "OpenLens",
+  "notice": "Temporary tunnel; availability and URL can change.",
+  "deployment_status": "online"
 }

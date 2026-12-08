@@ -1,0 +1,137 @@
+﻿{
+    "checked_at":  "2026-12-08T18:17:30Z",
+    "model":  "Qwen2.5-3B-Instruct-abliterated",
+    "threads":  1,
+    "batch_threads":  1,
+    "model_cpu_budget_percent":  85,
+    "cpu_intervals":  [
+                          {
+                              "from":  "2026-12-08T18:16:19Z",
+                              "to":  "2026-12-08T18:16:49Z",
+                              "container_cpu_percent":  74.34
+                          },
+                          {
+                              "from":  "2026-12-08T18:16:49Z",
+                              "to":  "2026-12-08T18:17:19Z",
+                              "container_cpu_percent":  83.27
+                          }
+                      ],
+    "checks":  [
+                   {
+                       "check":  "greeting",
+                       "completed":  true,
+                       "first_token_sec":  13.062,
+                       "total_sec":  13.343,
+                       "sources":  0,
+                       "generated_chars":  34,
+                       "phases":  [
+                                      {
+                                          "phase":  "search_routing",
+                                          "search_skipped":  true
+                                      },
+                                      {
+                                          "phase":  "context_prepare",
+                                          "duration_ms":  7,
+                                          "excerpt_chars":  0
+                                      },
+                                      {
+                                          "phase":  "first_token",
+                                          "duration_ms":  10587,
+                                          "elapsed_ms":  10630
+                                      }
+                                  ]
+                   },
+                   {
+                       "check":  "identity",
+                       "completed":  true,
+                       "first_token_sec":  9.078,
+                       "total_sec":  9.36,
+                       "sources":  0,
+                       "generated_chars":  83,
+                       "phases":  [
+                                      {
+                                          "phase":  "search_routing",
+                                          "search_skipped":  true
+                                      },
+                                      {
+                                          "phase":  "context_prepare",
+                                          "duration_ms":  7,
+                                          "excerpt_chars":  0
+                                      },
+                                      {
+                                          "phase":  "first_token",
+                                          "duration_ms":  2338,
+                                          "elapsed_ms":  2384
+                                      }
+                                  ]
+                   },
+                   {
+                       "check":  "html",
+                       "completed":  true,
+                       "first_token_sec":  15.218,
+                       "total_sec":  15.5,
+                       "sources":  0,
+                       "generated_chars":  148,
+                       "phases":  [
+                                      {
+                                          "phase":  "search_routing",
+                                          "search_skipped":  true
+                                      },
+                                      {
+                                          "phase":  "context_prepare",
+                                          "duration_ms":  6,
+                                          "excerpt_chars":  0
+                                      },
+                                      {
+                                          "phase":  "first_token",
+                                          "duration_ms":  2191,
+                                          "elapsed_ms":  2232
+                                      }
+                                  ]
+                   },
+                   {
+                       "check":  "search",
+                       "completed":  true,
+                       "first_token_sec":  27.281,
+                       "total_sec":  27.984,
+                       "sources":  2,
+                       "generated_chars":  73,
+                       "phases":  [
+                                      {
+                                          "phase":  "query_prepare",
+                                          "duration_ms":  1,
+                                          "llm_rewrite":  false
+                                      },
+                                      {
+                                          "phase":  "search",
+                                          "duration_ms":  805,
+                                          "source_count":  2
+                                      },
+                                      {
+                                          "phase":  "context_prepare",
+                                          "duration_ms":  13,
+                                          "excerpt_chars":  638
+                                      },
+                                      {
+                                          "phase":  "first_token",
+                                          "duration_ms":  21818,
+                                          "elapsed_ms":  22671
+                                      }
+                                  ]
+                   }
+               ],
+    "observed_quality":  [
+                             "Greeting answered normally",
+                             "Correct underlying model named without fabricated citation",
+                             "Minimal HTML page returned with Hello heading",
+                             "NASA answer had two retrieved sources and inline citation"
+                         ],
+    "memory_current_bytes":  "3018260480",
+    "memory_peak_bytes":  "3018518528",
+    "limitations":  [
+                        "Two30secondCPUaverages arenotpeakusageguarantees",
+                        "Singlebenchmarkseries;notthroughputoruptimetest",
+                        "Prior105secondrequestincludedpage reading;newdefaultdoesnot",
+                        "Modelcanstillhallucinate;verifyimportantclaims"
+                    ]
+}

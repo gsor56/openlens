@@ -53,7 +53,7 @@ bash backend/start.sh
 
 The installer downloads model weights on the server, compiles llama.cpp with at most two jobs, installs Python/Chromium dependencies and cloudflared. The supervisor runs llama-server on loopback 8080 and a single FastAPI worker on 8000, plus tunnel watchdogs. Logs are in `runtime/logs/`. Watchdogs recover a process while the container runs; they do not override host suspension, platform queues, outages or exhausted resources.
 
-Resource flags: 2 inference threads, context 4096, `--parallel 1`, q8_0 KV caches, flash attention and `--load-mode none` (the current equivalent of `--no-mmap`). The original briefs conflict on one versus two slots. One slot preserves the full per-request context and fits the serial queue; never increase above two without measuring memory and context behavior. See [AGENTS.md](AGENTS.md).
+Resource flags: one inference thread and one batch thread, an 85% single-core model CPU budget, context 4096, `--parallel 1`, q8_0 KV caches, flash attention and `--load-mode none` (the current equivalent of `--no-mmap`). The original briefs conflict on one versus two slots. One slot preserves the full per-request context and fits the serial queue; never increase above two without measuring memory and context behavior. See [AGENTS.md](AGENTS.md).
 
 For a named Cloudflare tunnel, set `CLOUDFLARE_TUNNEL_TOKEN` (alias `CLOUDFLARED_TOKEN`) and configure its service as `http://127.0.0.1:8000`. Without a token, a temporary Quick Tunnel is used. Its URL can change on restart. Read the current URL from `runtime/logs/tunnel.log`, verify `/health` externally, then update the public `config.json` endpoint. Never publish a stale endpoint as ready.
 

@@ -355,6 +355,15 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         for question in ["What model are you? Search sources.", "Write Python using the latest library release", "hi, what is today's weather?", "What is NASA?", "How far is the moon?"]:
             self.assertTrue(server.needs_search(question), question)
 
+    async def test_search_query_omits_citation_instructions_without_extra_inference(self):
+        client = AsyncMock()
+        with patch.object(server, "QUERY_REWRITE", False):
+            query = await server.rewrite_query(client, "What is NASA? Cite source.")
+            self.assertEqual(query, "NASA")
+            query = await server.rewrite_query(client, "Search the web for NASA Artemis. Include sources.")
+            self.assertEqual(query, "NASA Artemis.")
+        client.post.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

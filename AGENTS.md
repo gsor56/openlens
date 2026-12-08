@@ -29,3 +29,7 @@ The discovered OpenLens server is a Node.js template in Singapore, 4096 MB RAM, 
 Run backend tests against the fake llama HTTP client; do not call that a real-model benchmark. Run `python -m py_compile backend/server.py`, `bash -n backend/install.sh backend/start.sh`, and the Playwright capture script. Inspect screenshot layout, console errors, images and mobile overflow. Screenshots produced against deterministic fixtures must be captioned as interface previews.
 
 Before final delivery update docs/STATUS.md with exact results and failures, live URL, actual runtime flags, remaining risks, and next steps. Never commit local-ops backups or .env. Update the local work log too. Do not put GitHub or Altare administrative tokens on the inference server.
+
+## CPU budget preference (latest user instruction)
+
+The user requested normal chat CPU below 100%. Keep one inference and batch thread (`-t 1 -tb 1`, OMP_NUM_THREADS=1) and launch llama through backend/cpu_limit.py, default MODEL_CPU_PERCENT=85. The wrapper samples process CPU time and pauses/resumes only the model process group, leaving API/tunnel headroom. It caps sustained model work, not every container-wide burst; measure cgroup usage over stated intervals before claiming a CPU result. Do not restore two threads or remove the limiter without an explicit reason and updated measurements. Shutdown must resume a stopped child before TERM to avoid a stuck restart. Compiler job limit remains two.
