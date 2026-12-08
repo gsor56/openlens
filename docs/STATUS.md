@@ -1,10 +1,10 @@
 # OpenLens build status
 
-Updated 2026-12-08, 23:05 IST. Design revision and publication checks in progress.
+Updated 2026-12-08, 23:12 IST. FindFlower-style implementation published and verified.
 
 ## Verified deployment
 
-- Public repository: https://github.com/gsor56/openlens. Pages: https://gsor56.github.io/openlens/. Initial implementation published as ebf8686; pending local changes are not yet published.
+- Public repository: https://github.com/gsor56/openlens. Pages: https://gsor56.github.io/openlens/. FindFlower-style implementation published as 2535edd. GitHub Pages build and GitHub Checks both succeeded. Browser confirmed published Inter/16px/near-white styles and current discovery endpoint.
 - Altare console/API access, remote file deployment and startup verified. Node template uses manual API file deployment, not native Git push-to-deploy.
 - Host allocation:4096MB RAM,125%CPU,15360MBdisk,Singapore,noGPU. Runtime cgroup reports4,724,461,568-byte limit; keep conservative4GB design budget.
 - llama.cpp compiled at218c576c89c83293a58d2d6169a93c0ec39c8b1a. Model downloaded only on server:Qwen2.5-3B-Instruct-abliterated Q4_K_M,1,929,903,520bytes; SHA256 c771d34ef5ad81f3a2ffb44a747c61de35b7ea2cc1fa522d9613e872a6dfe9eb.
@@ -16,6 +16,8 @@ Updated 2026-12-08, 23:05 IST. Design revision and publication checks in progres
 ## Live model evidence
 
 Public HTTPS enqueue/SSE produced token events and completed in13.297seconds,firsttoken12.265seconds,30outputcharacters. Requested exact phrase was present but extra text meant strict exact-output assertion FAILED. This proves streaming/completion, not exact instruction following. Live web retrieval PASSED: three public sources, 245 generated characters and an inline citation. First token 104.812 seconds; completion 105.125 seconds. This verifies retrieval and cited streaming, not citation accuracy or that every source received a full browser read.
+
+Published browser smoke: accepted consent, disabled web, submitted a short arithmetic question. Health/enqueue/stream returned HTTP 200; answer rendered and composer returned to Send. Model emitted a literal [Source N] prefix without sources despite instructions. This is an observed citation hallucination; do not treat citation formatting alone as evidence.
 
 ## Interface and tests
 
