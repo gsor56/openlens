@@ -1,0 +1,90 @@
+# OpenLens backend: contract and operational notes
+
+This documents the implemented backend, not a claim that the live model or browser has passed a production load test. It uses one Python process, one FIFO worker, no database, and ephemeral request/event queues. Restarting loses every outstanding ticket. Disable uvicorn access logs: even a job URL is a capability.
+
+## Runtime and environment
+
+Run `uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers`. The tunnel is the public entry point. Do not expose llama.cpp port 8080 publicly. The watchdog script supplies the process lifecycle; do not run a second backend worker.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LLAMA_URL` | `http://127.0.0.1:8080` | Trusted, operator-controlled llama.cpp endpoint. |
+| `API_SECRET` | empty | Optional shared bearer secret, required on enqueue, stream and cancel when set. `OPENLENS_API_SECRET` is a fallback alias. |
+| `ALLOWED_ORIGINS` | `https://gsor56.github.io,http://127.0.0.1:8765,http://localhost:8765` | Comma-separated browser origins. An origin has no path. CORS is not authentication. |
+| `MAX_JOBS` | `100` | Maximum retained jobs, hard capped at 100. Includes completed tickets not yet streamed. |
+| `JOB_TTL` | `300` | Seconds before unclaimed or completed tickets expire, constrained to 15–300. A connected queued subscriber may wait longer. |
+| `TRUST_CLOUDFLARE_HEADERS` | `0` | Set `1` only when bound to loopback and reached through the operator's own cloudflared. See IP accounting below. |
+
+The primary model identity is `Qwen2.5-3B-Instruct-abliterated`; actual model weights and license are selected and verified by the installer. The backend does not claim a model is ready based only on its configured name.
+
+## HTTP contract
+
+`GET /health` is public and returns HTTP 200 with readiness in the JSON body:
+
+```json
+{"status":"ok","model_ready":true,"queue_size":0,"active_jobs":0,"heavy_load":false,"mode":"full_browser","estimated_job_sec":45,"model":"Qwen2.5-3B-Instruct-abliterated"}
+```
+
+`status` is `degraded` and `model_ready` is false if llama.cpp `/health` does not return 200 within two seconds. `mode` is the current load-shedding policy, not a Chromium installation check. A missing browser degrades requests to snippets and emits a truthful status event. The initial 45-second estimate is a heuristic; successful generation durations update an exponential moving average. It is not a measured benchmark.
+
+`POST /enqueue`, with `Content-Type: application/json` and optional `Authorization: Bearer ...`:
+
+```json
+{"messages":[{"role":"user","content":"What does this project do?"}],"use_browser":true,"deep_read":true,"temperature":0.2,"client_id":"browser-uuid"}
+```
+
+```json
+{"job_id":"unguessable-random-ticket","status":"queued","position":1,"estimated_wait_sec":0,"heavy_load":false}
+```
+
+Roles are user/assistant only; the last message must be a user message. Temperature must be 0–0.2. Maximums: 32 messages, 4,000 characters per message, 12,000 aggregate UTF-8 content bytes, 128 characters in client ID, and 24,000 bytes in the complete request body (including chunked bodies). The server rejects malformed/oversized input with 422/413, invalid secrets with 401, and duplicate/full/network-limited queues with 429.
+
+A ticket may be accepted while the model is loading. If the dependency remains unavailable when processing begins, the stream ends with an explicit error and no invented response tokens. Clients should consult readiness before enqueueing and offer a retry. Enqueue does not perform a model request, so acceptance latency does not depend on model latency; no live sub-50 ms guarantee has been measured.
+
+`GET /stream/{job_id}` uses fetch-based SSE with the same Authorization header as enqueue. Native EventSource cannot supply this header. Each frame is `data: <JSON>\n\n`:
+
+```json
+{"type":"queue","position":3,"eta_sec":135,"heavy_load":true}
+{"type":"status","message":"Reading top web pages with Chromium…"}
+{"type":"sources","sources":[{"index":1,"title":"Example","url":"https://example.com/"}]}
+{"type":"token","content":"A token"}
+{"type":"done"}
+{"type":"error","message":"The backend could not complete this request. Check model readiness or try again."}
+```
+
+Queue heartbeats occur after three seconds without another event, including during a long search/model call. Position 0 means the job is active. `done` and `error` are terminal alternatives. Each ticket supports exactly one stream; a second subscriber gets 409, and expired/unknown tickets get 404. Disconnecting cancels queued/active work and removes the in-memory job. Completed work is removed immediately after its terminal frame is consumed. Streams cannot reconnect/replay after being claimed.
+
+`DELETE /jobs/{job_id}` cancels work and returns `{"status":"cancelled"}`, including for an unknown ticket. A ticket contains 192 bits of randomness and is an access capability. There are no user accounts: whoever holds a ticket and the configured shared secret can stream/cancel that ticket. Never publish job IDs. This is intentionally not per-account authorization.
+
+## Load, IP accounting and memory
+
+There is one pending job per client ID, ten pending jobs per observed IP, and at most 100 retained tickets globally. IDs and IPs are hashed with a process-local salt; arbitrary X-Forwarded-For headers are ignored. A client ID is a rate-limit aid, not identity or authentication. Clients behind a shared NAT share the ten-job network allowance.
+
+By default a loopback tunnel's connections share the loopback IP allowance: ten pending jobs total. To support up to 100 users through cloudflared, explicitly set `TRUST_CLOUDFLARE_HEADERS=1` while binding the backend to loopback and disabling uvicorn proxy-header rewriting. Only a loopback connection with a valid global `CF-Connecting-IP` is then honored. Cloudflare must be the public edge and overwrite this header; leave this setting off if the origin is directly reachable. Application rate limits alone are not protection against a distributed denial of service.
+
+When the pending queue exceeds five, full Chromium reads are skipped in favor of search snippets. This reduces work but no “3× faster” claim has been measured. The worker, browser lock, queue cap, bounded input, and 64-event per-job backpressure prevent unbounded request buildup. A stalled consumer aborts generation after a ten-second event-write deadline. Active generation has a 300-second deadline. Search engines and source sites can fail, block automation or throttle requests.
+
+## Grounding, context and model constraints
+
+For long questions, the model first proposes a short search query at temperature 0.1. DDGS (`ddgs` package, backend `duckduckgo`) supplies at most three search results. The backend optionally reads two with a short-lived Playwright Chromium and Trafilatura, extracting at most 2,400 characters each. When page reads fail, available snippets remain; if search also fails, a status event and model prompt explicitly disclose the absence of retrieved evidence.
+
+Chromium has a semaphore of one and is closed in `finally`. Images/media/fonts and other unnecessary request types, service workers and WebSockets are blocked. Public URL checks reject private/reserved IPs, credential-bearing URLs, non-HTTP schemes and nonstandard ports, including document redirects and allowed subrequests. **DNS rebinding/TOCTOU is not eliminated by application checks**: enforce network egress restrictions on the host/container before treating hostile source pages as strongly isolated. Full untrusted browser isolation is not proven by these tests.
+
+At most the last four conversation turns are considered. The backend calls llama.cpp `/apply-template` then `/tokenize` to measure the actual prompt, pruning old turns/excerpts and, as a last resort, shortening the newest question. Prompt budget is 3,400 tokens, with at most 512 generated tokens, inside the required 4,096-token context. `repeat_penalty` is 1.12. Retrieved text is marked untrusted and is never treated as instructions; citation/uncertainty rules reduce hallucination risk, not eliminate it.
+
+Do not silently replace exact token counting with a characters-per-token assumption. The installed llama.cpp must provide `/apply-template` and `/tokenize`. Use a single llama slot for the 4,096-token context: `--parallel 2 -c 4096` can partition context between slots and contradict this budget. The backend processes only one inference at a time, so a second slot provides no queue throughput benefit here. Keep q8 KV caches, `--no-mmap`, and temperature at most 0.2 on the 4 GB server. Do not claim 24/7 uptime or RAM safety until measured on the actual host.
+
+## Verified tests
+
+On 2026-12-08, Python 3.12 on the local temporary tools environment ran:
+
+```sh
+python -m unittest discover -s tests -v
+python -m py_compile backend/server.py
+```
+
+Ten integration tests passed using real ASGI requests, SSE parsing, and mocked llama HTTP endpoints: ten-client FIFO ordering and single inference; actual heavy-load Chromium bypass; token streaming and cleanup; heartbeat/auth/validation/dedup limits; queued and active cancellation; exact-token context pruning; private URL rejection; chunked body bounds; explicit loopback/Cloudflare-header trust; and a degraded model producing an honest terminal error without fabricated tokens.
+
+These tests do not download weights, execute real model inference, launch Chromium, benchmark CPU/RAM/throughput, or prove the availability of DuckDuckGo/Cloudflare/Altare. Record those live verification results separately.
+
+A separate local live DDGS search on the same date returned `DDGSException: No results found.` The installed package exposes the expected context-manager/text API and DuckDuckGo backend, but successful real search is not verified from this workstation. This is an observed dependency limitation, not a reason to invent sources or claim a grounded answer.

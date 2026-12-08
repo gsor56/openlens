@@ -1,0 +1,23 @@
+{
+  "fixture": "mock API, not live model",
+  "checks": [
+    "enqueue/stream integration using routed mock",
+    "source chip rendered",
+    "Markdown code and copy button rendered",
+    "queue position displayed",
+    "settings dialog opens and closes",
+    "390px mobile chat has no horizontal overflow",
+    "index.html image links verified",
+    "architecture.html image links verified",
+    "fresh-user consent required and persisted"
+  ],
+  "console_errors": [],
+  "failed_requests": [],
+  "screenshots": [
+    "hero-chat-desktop.png",
+    "landing-overview.png",
+    "mobile-chat.png",
+    "queue-heavy-load.png",
+    "settings-modal.png"
+  ]
+}

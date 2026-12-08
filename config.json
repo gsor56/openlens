@@ -1,0 +1,7 @@
+{
+  "project": "OpenLens",
+  "endpoint": "",
+  "endpoints": [],
+  "deployment_status": "not_configured",
+  "notice": "No verified backend endpoint has been published yet. Connect your own endpoint in Settings."
+}

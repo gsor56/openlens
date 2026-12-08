@@ -1,0 +1,204 @@
+"""Real ASGI queue/SSE + mock llama HTTP integration. No weights required.
+
+Run: python -m unittest discover -s tests -v
+"""
+import asyncio
+import json
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from starlette.requests import Request
+
+from backend import server
+
+
+class QueueIntegration(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.real_client = httpx.AsyncClient
+        self.gate = asyncio.Event()
+        self.started = asyncio.Event()
+        self.generated = []
+        self.active = 0
+        self.peak = 0
+        self.model_ready = True
+
+        async def llama(request):
+            body = json.loads(request.content) if request.content else {}
+            if request.url.path == "/health":
+                return httpx.Response(200 if self.model_ready else 503, json={"status": "ok" if self.model_ready else "loading"})
+            if request.url.path == "/apply-template":
+                if not self.model_ready:
+                    return httpx.Response(503, json={"error": "model loading"})
+                return httpx.Response(200, json={"prompt": json.dumps(body["messages"])})
+            if request.url.path == "/tokenize":
+                return httpx.Response(200, json={"tokens": list(range(len(body["content"]) // 3))})
+            if request.url.path == "/v1/chat/completions":
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+                query = body["messages"][-1]["content"]
+                self.generated.append(query)
+                self.started.set()
+                await self.gate.wait()
+                self.active -= 1
+                event = {"choices": [{"delta": {"content": "Answer for " + query}}]}
+                data = "data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+                return httpx.Response(200, text=data, headers={"Content-Type": "text/event-stream"})
+            return httpx.Response(404)
+
+        transport = httpx.MockTransport(llama)
+        self.network = patch.object(server.httpx, "AsyncClient", lambda **kwargs: self.real_client(transport=transport, **kwargs))
+        self.network.start()
+        self.old_manager = server.manager
+        server.manager = server.QueueManager()
+        self.old_secret = server.API_SECRET
+        server.API_SECRET = ""
+        self.life = server.lifespan(server.app)
+        await self.life.__aenter__()
+        self.client = self.real_client(transport=httpx.ASGITransport(app=server.app), base_url="http://test")
+
+    async def asyncTearDown(self):
+        self.gate.set()
+        await self.client.aclose()
+        await self.life.__aexit__(None, None, None)
+        server.manager = self.old_manager
+        server.API_SECRET = self.old_secret
+        self.network.stop()
+
+    def payload(self, number):
+        return {"messages": [{"role": "user", "content": "question-" + str(number)}],
+                "client_id": "client-" + str(number), "use_browser": False, "deep_read": False}
+
+    async def test_ten_clients_fifo_tokens_heavy_load_and_cleanup(self):
+        first = await self.client.post("/enqueue", json=self.payload(0))
+        self.assertEqual(first.status_code, 200)
+        await asyncio.wait_for(self.started.wait(), timeout=2)
+        tickets = [first.json()]
+        for number in range(1, 10):
+            response = await self.client.post("/enqueue", json=self.payload(number))
+            self.assertEqual(response.status_code, 200)
+            tickets.append(response.json())
+        self.assertTrue(tickets[-1]["heavy_load"])
+        health = (await self.client.get("/health")).json()
+        self.assertEqual(health["queue_size"], 9)
+        self.assertEqual(health["mode"], "fast_search")
+        self.assertEqual((await self.client.post("/enqueue", json=self.payload(0))).status_code, 429)
+        self.assertEqual((await self.client.post("/enqueue", json=self.payload(10))).status_code, 429)
+        self.gate.set()
+        responses = await asyncio.gather(*(self.client.get("/stream/" + t["job_id"]) for t in tickets))
+        for number, response in enumerate(responses):
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            self.assertTrue(any(e.get("content") == "Answer for question-" + str(number) for e in events))
+            self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(self.generated, ["question-" + str(i) for i in range(10)])
+        self.assertEqual(self.peak, 1)
+        self.assertEqual(len(server.manager.jobs), 0)
+        self.assertEqual(len(server.manager.pending), 0)
+
+    async def test_heartbeat_auth_and_request_validation(self):
+        server.API_SECRET = "test-secret"
+        self.assertEqual((await self.client.post("/enqueue", json=self.payload(0))).status_code, 401)
+        headers = {"Authorization": "Bearer test-secret"}
+        first = (await self.client.post("/enqueue", json=self.payload(0), headers=headers)).json()
+        await self.started.wait()
+        second = (await self.client.post("/enqueue", json=self.payload(1), headers=headers)).json()
+        self.assertEqual((await self.client.get("/stream/" + second["job_id"])).status_code, 401)
+        with patch.object(server, "HEARTBEAT", 0.02):
+            task = asyncio.create_task(self.client.get("/stream/" + second["job_id"], headers=headers))
+            await asyncio.sleep(0.2)
+            self.gate.set()
+            response = await task
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        self.assertTrue(any(event["type"] == "queue" and event["position"] == 1 for event in events), events)
+        self.assertEqual(events[-1]["type"], "done")
+        invalid = self.payload(3)
+        invalid["temperature"] = 0.9
+        self.assertEqual((await self.client.post("/enqueue", json=invalid, headers=headers)).status_code, 422)
+        await self.client.delete("/jobs/" + first["job_id"], headers=headers)
+
+    async def test_cancel_queued_job_does_not_run_it(self):
+        first = (await self.client.post("/enqueue", json=self.payload(0))).json()
+        await self.started.wait()
+        second = (await self.client.post("/enqueue", json=self.payload(1))).json()
+        self.assertEqual((await self.client.delete("/jobs/" + second["job_id"])).status_code, 200)
+        self.gate.set()
+        await self.client.get("/stream/" + first["job_id"])
+        await asyncio.sleep(0)
+        self.assertEqual(self.generated, ["question-0"])
+        self.assertEqual((await self.client.get("/stream/" + second["job_id"])).status_code, 404)
+
+    async def test_private_and_credential_urls_are_rejected(self):
+        for url in ["file:///etc/passwd", "http://127.0.0.1/", "http://[::1]/", "http://169.254.169.254/", "http://user:pass@example.com", "https://example.com:8080/"]:
+            self.assertFalse(await server.public_url(url), url)
+
+    async def test_active_cancellation_releases_worker_for_next_client(self):
+        first = (await self.client.post("/enqueue", json=self.payload(0))).json()
+        await self.started.wait()
+        second = (await self.client.post("/enqueue", json=self.payload(1))).json()
+        await self.client.delete("/jobs/" + first["job_id"])
+        self.gate.set()
+        result = await asyncio.wait_for(self.client.get("/stream/" + second["job_id"]), timeout=2)
+        self.assertIn('"type": "done"', result.text)
+        self.assertEqual(self.generated, ["question-0", "question-1"])
+        self.assertEqual(len(server.manager.jobs), 0)
+
+    async def test_context_is_trimmed_using_actual_token_endpoint(self):
+        async with server.httpx.AsyncClient() as client:
+            messages = [{"role": "system", "content": "Safety and grounding policy. " * 400},
+                        {"role": "user", "content": "old history " * 400},
+                        {"role": "assistant", "content": "old answer " * 400},
+                        {"role": "user", "content": "new query " * 400}]
+            trimmed = await server.fit_context(client, messages)
+        self.assertLessEqual(len(json.dumps(trimmed)) // 3, server.PROMPT_BUDGET)
+        self.assertEqual(trimmed[-1]["role"], "user")
+
+    async def test_unavailable_model_emits_error_without_invented_tokens(self):
+        self.model_ready = False
+        health = (await self.client.get("/health")).json()
+        self.assertEqual(health["status"], "degraded")
+        self.assertFalse(health["model_ready"])
+        queued = await self.client.post("/enqueue", json=self.payload(0))
+        self.assertEqual(queued.status_code, 200)
+        result = await self.client.get("/stream/" + queued.json()["job_id"])
+        events = [json.loads(line[6:]) for line in result.text.splitlines() if line.startswith("data: ")]
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertFalse(any(event["type"] == "token" for event in events))
+        self.assertEqual(len(server.manager.jobs), 0)
+
+    async def test_body_limit_includes_chunked_requests(self):
+        async def chunks():
+            yield b'{"messages":'
+            yield b' ' * 25000
+        result = await self.client.post("/enqueue", content=chunks(), headers={"Content-Type": "application/json"})
+        self.assertEqual(result.status_code, 413)
+
+    async def test_cf_address_requires_explicit_trust_and_loopback(self):
+        def request(address):
+            return Request({"type": "http", "client": (address, 1234),
+                            "headers": [(b"cf-connecting-ip", b"8.8.8.8"),
+                                        (b"x-forwarded-for", b"9.9.9.9")]})
+        with patch.object(server, "TRUST_CLOUDFLARE_HEADERS", False):
+            self.assertEqual(server.client_address(request("127.0.0.1")), "127.0.0.1")
+        with patch.object(server, "TRUST_CLOUDFLARE_HEADERS", True):
+            self.assertEqual(server.client_address(request("127.0.0.1")), "8.8.8.8")
+            self.assertEqual(server.client_address(request("1.1.1.1")), "1.1.1.1")
+
+    async def test_actual_heavy_load_skips_chromium(self):
+        first = (await self.client.post("/enqueue", json=self.payload(0))).json()
+        await self.started.wait()
+        sources = [{"index": 1, "title": "Example", "url": "https://example.com/", "text": "Grounded text."}]
+        with patch.object(server, "search_web", AsyncMock(return_value=sources)), patch.object(server, "read_pages", AsyncMock()) as reader:
+            tickets = []
+            for number in range(1, 9):
+                payload = self.payload(number)
+                # First queued browser request begins with 7 pending: must shed.
+                payload.update(use_browser=(number == 1), deep_read=True)
+                tickets.append((await self.client.post("/enqueue", json=payload)).json())
+            self.gate.set()
+            responses = await asyncio.gather(*(self.client.get("/stream/" + ticket["job_id"]) for ticket in [first] + tickets))
+            self.assertIn("Heavy load: using search excerpts", responses[1].text)
+            reader.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()
