@@ -1,0 +1,152 @@
+[
+  {
+    "slug": "getting-started",
+    "title": "Getting started",
+    "group": "Using OpenLens",
+    "summary": "Your first conversation, settings, and the basics."
+  },
+  {
+    "slug": "writing-prompts",
+    "title": "Writing prompts",
+    "group": "Using OpenLens",
+    "summary": "Ask clear questions and give the model useful context."
+  },
+  {
+    "slug": "conversation-history",
+    "title": "Conversation history",
+    "group": "Using OpenLens",
+    "summary": "Local conversations, exports, and starting over."
+  },
+  {
+    "slug": "live-search",
+    "title": "Live search",
+    "group": "Using OpenLens",
+    "summary": "When to search the web and how to read the results."
+  },
+  {
+    "slug": "reading-sources",
+    "title": "Reading sources",
+    "group": "Using OpenLens",
+    "summary": "Check a citation against the original page."
+  },
+  {
+    "slug": "deep-reading",
+    "title": "Deep reading",
+    "group": "Using OpenLens",
+    "summary": "Optional page reading, its extra wait, and fallback behavior."
+  },
+  {
+    "slug": "writing-and-editing",
+    "title": "Writing and editing",
+    "group": "Workflows",
+    "summary": "Draft, revise, shorten, and compare versions of text."
+  },
+  {
+    "slug": "coding",
+    "title": "Coding with OpenLens",
+    "group": "Workflows",
+    "summary": "Ask for code, inspect it, and test it yourself."
+  },
+  {
+    "slug": "learning",
+    "title": "Learning a subject",
+    "group": "Workflows",
+    "summary": "Work through explanations, examples, and practice questions."
+  },
+  {
+    "slug": "research",
+    "title": "Research workflow",
+    "group": "Workflows",
+    "summary": "Turn a question into sources and a checkable answer."
+  },
+  {
+    "slug": "comparing-options",
+    "title": "Comparing options",
+    "group": "Workflows",
+    "summary": "State your criteria and examine the tradeoffs."
+  },
+  {
+    "slug": "model-and-identity",
+    "title": "Model and identity",
+    "group": "Models",
+    "summary": "The distinction between the OpenLens app and its underlying model."
+  },
+  {
+    "slug": "model-limitations",
+    "title": "Model limitations",
+    "group": "Models",
+    "summary": "Small-model errors, repetition, and unreliable answers."
+  },
+  {
+    "slug": "hallucinations",
+    "title": "Recognizing hallucinations",
+    "group": "Models",
+    "summary": "Spot unsupported details and verify important claims."
+  },
+  {
+    "slug": "model-licenses",
+    "title": "Model licenses",
+    "group": "Models",
+    "summary": "Separate terms for application code, weights, and dependencies."
+  },
+  {
+    "slug": "uncensored-models",
+    "title": "Uncensored models",
+    "group": "Models",
+    "summary": "Modified refusal behavior and responsible, lawful use."
+  },
+  {
+    "slug": "privacy-and-storage",
+    "title": "Privacy and storage",
+    "group": "Your data",
+    "summary": "What stays in the browser and what leaves it."
+  },
+  {
+    "slug": "export-and-delete",
+    "title": "Export and delete",
+    "group": "Your data",
+    "summary": "Keep a copy of conversations or remove local history."
+  },
+  {
+    "slug": "account-security",
+    "title": "Endpoint key security",
+    "group": "Your data",
+    "summary": "Browser-stored keys, shared computers, and endpoint trust."
+  },
+  {
+    "slug": "connect-a-backend",
+    "title": "Connect a backend",
+    "group": "Hosting",
+    "summary": "Choose an OpenLens or OpenAI-compatible endpoint."
+  },
+  {
+    "slug": "self-hosting",
+    "title": "Self-hosting",
+    "group": "Hosting",
+    "summary": "The frontend, API, model server, and tunnel."
+  },
+  {
+    "slug": "server-resources",
+    "title": "Server resources",
+    "group": "Hosting",
+    "summary": "CPU, memory, queue capacity, and practical limits."
+  },
+  {
+    "slug": "slow-responses",
+    "title": "Slow responses",
+    "group": "Troubleshooting",
+    "summary": "Separate queue wait, search, page reading, and generation."
+  },
+  {
+    "slug": "connection-errors",
+    "title": "Connection errors",
+    "group": "Troubleshooting",
+    "summary": "Health checks, changing tunnel URLs, and interrupted streams."
+  },
+  {
+    "slug": "accessibility",
+    "title": "Accessibility",
+    "group": "Using OpenLens",
+    "summary": "Keyboard controls, reduced motion, and readable layouts."
+  }
+]

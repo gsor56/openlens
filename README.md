@@ -149,3 +149,9 @@ The next steps are measuring actual tokens/second and memory, health-aware multi
 The chat requires explicit acceptance of usage/privacy terms before sending. Users must follow applicable law, protect other people's rights and privacy, understand that unfiltered models can generate harmful or incorrect material, and verify important output. A checkbox does not by itself establish legal compliance. This software is experimental and provided without warranty.
 
 OpenLens code is MIT licensed. Model weights and third-party components retain their own licenses; review the selected model's upstream license before deployment or redistribution. Hosted providers and search services have their own terms.
+
+## Topic outlines
+
+[Browse 25 guide topics](https://gsor56.github.io/openlens/topics.html). These are intentionally brief page outlines. Edit scripts/build_topics.py and run it to regenerate the index and individual pages. The directory filters locally in JavaScript. Current detailed guidance remains in the architecture page and repository documentation.
+
+Live search defaults to compact excerpts; Read pages is opt-in. Query rewriting no longer runs a second inference by default. See docs/BACKEND.md for budgets and phase timings, and docs/STATUS.md for the latest deployment availability. Individual conversation deletion removes that chat only from this browser after confirmation.

@@ -4,6 +4,7 @@ Run: python -m unittest discover -s tests -v
 """
 import asyncio
 import json
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -22,6 +23,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.active = 0
         self.peak = 0
         self.model_ready = True
+        self.model_messages = []
 
         async def llama(request):
             body = json.loads(request.content) if request.content else {}
@@ -34,6 +36,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             if request.url.path == "/tokenize":
                 return httpx.Response(200, json={"tokens": list(range(len(body["content"]) // 3))})
             if request.url.path == "/v1/chat/completions":
+                self.model_messages.append(body["messages"])
                 self.active += 1
                 self.peak = max(self.peak, self.active)
                 query = body["messages"][-1]["content"]
@@ -247,6 +250,110 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("Unavailable")
         with patch.object(ddgs, "DDGS", Search):
             self.assertEqual(await server.search_web("query"), [])
+
+    async def test_default_query_prepare_does_not_call_model(self):
+        query = "This is a long question that should not trigger another model inference before search"
+        with patch.object(server, "QUERY_REWRITE", False):
+            client = AsyncMock()
+            prepared = await server.rewrite_query(client, query)
+        self.assertEqual(prepared, query)
+        client.post.assert_not_awaited()
+        payload = self.payload(0)
+        del payload["deep_read"]
+        self.assertFalse(server.EnqueueRequest(**payload).deep_read)
+
+    async def test_primary_timeout_falls_back_without_waiting_for_stalled_thread(self):
+        import ddgs
+        calls = []
+        class Search:
+            def __init__(self, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def text(self, query, **kwargs):
+                calls.append(kwargs["backend"])
+                if kwargs["backend"] == "duckduckgo":
+                    time.sleep(0.15)
+                    return []
+                return [{"href": "https://example.com/", "title": "Example", "body": "a" * 5000}]
+        with patch.object(ddgs, "DDGS", Search), patch.object(server, "public_url", AsyncMock(return_value=True)), patch.object(server, "SEARCH_PRIMARY_SEC", 0.01):
+            results = await server.search_web("query")
+        self.assertEqual(calls, ["duckduckgo", "yahoo,wikipedia"])
+        self.assertEqual(len(results[0]["text"]), server.SNIPPET_CHARS)
+        self.assertEqual(results[0]["read_mode"], "search_excerpt")
+
+    async def test_total_search_budget_bounds_dns_and_keeps_no_unsafe_sources(self):
+        import ddgs
+        class Search:
+            def __init__(self, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def text(self, *args, **kwargs):
+                return [{"href": "https://example.com/", "title": "Example", "body": "text"}]
+        cancelled = asyncio.Event()
+        entered_dns = asyncio.Event()
+        async def stalled_dns(url):
+            entered_dns.set()
+            try:
+                await asyncio.sleep(5)
+            finally:
+                cancelled.set()
+        began = time.monotonic()
+        with patch.object(ddgs, "DDGS", Search), patch.object(server, "public_url", stalled_dns), patch.object(server, "SEARCH_BUDGET_SEC", 0.2):
+            self.assertEqual(await server.search_web("query"), [])
+        # If an overloaded event loop consumed the whole budget before DNS
+        # started, it correctly skips DNS rather than needing cancellation.
+        if entered_dns.is_set():
+            self.assertTrue(cancelled.is_set())
+        self.assertLess(time.monotonic() - began, 2)
+
+    async def test_browser_timeout_closes_attempt_then_streams_real_snippets(self):
+        self.gate.set()
+        payload = self.payload(0)
+        payload.update(use_browser=True, deep_read=True)
+        sources = [{"index": 1, "title": "Example", "url": "https://example.com/", "text": "real snippet", "read_mode": "search_excerpt"}]
+        cancelled = asyncio.Event()
+        async def stalled_browser(results):
+            try:
+                await asyncio.sleep(5)
+            finally:
+                cancelled.set()
+        with patch.object(server, "search_web", AsyncMock(return_value=sources)), patch.object(server, "read_pages", stalled_browser), patch.object(server, "BROWSER_BUDGET_SEC", 0.02), patch.dict(server.os.environ, {"BROWSER_AVAILABLE": "1"}):
+            ticket = (await self.client.post("/enqueue", json=payload)).json()
+            result = await self.client.get("/stream/" + ticket["job_id"])
+        self.assertTrue(cancelled.is_set())
+        events = [json.loads(line[6:]) for line in result.text.splitlines() if line.startswith("data: ")]
+        self.assertTrue(any("using search excerpts" in event.get("message", "") for event in events))
+        source_event = next(event for event in events if event["type"] == "sources")
+        self.assertEqual(source_event["sources"][0]["read_mode"], "search_excerpt")
+        self.assertTrue(any(event.get("phase") == "browser_read" and event["article_count"] == 0 for event in events))
+        self.assertTrue(any(event.get("phase") == "first_token" and event["duration_ms"] >= 0 for event in events))
+        self.assertEqual(events[-1]["type"], "done")
+
+    async def test_conversation_identity_and_code_bypass_search_without_fake_citations(self):
+        self.gate.set()
+        with patch.object(server, "search_web", AsyncMock()) as search:
+            for number, question in enumerate(["hi", "who made you?", "what model are you?", "can you write html?", "do you hallucinate?"]):
+                payload = self.payload(number)
+                payload.update(messages=[{"role": "user", "content": question}], use_browser=True)
+                ticket = (await self.client.post("/enqueue", json=payload)).json()
+                response = await self.client.get("/stream/" + ticket["job_id"])
+                self.assertIn('"search_skipped": true', response.text)
+                policy = self.model_messages[-1][0]["content"]
+                self.assertIn("Alibaba Cloud", policy)
+                self.assertIn("gsor56", policy)
+                self.assertIn("You can make mistakes", policy)
+                self.assertNotIn("cite [Source N]", policy)
+            search.assert_not_awaited()
+
+    async def test_explicit_current_or_source_requests_override_skip_route(self):
+        for question in ["What model are you? Search sources.", "Write Python using the latest library release", "hi, what is today's weather?", "What is NASA?", "How far is the moon?"]:
+            self.assertTrue(server.needs_search(question), question)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # OpenLens build status
 
-Updated 2026-12-08, 23:12 IST. FindFlower-style implementation published and verified.
+Updated 2026-12-08, 23:40 IST. Backend currently unavailable after restart; recovery checks below supersede earlier readiness observations.
 
 ## Verified deployment
 
@@ -32,3 +32,18 @@ All twelve backend integration tests against mocked llama HTTP pass. Python comp
 - URL checks do not fully prevent DNS rebinding. Production needs network egress restrictions and abuse controls.
 - Prompts travel to selected backend and derived searches to thirdparties. Local history is not encrypted.
 - Keep temporary source until publication verified. Administrative tokens stay in private control workspace.
+## Search latency, quality and softer chat revision
+
+The user confirmed slowness occurs with live search. Kept the existing 3B model and resource flags. Removed the default second model call for query rewriting. Search now has one 12-second total budget including URL/DNS checks, a three-second primary-engine allowance, two compact 450-character excerpts, and explicit fallback. Optional page reading is OFF by default and attempts one page under a 12-second budget. The server emits phase timings and article-versus-excerpt metadata. These are configuration bounds, not a guarantee of total answer latency or lower peak CPU.
+
+Greetings, model identity and clear coding requests skip search unless an explicit search/current-information request overrides that routing. System policy distinguishes the app (OpenLens, by gsor56) from Qwen2.5-3B-Instruct-abliterated. Citation instructions are only included when sources exist. This is tested request construction, not a claim the real model can no longer hallucinate. Previously incorrect saved conversations remain visible; start a new conversation when retesting.
+
+Chat follows the new video: centered empty-state greeting/composer, bottom-docked composer after submitting, softer surfaces, restrained transitions and Save chat. Enter during a running response no longer cancels it. Explicit Stop still sends DELETE. Failed/cancelled assistant turns and their paired user turns are omitted from future model context. Individual conversations can be deleted with confirmation; deletions persist after reload, and deleting the active conversation returns to the empty view.
+
+Added a searchable Topics index and 25 separate useful topic outlines, clearly marked unwritten. All 25 links and desktop pages checked; mobile index fits. Capture QA nine checks passes, zero console errors/failed requests against fixtures. Deletion checks pass for cancelled confirmation, inactive deletion preserving the active chat, active deletion resetting the view, and persistence. Backend 18 tests pass in 15.853 seconds; Python/JS/Bash syntax passes.
+
+### Deployment interruption
+
+At approximately 17:58 UTC, Altare accepted uploads of backend/server.py and backend/status.py and accepted a restart signal. Since then the prior Quick Tunnel returns Cloudflare 1033; Files API reads time out or return HTTP 502. Control-plane list/details still respond, but the sg-sgp03 node HTTPS address was unreachable from the workstation. Subsequent documented API start requests timed out (15 and 25 seconds), without a confirmed queued/started response. Root cause is unverified: do not claim either application failure or platform outage as established.
+
+New live speed, quality and CPU measurements are BLOCKED by this connectivity failure. Earlier successful health/model/browser results describe the previous runtime only. config.json reports recovering. No model swap, resource increase, reinstall, kill, token exposure or data deletion was attempted. Next agent: use the private control .env and documented Altare API to recheck node/file access, read bootstrap/tunnel/status, confirm the uploaded revision, publish the new tunnel, then run scripts/live_smoke.py ENDPOINT --web (fast default) and --web --deep-read separately. Verify greeting, exact model identity and a simple HTML request in a fresh chat. Do not claim success from mocked tests.

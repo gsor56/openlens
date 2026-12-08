@@ -53,6 +53,7 @@ def snapshot():
         "memory_peak_bytes": read('/sys/fs/cgroup/memory.peak'),
         "memory_events": read('/sys/fs/cgroup/memory.events'),
         "cpu_max": read('/sys/fs/cgroup/cpu.max'),
+        "cpu_stat": read('/sys/fs/cgroup/cpu.stat'),
         "browser_smoke_passed": (ROOT / 'runtime/browser-ready').exists(),
         "model_health": health('http://127.0.0.1:8080/health'),
         "api_health": health('http://127.0.0.1:8000/health'),
