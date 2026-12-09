@@ -23,6 +23,8 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.decisions = []
         self.plans = []
         self.answers = []
+        self.thought_calls = []
+        self.messages = []
         self.reasoning = False
         self.paused_plan = None
         self.answer_stall = False
@@ -34,39 +36,41 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         async def llama(request):
             body = json.loads(request.content)
             if request.url.path == "/apply-template":
+                self.messages = body["messages"]
                 return httpx.Response(200, json={"prompt": json.dumps(body["messages"])})
             if request.url.path == "/tokenize":
                 return httpx.Response(200, json={"tokens": [0] * (len(body["content"]) // 4)})
-            if request.url.path != "/v1/chat/completions":
+            if request.url.path != "/completion":
                 return httpx.Response(404)
-            if "response_format" not in body:
-                self.answers.append(body)
-                frames = [{"choices": [{"delta": {"content": text}}]} for text in self.tokens]
-                if self.reasoning:
-                    frames.insert(0, {"choices": [{"delta": {"reasoning_content": "Synthesize the verified evidence."}}]})
+            framed = lambda text: f"data: {json.dumps({'content': text, 'stop': False})}\n\n"
+            if "</think>" in body["stop"]:
+                self.thought_calls.append(body)
+                thought = "Check the source." if "Research action " in self.messages[-1]["content"] else "Synthesize the verified evidence."
+                return httpx.Response(200, text=(framed(thought) if self.reasoning else "") + 'data: {"stop":true}\n\n')
+            capture = {**body, "messages": self.messages}
+            if "json_schema" not in body:
+                self.answers.append(capture)
+                frames = [framed(text) for text in self.tokens]
                 if self.answer_stall:
                     closed = self.answer_closed
 
                     class StalledAnswer(httpx.AsyncByteStream):
                         async def __aiter__(self):
-                            yield f"data: {json.dumps(frames[0])}\n\n".encode()
+                            yield frames[0].encode()
                             await asyncio.Event().wait()
 
                         async def aclose(self):
                             closed.set()
 
                     return httpx.Response(200, stream=StalledAnswer())
-                return httpx.Response(200, text="".join(f"data: {json.dumps(frame)}\n\n" for frame in frames) + "data: [DONE]\n\n")
-            self.plans.append(body)
+                return httpx.Response(200, text="".join(frames) + 'data: {"stop":true}\n\n')
+            self.plans.append(capture)
             self.started.set()
             if self.paused_plan is not None:
                 await self.paused_plan.wait()
             chosen = self.decisions.pop(0) if self.decisions else decision("final")
             content = chosen if isinstance(chosen, str) else json.dumps(chosen)
-            deltas = [{"reasoning_content": "Check the source."}] if self.reasoning else []
-            deltas.append({"content": content})
-            return httpx.Response(200, text="".join(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n" for delta in deltas)
-                                  + "data: [DONE]\n\n")
+            return httpx.Response(200, text=framed(content) + 'data: {"stop":true}\n\n')
 
         model_transport = httpx.MockTransport(llama)
         self.client = real_client(transport=httpx.ASGITransport(app=server.app), base_url="http://test")
@@ -114,9 +118,13 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             frames = await self.collect(ticket)
         self.assertEqual(frames[-1]["type"], "done")
         self.assertEqual(len(self.plans), 3)
-        self.assertEqual(self.plans[0]["max_tokens"], server.PLAN_THINK_TOKENS + 64)
+        self.assertEqual(self.plans[0]["n_predict"], server.PLAN_ACTION_TOKENS)
+        self.assertEqual([request["n_predict"] for request in self.thought_calls],
+                         [server.PLAN_THINK_TOKENS] * 3 + [server.ANSWER_THINK_TOKENS])
+        self.assertTrue(all("json_schema" not in request for request in self.thought_calls))
+        self.assertTrue(all("Check the source.\n</think>" in request["prompt"] for request in self.plans))
         self.assertEqual(len(self.answers), 1)
-        self.assertEqual(self.plans[0]["response_format"], {"type": "json_object", "schema": server.DECISION_SCHEMA})
+        self.assertEqual(self.plans[0]["json_schema"], server.DECISION_SCHEMA)
         self.assertEqual(search.await_args.kwargs["result_limit"], 4)
         self.assertEqual(search.await_args.args[0], "project docs reference")
         self.assertEqual([call.args[0] for call in browse.await_args_list], [first, second])
@@ -185,7 +193,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(browse.await_args.kwargs["allow_chromium"]())
         self.assertEqual(len(self.plans), 2)
         self.assertEqual(len(self.answers), 1)
-        self.assertEqual(self.answers[0]["max_tokens"], server.AGENT_ANSWER_OUTPUT + server.ANSWER_THINK_TOKENS)
+        self.assertEqual(self.answers[0]["n_predict"], server.AGENT_ANSWER_OUTPUT)
         self.assertIn("Current UTC date:", self.answers[0]["messages"][-1]["content"])
         self.assertIn("T1 provided", self.plans[0]["messages"][-1]["content"])
         self.assertEqual(frames[-1]["type"], "done")

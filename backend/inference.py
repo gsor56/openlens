@@ -1,9 +1,15 @@
-"""Options and incremental deltas for the pinned llama-server chat API."""
+"""Bounded Qwen thinking and grammar-constrained continuation over llama-server."""
 from __future__ import annotations
 
+from contextlib import aclosing
 import json
 
 import httpx
+
+ASSISTANT = "<|im_start|>assistant\n"
+THINK_OPEN = "<think>\n"
+THINK_CLOSE = "\n</think>\n\n"
+STOP = ["<|im_end|>", "<|endoftext|>"]
 
 
 def sampling(thought_tokens: int, temperature: float) -> dict:
@@ -11,9 +17,11 @@ def sampling(thought_tokens: int, temperature: float) -> dict:
         "temperature": 0.6 if thought_tokens else temperature,
         "top_p": 0.95 if thought_tokens else 0.8,
         "top_k": 20, "min_p": 0, "repeat_penalty": 1.05,
-        "chat_template_kwargs": {"enable_thinking": bool(thought_tokens)},
-        "reasoning_format": "deepseek", "reasoning_budget_tokens": thought_tokens,
     }
+
+
+def assistant_prefix(prompt: str) -> str:
+    return prompt.rstrip("\n") + "\n" + ASSISTANT
 
 
 class TaggedThought:
@@ -42,10 +50,13 @@ class TaggedThought:
             break
 
 
-async def completion(client: httpx.AsyncClient, base_url: str, body: dict, *, require_done: bool = False):
-    parser = TaggedThought()
-    finished = native = False
-    async with client.stream("POST", f"{base_url}/v1/chat/completions", json={**body, "stream": True},
+async def continuation(client: httpx.AsyncClient, base_url: str, prompt: str, output: int, options: dict, *,
+                       stop: list[str], schema: dict | None = None):
+    body = {**options, "prompt": prompt, "n_predict": output, "stop": stop, "stream": True, "cache_prompt": True}
+    if schema is not None:
+        body["json_schema"] = schema
+    finished = False
+    async with client.stream("POST", f"{base_url}/completion", json=body,
                              headers={"Accept": "text/event-stream", "Accept-Encoding": "identity"},
                              timeout=httpx.Timeout(300, connect=5)) as response:
         response.raise_for_status()
@@ -59,20 +70,34 @@ async def completion(client: httpx.AsyncClient, base_url: str, body: dict, *, re
             event = json.loads(data)
             if event.get("error"):
                 raise RuntimeError("Model generation failed")
-            if not (choices := event.get("choices")):
-                continue
-            choice = choices[0]
-            finished |= bool(choice.get("finish_reason"))
-            delta = choice.get("delta", {})
-            if thought := delta.get("reasoning_content"):
-                native = True
-                yield "thinking", thought
-            if token := delta.get("content"):
-                for kind, piece in parser.feed(token):
-                    if not (native and kind == "thinking"):
-                        yield kind, piece
-        for kind, piece in parser.feed("", final=True):
-            if not (native and kind == "thinking"):
-                yield kind, piece
-    if require_done and not finished:
+            if content := event.get("content"):
+                yield content
+            if event.get("stop") is True:
+                finished = True
+                break
+    if not finished:
         raise RuntimeError("Model stream ended without completion")
+
+
+async def completion(client: httpx.AsyncClient, base_url: str, prompt: str, *, thought_tokens: int,
+                     answer_tokens: int, temperature: float, schema: dict | None = None):
+    options = sampling(thought_tokens, temperature)
+    opening = prompt + THINK_OPEN
+    reason = []
+    if thought_tokens:
+        async with aclosing(continuation(client, base_url, opening, thought_tokens,
+                                        options, stop=["</think>", *STOP])) as chunks:
+            async for delta in chunks:
+                reason.append(delta)
+                yield "thinking", delta
+    continuation_prompt = opening + "".join(reason).rstrip() + THINK_CLOSE
+    parser = TaggedThought()
+    async with aclosing(continuation(client, base_url, continuation_prompt, answer_tokens,
+                                     options, stop=STOP, schema=schema)) as chunks:
+        async for token in chunks:
+            for kind, delta in parser.feed(token):
+                if kind == "content":
+                    yield kind, delta
+    for kind, delta in parser.feed("", final=True):
+        if kind == "content":
+            yield kind, delta

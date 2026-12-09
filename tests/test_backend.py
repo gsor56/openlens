@@ -45,12 +45,13 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                 count = server.PROMPT_BUDGET + 1 if self.force_token_overflow else len(body["content"]) // 3
                 self.token_counts.append(count)
                 return httpx.Response(200, json={"tokens": [0] * count})
-            if request.url.path == "/v1/chat/completions":
-                self.model_messages.append(body["messages"])
+            if request.url.path == "/completion":
+                messages = self.templates[-1]
+                self.model_messages.append(messages)
                 self.prompt_caching.append(body.get("cache_prompt"))
                 self.active += 1
                 self.peak = max(self.peak, self.active)
-                query = body["messages"][-1]["content"]
+                query = messages[-1]["content"]
                 self.generated.append(query)
                 self.started.set()
                 if self.stall_stream:
@@ -58,7 +59,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
 
                     class ModelStream(httpx.AsyncByteStream):
                         async def __aiter__(self):
-                            yield b'data: {"choices":[{"delta":{"content":"First token"}}]}\n\n'
+                            yield b'data: {"content":"First token","stop":false}\n\n'
                             await asyncio.Event().wait()
 
                         async def aclose(self):
@@ -67,7 +68,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(200, stream=ModelStream())
                 await self.gate.wait()
                 self.active -= 1
-                event = {"choices": [{"delta": {"content": "Answer for " + query}}]}
+                event = {"content": "Answer for " + query, "stop": False}
                 data = "data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
                 return httpx.Response(200, text=data, headers={"Content-Type": "text/event-stream"})
             return httpx.Response(404)
@@ -186,7 +187,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         keep = server.PromptBlock("[Source 2] useful excerpt", {"index": 2})
         drop = server.PromptBlock("excess evidence " * 1000, {"index": 1})
         async with server.httpx.AsyncClient() as client:
-            trimmed, sources = await server.fit_context(client, history, context, (drop, keep))
+            trimmed, sources, prompt = await server.fit_context(client, history, context, (drop, keep))
         self.assertEqual(self.templates, [trimmed])
         self.assertEqual(len(self.token_counts), 1)
         self.assertLessEqual(self.token_counts[0], server.PROMPT_BUDGET)
@@ -200,7 +201,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         context = "Current UTC date: 2026-12-09."
         block = server.PromptBlock("[Source 1] useful excerpt", {"index": 1})
         async with server.httpx.AsyncClient() as client:
-            trimmed, sources = await server.fit_context(client, [{"role": "user", "content": question}], context, (block,))
+            trimmed, sources, prompt = await server.fit_context(client, [{"role": "user", "content": question}], context, (block,))
         self.assertEqual(len(self.templates), 2)
         self.assertEqual(len(self.token_counts), 2)
         self.assertGreater(self.token_counts[0], server.PROMPT_BUDGET)

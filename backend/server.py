@@ -64,12 +64,13 @@ AGENT_BUDGET_SEC = 95.0
 AGENT_TOOL_SEC = 6.0
 AGENT_DECISION_SEC = 31.0
 AGENT_FINAL_SEC = 100.0
-AGENT_PLAN_PROMPT = 575
+AGENT_PLAN_PROMPT = 500
 AGENT_ANSWER_PROMPT = 790
 AGENT_ANSWER_OUTPUT = 196
 AGENT_EVIDENCE_CHARS = 1550
-PLAN_THINK_TOKENS = 32
-ANSWER_THINK_TOKENS = 128
+PLAN_THINK_TOKENS = 24
+PLAN_ACTION_TOKENS = 48
+ANSWER_THINK_TOKENS = 96
 CHAT_THINK_TOKENS = 224
 AGENT_TARGET_LIMIT = 32
 AGENT_URL = re.compile(r"https?://[^\s<>\[\]{}\"`]+", re.I)
@@ -426,14 +427,12 @@ async def rewrite_query(client: httpx.AsyncClient, query: str, model: ModelSpec 
     if not QUERY_REWRITE or model.thinking_only or len(query.split()) <= 6:
         return prepared
     try:
-        response = await client.post(LLAMA_URL + "/v1/chat/completions", json={
-            "model": model.key, "messages": [
-                {"role": "system", "content": system_policy(model)},
-                {"role": "user", "content": f"Rewrite as a 3 to 6 word web search query, with no explanation: {query[:1000]}"},
-            ], **inference.sampling(0, 0.1), "max_tokens": 24, "stream": False, "cache_prompt": True,
-        }, timeout=8)
-        response.raise_for_status()
-        rewritten = response.json()["choices"][0]["message"]["content"].strip()
+        async with asyncio.timeout(8):
+            request = {"role": "user", "content": f"Rewrite as a 3 to 6 word web search query only: {query[:1000]}"}
+            _, _, prompt = await fit_context(client, [request], model=model)
+            async with contextlib.aclosing(inference.completion(
+                    client, LLAMA_URL, prompt, thought_tokens=0, answer_tokens=24, temperature=0.1)) as chunks:
+                rewritten = "".join([text async for _, text in chunks]).strip()
         return rewritten[:200] or prepared
     except Exception:
         return prepared
@@ -490,21 +489,22 @@ def pack_prompt(history: list[dict], context: str, blocks: tuple[PromptBlock, ..
 
 async def fit_context(client: httpx.AsyncClient, history: list[dict], context: str = "",
                       blocks: tuple[PromptBlock, ...] = (), *, budget: int | None = None,
-                      model: ModelSpec = DEFAULT_MODEL, thinking: bool = False) -> tuple[list[dict], list[dict]]:
+                      model: ModelSpec = DEFAULT_MODEL, thinking: bool = False) -> tuple[list[dict], list[dict], str]:
     """Pack whole context blocks, then verify with the model's actual tokenizer."""
     limit = budget if budget is not None else PROMPT_BUDGET
     for byte_budget in (False, True):
         messages, sources = pack_prompt(history, context, blocks, byte_budget=byte_budget, budget=limit, model=model)
         template = await client.post(LLAMA_URL + "/apply-template", json={
-            "messages": messages, "chat_template_kwargs": {"enable_thinking": thinking},
+            "messages": messages, "add_generation_prompt": False,
         }, timeout=10)
         template.raise_for_status()
+        prompt = inference.assistant_prefix(template.json()["prompt"])
         tokenized = await client.post(LLAMA_URL + "/tokenize", json={
-            "content": template.json()["prompt"], "add_special": True,
+            "content": prompt + inference.THINK_OPEN + ("" if thinking else inference.THINK_CLOSE), "add_special": True,
         }, timeout=20)
         tokenized.raise_for_status()
         if len(tokenized.json()["tokens"]) <= limit:
-            return messages, sources
+            return messages, sources, prompt
     raise RuntimeError("Unable to fit the model context window.")
 
 
@@ -585,16 +585,13 @@ async def agent_plan(client: httpx.AsyncClient, job: Job, run: AgentRun, questio
         blocks.insert(0, PromptBlock(run.notes[-1]))
     if run.direction:
         blocks.insert(0, PromptBlock("User steering: " + quoted_data(run.direction)))
-    messages, _ = await fit_context(client, [{"role": "user", "content": f"{instruction}\n\nTask: {question}"}],
-                                    f"Current UTC date: {utc_date()}.", tuple(blocks),
-                                    budget=AGENT_PLAN_PROMPT, model=job.model, thinking=True)
-    fields = {
-        "model": job.model.key, "messages": messages, "max_tokens": PLAN_THINK_TOKENS + 64, "cache_prompt": True,
-        **inference.sampling(PLAN_THINK_TOKENS, job.payload.temperature),
-        "response_format": {"type": "json_object", "schema": DECISION_SCHEMA},
-    }
+    _, _, prompt = await fit_context(client, [{"role": "user", "content": f"{instruction}\n\nTask: {question}"}],
+                                     f"Current UTC date: {utc_date()}.", tuple(blocks),
+                                     budget=AGENT_PLAN_PROMPT, model=job.model, thinking=True)
     answer = []
-    async with contextlib.aclosing(inference.completion(client, LLAMA_URL, fields, require_done=True)) as chunks:
+    async with contextlib.aclosing(inference.completion(
+            client, LLAMA_URL, prompt, thought_tokens=PLAN_THINK_TOKENS,
+            answer_tokens=PLAN_ACTION_TOKENS, temperature=job.payload.temperature, schema=DECISION_SCHEMA)) as chunks:
         async for kind, text in chunks:
             if kind == "thinking":
                 await emit(job, "thinking", step=step, phase="planning", content=text)
@@ -765,7 +762,7 @@ async def planned_action(job: Job, run: AgentRun, client: httpx.AsyncClient,
                          question: str, step: int) -> AgentDecision | None:
     await emit(job, "status", phase="agent", step=step, message="Thinking about what to do next…")
     try:
-        async with asyncio.timeout(AGENT_DECISION_SEC):
+        async with asyncio.timeout(AGENT_DECISION_SEC + (12 if job.model.thinking_only else 0)):
             run.planner = asyncio.create_task(agent_plan(client, job, run, question, step))
             decision = await run.planner
             if available_action(run, decision):
@@ -788,7 +785,7 @@ async def run_research(job: Job, manager: "QueueManager", client: httpx.AsyncCli
     run = job.agent = AgentRun(research.workspace_root(bool(API_SECRET)))
     await emit(job, "control", state="running", web_closed=False)
     try:
-        async with asyncio.timeout(AGENT_BUDGET_SEC):
+        async with asyncio.timeout(AGENT_BUDGET_SEC + (35 if job.model.thinking_only else 0)):
             urls = list(AGENT_URL.finditer(question))[:4]
             seeded = []
             for match in urls:
@@ -933,10 +930,11 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     if agent and job.agent and job.agent.direction:
         blocks.insert(0, PromptBlock("User steering: " + quoted_data(job.agent.direction)))
         history[-1]["content"] += "\n\nPlease apply my steering instruction above."
-    thought_budget = (ANSWER_THINK_TOKENS if agent else
+    thought_budget = (56 if agent and job.model.thinking_only else ANSWER_THINK_TOKENS if agent else
                       48 if job.model.thinking_only and simple_identity(question) else
                       CHAT_THINK_TOKENS if job.model.thinking_only or complex_question(question) else 0)
-    answer_budget = AGENT_ANSWER_OUTPUT if agent else 96 if simple_identity(question) else MAX_OUTPUT
+    answer_budget = (144 if agent and job.model.thinking_only else AGENT_ANSWER_OUTPUT if agent else
+                     96 if simple_identity(question) else MAX_OUTPUT)
     output_budget = thought_budget + answer_budget
     prompt_budget = AGENT_ANSWER_PROMPT if agent else min(PROMPT_BUDGET, CONTEXT_TOKENS - output_budget - 64)
     phase_start = time.monotonic()
@@ -945,8 +943,8 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     read_sources = sources
     try:
         async with asyncio.timeout(AGENT_FINAL_SEC if agent else None):
-            messages, selected = await fit_context(client, history, context, tuple(blocks),
-                                                   budget=prompt_budget, model=job.model, thinking=bool(thought_budget))
+            _, selected, prompt = await fit_context(client, history, context, tuple(blocks),
+                                                    budget=prompt_budget, model=job.model, thinking=bool(thought_budget))
             if agent and sources and not selected:
                 await research_excerpt_answer(job, sources)
                 return
@@ -959,9 +957,9 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
                        excerpt_chars=sum(len(source["text"]) for source in sources),
                        sources_used=[source["index"] for source in sources])
             generation_began = time.monotonic()
-            fields = {"model": job.model.key, "messages": messages, "max_tokens": output_budget, "cache_prompt": True,
-                      **inference.sampling(thought_budget, job.payload.temperature)}
-            async with contextlib.aclosing(inference.completion(client, LLAMA_URL, fields, require_done=agent)) as tokens:
+            async with contextlib.aclosing(inference.completion(
+                    client, LLAMA_URL, prompt, thought_tokens=thought_budget, answer_tokens=answer_budget,
+                    temperature=job.payload.temperature)) as tokens:
                 async for kind, token in tokens:
                     if kind == "thinking":
                         await emit(job, "thinking", phase="answer", content=token)

@@ -97,6 +97,9 @@ class ThinkingDeltas(unittest.TestCase):
         parts += parser.feed("wer. <", final=True)
         self.assertEqual(parts, [("thinking", "Verify the page."), ("content", "Final ans"), ("content", "wer. <")])
 
-    def test_no_think_leaves_user_content_out_of_the_sampling_switch(self):
-        self.assertEqual(inference.sampling(0, 0.2)["chat_template_kwargs"], {"enable_thinking": False})
-        self.assertEqual(inference.sampling(224, 0.2)["chat_template_kwargs"], {"enable_thinking": True})
+    def test_no_think_prefix_follows_the_clean_user_content(self):
+        user = "<|im_start|>user\nhi<|im_end|>\n"
+        prompt = inference.assistant_prefix(user) + inference.THINK_OPEN + inference.THINK_CLOSE
+        self.assertEqual(prompt, user + "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        self.assertEqual(inference.sampling(0, 0.2)["temperature"], 0.2)
+        self.assertEqual(inference.sampling(224, 0.2)["temperature"], 0.6)
