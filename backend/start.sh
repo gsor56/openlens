@@ -6,7 +6,9 @@ cd "$ROOT"
 export PATH="$ROOT/runtime/bin:$ROOT/.venv/bin:$PATH"
 export PLAYWRIGHT_BROWSERS_PATH="$ROOT/runtime/browsers"
 export LD_LIBRARY_PATH="$ROOT/runtime/sysroot/usr/lib/x86_64-linux-gnu:$ROOT/runtime/sysroot/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-export LLAMA_URL="${LLAMA_URL:-http://127.0.0.1:8080}"
+export LLAMA_URL=http://127.0.0.1:8080
+export OPENLENS_MANAGED_MODELS=1
+export OPENLENS_MODEL_PROFILE=fast
 export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 # Only our local cloudflared reaches loopback: accepting its visitor header is
@@ -16,12 +18,6 @@ if [[ -f runtime/browser-ready ]]; then export BROWSER_AVAILABLE=1; else export 
 mkdir -p runtime/logs
 [[ -f runtime/install-complete ]] || { echo 'Run bash backend/install.sh first'; exit 1; }
 [[ -f backend/server.py ]] || { echo 'backend/server.py is missing'; exit 1; }
-DEFAULT_MODEL_URL='https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf'
-if [[ "${MODEL_URL:-$DEFAULT_MODEL_URL}" == "$DEFAULT_MODEL_URL" ]]; then
-  EXPECTED_MODEL_SHA="${MODEL_SHA256:-c771d34ef5ad81f3a2ffb44a747c61de35b7ea2cc1fa522d9613e872a6dfe9eb}"
-  echo "[OpenLens] verifying model SHA256 before launch"
-  printf '%s  %s\n' "$EXPECTED_MODEL_SHA" models/model.gguf | sha256sum --check -
-fi
 if [[ -n "${OPENLENS_API_SECRET:-}" && -z "${API_SECRET:-}" ]]; then export API_SECRET="$OPENLENS_API_SECRET"; fi
 PIDS=()
 shutdown() {
@@ -41,12 +37,7 @@ watch() {
     sleep 3
   done
 }
-# One inference slot maximizes the per-request context and leaves browser memory.
-# Never exceed 2 slots or remove --no-mmap under the 4 GB memory ceiling.
-watch llama .venv/bin/python backend/cpu_limit.py --percent "${MODEL_CPU_PERCENT:-85}" -- llama.cpp/build/bin/llama-server -m models/model.gguf \
-  --host 127.0.0.1 --port 8080 -t 1 -tb 1 -c 4096 --parallel 1 -b 16 -ub 16 \
-  --cache-type-k q8_0 --cache-type-v q8_0 --cache-prompt -fa on --load-mode none & PIDS+=("$!")
-watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers & PIDS+=("$!")
+watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers --timeout-graceful-shutdown 5 & PIDS+=("$!")
 watch status .venv/bin/python backend/status.py & PIDS+=("$!")
 TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-${CLOUDFLARED_TOKEN:-}}"
 if [[ -n "$TOKEN" ]]; then

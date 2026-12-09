@@ -1,5 +1,9 @@
 # OpenLens build status
 
+## Phase 2 release, 2026-12-09
+
+Phase 2 adds two idle-switchable Qwen3 presets, model-chosen Research actions, streamed model thinking, and lead-first page excerpts. The Playwright fixture suite passed 20 interaction and nine capture checks. Real Altare measurements are recorded separately from mock inference below once the release is running. Keep the Qwen2.5 GGUF until both new presets answer on the host.
+
 Updated 2026-12-09. The faster, steerable Research release is deployed on Altare and GitHub Pages. Native SSE is still buffered by the temporary Quick Tunnel; browser activity uses event windows instead.
 
 ## Steerable Research live verification, 2026-12-09

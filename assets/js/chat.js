@@ -8,13 +8,14 @@
  let settings=read('settings', {provider:'openlens',endpoint:'',apiKey:'',model:''}), chats=read('chats',[]), activeId=read('active',null), busy=false, controller=null, discovery=[], healthTimer, pendingTicket=null, stopRequested=false, cancelResult=null;
  let activeRequest=null, researchView=null;
  let discoveryReady=false, checkingHealth=false;
+ let modelHealth=null, modelConnection=null, switchRequest=null;
  const DEFAULT_CONVERSATION_MESSAGES=20;
  let conversationLimit=DEFAULT_CONVERSATION_MESSAGES, stopPromise=null;
  const conversationNotice=document.createElement('p'), limitLabel=document.createElement('span'), freshChat=document.createElement('button');
  conversationNotice.className='conversation-limit';conversationNotice.hidden=true;conversationNotice.setAttribute('role','status');
  freshChat.type='button';freshChat.textContent='Start a new conversation';freshChat.addEventListener('click',newChat);
  conversationNotice.append(limitLabel,freshChat);$('#composer').before(conversationNotice);
- const decisionNotes=new WeakMap();
+ const thoughtPanels=new WeakMap();
  if(!Array.isArray(chats))chats=[];if(settings.endpointOverride===undefined){settings.endpointOverride=settings.provider==='openai'||Boolean(settings.endpoint&&!/\.trycloudflare\.com(?:[/:]|$)/i.test(settings.endpoint));}
  let clientId=read('client',null); if(!clientId){clientId=id();write('client',clientId);}
  function toast(text){$('#toast').textContent=text;$('#toast').hidden=false;setTimeout(()=>$('#toast').hidden=true,4000);}
@@ -50,7 +51,7 @@
   const article=document.createElement('article');article.className='message '+message.role;
   if(message.role==='user'){const bubble=document.createElement('div');bubble.className='user-bubble';bubble.textContent=message.content;article.append(bubble);return article;}
   const label=document.createElement('div');label.className='assistant-label';label.innerHTML='<button type="button" class="brandmark assistant-orbit" aria-label="Pulse OpenLens dot"><span class="orbit-core" aria-hidden="true"></span></button> OpenLens ';article.append(label);
-  const notes=decisionNotes.get(message);if(notes)article.append(notes.panel);
+   const thoughts=thoughtPanels.get(message);if(thoughts)article.append(thoughts.panel);
   if(message.sources?.length){
    const sources=document.createElement('div');sources.className='sources';
    message.sources.forEach(source=>{
@@ -75,6 +76,7 @@
   $('#web-toggle').disabled=busy||alternate;$('#deep-toggle').disabled=busy||alternate||!$('#web-toggle').checked;
   $('#research-option').hidden=!researchAvailable();$('#research-toggle').disabled=busy||!researchAvailable();
   if(!researchAvailable())$('#research-toggle').checked=false;
+  renderModelControls();
  }
  function setBusy(value){busy=value;$('.chat-main').classList.toggle('is-writing',value);$('#prompt').required=!value;$('#send-button').innerHTML=value?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';$('#send-button').setAttribute('aria-label',value?'Stop response':'Send message');$('#new-chat').disabled=value;$('#settings-button').disabled=value;$('#header-settings').disabled=value;updateToggles();updateComposer();}
  function queue(position,eta,heavy=true){$('#queue-banner').hidden=false;$('#queue-text').textContent=(heavy?'Server under heavy load — ':'Waiting for your turn — ')+'you are #'+position+' in queue (~'+Math.max(0,Math.round(eta||0))+'s wait)';}
@@ -99,18 +101,29 @@
   const list=$('#research-activity'), item=document.createElement('li');item.textContent=message.slice(0,400);
   if(list.childElementCount>=32)list.firstChild.remove();list.append(item);list.scrollTop=list.scrollHeight;
  }
- function addDecision(answer,event){
-  if(typeof event.summary!=='string'||!event.summary.trim())return;
-  $('#research-think-text').textContent=event.summary.slice(0,120);$('#research-think').hidden=false;
-  let notes=decisionNotes.get(answer);
-  if(!notes){
+ function addThinking(answer,event){
+  if(typeof event.content!=='string'||!event.content)return;
+  const label=event.phase==='planning'&&Number.isInteger(event.step)?'Step '+event.step:'Answer';
+  let thoughts=thoughtPanels.get(answer);
+  if(!thoughts){
    const panel=document.createElement('details');panel.className='research-notes';
-   const summary=document.createElement('summary');summary.textContent='Decision notes';
-   const list=document.createElement('ol');panel.append(summary,list);notes={panel,list};decisionNotes.set(answer,notes);
+   const summary=document.createElement('summary');summary.textContent='Thought process';
+   panel.append(summary);thoughts={panel,sections:new Map()};thoughtPanels.set(answer,thoughts);
    $('#messages .assistant:last-child .assistant-label')?.after(panel);
   }
-  if(notes.list.childElementCount>=4)return;
-  const item=document.createElement('li');item.textContent=event.summary.slice(0,450);notes.list.append(item);
+  const sections=thoughts.sections;
+  if(!sections.has(label)){
+   if(sections.size>=4)return;
+   const section=document.createElement('section'), heading=document.createElement('strong'), text=document.createElement('p');
+   heading.textContent=label;section.append(heading,text);thoughts.panel.append(section);sections.set(label,text);
+  }
+  const text=sections.get(label);
+  text.textContent=(text.textContent+event.content).slice(0,4500);
+  if(researchView?.answer===answer){
+   $('#research-think-phase').textContent='· '+label;
+   const live=$('#research-think-text');live.textContent=text.textContent;live.scrollTop=live.scrollHeight;
+   $('#research-think').hidden=false;
+  }
  }
  function recordPreview(event){
   const view=researchView;
@@ -211,6 +224,7 @@
  }
  async function send(text){
   if(busy||!text.trim())return;
+   if(modelUnavailable())return toast('The shared model is not ready yet.');
   const question=text.trim();
   if(atConversationLimit())return toast('Conversation limit reached. Start a new conversation.');
   if(Array.from(question).length>4000||new TextEncoder().encode(question).length>12000)return toast('Please shorten your message to 4,000 characters and 12,000 UTF-8 bytes or fewer.');
@@ -235,12 +249,12 @@
   let gotDone=false;status('Connecting to your server…');
   const update=event=>{
    if(event.type==='queue'&&event.position>0)queue(event.position,event.eta_sec,event.heavy_load);
-   if(event.type==='status'){status(event.message);if(event.phase==='agent')logResearch(event.message,event.step);}
+   if(event.type==='status'){status(event.message);if(event.phase==='agent'||event.phase==='agent_decision')logResearch(event.message,event.step);}
    if(event.type==='control'&&researchView){
     researchView.state=event.state;researchView.revision++;researchView.webClosed=Boolean(event.web_closed);researchView.error='';renderResearchControls();
    }
    if(event.type==='workspace'&&researchView)recordPreview(event);
-   if(event.type==='thinking'&&researchView)addDecision(answer,event);
+   if(event.type==='thinking')addThinking(answer,event);
    if(event.type==='sources'){answer.sources=event.sources||[];render(true);}
    if(event.type==='token'){
     answer.content+=event.content||'';status('OpenLens is writing…');
@@ -321,6 +335,39 @@
   return probes.filter(probe=>probe.data?.status==='ok').sort((first,second)=>load(first)-load(second))[0]
    || probes.find(probe=>probe.data);
  }
+ function modelState(){return modelConnection===settings&&modelHealth?.model_switch_available?modelHealth:null;}
+ function modelUnavailable(){return switchRequest?.connection===settings||modelState()?.model_ready===false;}
+ function renderModelControls(){
+  const data=modelState(), select=$('#model-preset');
+  $('#model-switcher').hidden=!data;
+  if(!data)return;
+  const loading=(switchRequest?.connection===settings&&switchRequest.model)||data.model_loading;
+  const selected=loading||data.model_id;
+  if(['fast','smart'].includes(selected))select.value=selected;
+  for(const option of select.options){
+   const model=data.models?.find(model=>model.id===option.value);
+   option.disabled=model?.installed===false;
+  }
+  const occupied=Boolean(data.active_jobs||data.queue_size);
+  select.disabled=Boolean(busy||loading||occupied||data.model_switch_locked);
+  $('#model-state').textContent=loading?'Loading '+(loading==='smart'?'Deep':'Fast')+'…':
+   data.model_error|| (data.model_switch_locked?'Model switching is managed by the administrator.':
+   occupied?'Switch when the shared server is idle.':'');
+ }
+ $('#model-preset').addEventListener('change',async event=>{
+  const data=modelState(), model=event.target.value, connection=settings, endpoint=base();
+  if(!data||busy||switchRequest||data.model_loading||model===data.model_id||!['fast','smart'].includes(model)){
+   renderModelControls();return;
+  }
+  switchRequest={model,connection};renderModelControls();updateComposer();
+  try{
+   const response=await request(endpoint+'/models/switch',{method:'POST',headers:headers(),
+    signal:AbortSignal.timeout(12000),body:JSON.stringify({model})});
+   const result=await response.json();
+   if(settings===connection&&result.status==='loading')modelHealth={...data,model_loading:model,model_ready:false,model_error:''};
+  }catch(error){if(settings===connection)toast(error.message);}
+  finally{switchRequest=null;renderModelControls();updateComposer();checkHealth();}
+ });
  async function checkHealth(initial=false){
   if(!discoveryReady||checkingHealth)return;
   checkingHealth=true;clearTimeout(healthTimer);
@@ -343,13 +390,14 @@
    const nextCap=Number.isInteger(cap)&&cap>=2&&cap<=105?cap:DEFAULT_CONVERSATION_MESSAGES;
    if(nextCap!==conversationLimit){conversationLimit=nextCap;updateComposer();}
    if(shared&&!busy&&endpoint!==connection.endpoint){connection.endpoint=endpoint;write('settings',connection);}
+   modelConnection=connection;modelHealth=data;renderModelControls();updateComposer();
    const status=$('#connection-status'), online=data?.status==='ok';
    const label=!endpoint?'No server connected':connection.provider==='openai'?'Custom provider':online
-    ?(data.heavy_load?'Busy: '+data.queue_size+' queued':''):data?'Backend initializing':'Server unavailable';
+    ?(data.heavy_load?'Busy: '+data.queue_size+' queued':''):data?(data.model_loading?'Model loading':'Backend initializing'):'Server unavailable';
    status.classList.toggle('online',online);$('#connection-label').textContent=label;status.hidden=online&&!label;
   }finally{
    checkingHealth=false;
-   if(settings!==connection)checkHealth();else healthTimer=setTimeout(checkHealth,30000);
+   if(settings!==connection)checkHealth();else healthTimer=setTimeout(checkHealth,modelState()?.model_loading||switchRequest?1500:30000);
   }
  }
  window.addEventListener('focus',()=>{if(!busy)checkHealth();});
@@ -367,7 +415,7 @@
   const prompt=$('#prompt'), capped=!busy&&atConversationLimit();
   prompt.style.height='auto';prompt.style.height=Math.min(prompt.scrollHeight,160)+'px';
   $('#composer').classList.toggle('has-content',Boolean(prompt.value.trim()));
-  $('#send-button').disabled=capped;conversationNotice.hidden=!capped;
+  $('#send-button').disabled=!busy&&(capped||modelUnavailable());conversationNotice.hidden=!capped;
   if(capped)limitLabel.textContent=`This conversation has reached its ${conversationLimit}-message limit. `;
  }
  $('#web-toggle').addEventListener('change',updateToggles);$('#deep-toggle').addEventListener('change',updateToggles);

@@ -25,8 +25,7 @@ def cpu_seconds(pid: int) -> float:
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
-def run(command: list[str], percent: float) -> int:
-    child = subprocess.Popen(command, start_new_session=True)
+def run(command: list[str], percent: float, parent_pid: int | None = None, lease_fd: int | None = None) -> int:
     stopping = False
     paused = False
 
@@ -36,13 +35,16 @@ def run(command: list[str], percent: float) -> int:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if parent_pid is not None and os.getppid() != parent_pid:
+        return 1
+    child = subprocess.Popen(command, start_new_session=True, pass_fds=() if lease_fd is None else (lease_fd,))
     rate = min(90.0, max(10.0, percent)) / 100.0
     credit = 0.0
     previous_wall = time.monotonic()
-    previous_cpu = cpu_seconds(child.pid)
     print(f'[OpenLens] model CPU budget {rate * 100:.0f}% of one core', flush=True)
     try:
-        while child.poll() is None and not stopping:
+        previous_cpu = cpu_seconds(child.pid)
+        while child.poll() is None and not stopping and (parent_pid is None or os.getppid() == parent_pid):
             time.sleep(0.05)
             wall = time.monotonic()
             try:
@@ -56,7 +58,7 @@ def run(command: list[str], percent: float) -> int:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGSTOP if should_pause else signal.SIGCONT)
                 paused = should_pause
-        if not stopping:
+        if child.poll() is not None:
             return child.wait()
     finally:
         # A stopped process cannot handle TERM. Always resume before cleanup,
@@ -78,9 +80,20 @@ def run(command: list[str], percent: float) -> int:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--percent', type=float, default=85)
+    parser.add_argument('--parent-pid', type=int)
+    parser.add_argument('--lock-file', type=Path)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         parser.error('missing child command')
-    raise SystemExit(run(command, args.percent))
+    if args.lock_file is None:
+        raise SystemExit(run(command, args.percent, args.parent_pid))
+    import fcntl
+
+    with args.lock_file.open('a') as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('A llama-server process already owns the model slot.')
+        raise SystemExit(run(command, args.percent, args.parent_pid, lease.fileno()))

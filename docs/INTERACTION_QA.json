@@ -19,10 +19,11 @@
     "status: observed timer survives reload and discards stale observations",
     "status: bundled history fallback and JSON download",
     "chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints",
-    "chat: Quick Tunnel event windows, early pause, live notes, selected read, steering, and conversation cap"
+    "chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap",
+    "chat: idle shared model switch, warming state, and mobile layout"
   ],
   "stop_center_error_px": [
-    6.103515625e-05,
+    0,
     0
   ],
   "page_errors": []

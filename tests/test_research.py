@@ -13,8 +13,8 @@ import httpx
 from backend import research, server
 
 
-def decision(action, thought="One specific check is useful.", **args):
-    return {"action": action, "args": args, "thought": thought}
+def decision(action, **args):
+    return {"action": action, "args": args}
 
 
 class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
@@ -23,6 +23,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.decisions = []
         self.plans = []
         self.answers = []
+        self.reasoning = False
         self.paused_plan = None
         self.answer_stall = False
         self.answer_closed = asyncio.Event()
@@ -38,9 +39,11 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={"tokens": [0] * (len(body["content"]) // 4)})
             if request.url.path != "/v1/chat/completions":
                 return httpx.Response(404)
-            if body["stream"]:
+            if "response_format" not in body:
                 self.answers.append(body)
                 frames = [{"choices": [{"delta": {"content": text}}]} for text in self.tokens]
+                if self.reasoning:
+                    frames.insert(0, {"choices": [{"delta": {"reasoning_content": "Synthesize the verified evidence."}}]})
                 if self.answer_stall:
                     closed = self.answer_closed
 
@@ -58,9 +61,12 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             self.started.set()
             if self.paused_plan is not None:
                 await self.paused_plan.wait()
-            chosen = self.decisions.pop(0)
+            chosen = self.decisions.pop(0) if self.decisions else decision("final")
             content = chosen if isinstance(chosen, str) else json.dumps(chosen)
-            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+            deltas = [{"reasoning_content": "Check the source."}] if self.reasoning else []
+            deltas.append({"content": content})
+            return httpx.Response(200, text="".join(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n" for delta in deltas)
+                                  + "data: [DONE]\n\n")
 
         model_transport = httpx.MockTransport(llama)
         self.client = real_client(transport=httpx.ASGITransport(app=server.app), base_url="http://test")
@@ -68,7 +74,6 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(server.httpx, "AsyncClient", lambda **kwargs: real_client(transport=model_transport, **kwargs)))
         self.enterContext(patch.object(server, "manager", server.QueueManager()))
         self.enterContext(patch.object(server, "API_SECRET", ""))
-        self.enterContext(patch.object(server, "AGENT_STEER_SEC", .025))
         self.enterContext(patch.dict(os.environ, {"AGENT_WORKSPACE_DIR": "", "AGENT_CHROMIUM": "0"}))
         await self.enterAsyncContext(server.lifespan(server.app))
 
@@ -94,9 +99,12 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_multi_page_loop_filters_sources_and_emits_real_events(self):
         first = "https://docs.example.org/start"
-        second = "https://docs.example.org/guide"
-        self.decisions = [decision("browse_url", target="T2")]
-        results = [{"title": "Start", "url": first, "text": "Search-only snippet"}]
+        second = "https://reference.example.net/guide"
+        self.reasoning = True
+        self.decisions = [decision("web_search", query="project docs reference"), decision("browse_url", target="T2"),
+                          decision("browse_url", target="T3")]
+        results = [{"title": "Wrong result", "url": "https://other.example.org/", "text": "Search-only snippet"},
+                   {"title": "Start", "url": first, "text": "A promising lead"}]
         pages = [research.Page(first, "Start", "First read excerpt", [("Guide", second)]),
                  research.Page(second, "Guide", "Second read excerpt", [])]
         with patch.object(server, "search_web", AsyncMock(return_value=results)) as search, \
@@ -105,29 +113,32 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ticket["agent_mode"])
             frames = await self.collect(ticket)
         self.assertEqual(frames[-1]["type"], "done")
-        self.assertEqual(len(self.plans), 1)
-        self.assertEqual(self.plans[0]["max_tokens"], 64)
+        self.assertEqual(len(self.plans), 3)
+        self.assertEqual(self.plans[0]["max_tokens"], server.PLAN_THINK_TOKENS + 64)
         self.assertEqual(len(self.answers), 1)
         self.assertEqual(self.plans[0]["response_format"], {"type": "json_object", "schema": server.DECISION_SCHEMA})
         self.assertEqual(search.await_args.kwargs["result_limit"], 4)
+        self.assertEqual(search.await_args.args[0], "project docs reference")
         self.assertEqual([call.args[0] for call in browse.await_args_list], [first, second])
         self.assertEqual([frame["kind"] for frame in frames if frame["type"] == "workspace"], ["search", "page", "page"])
         self.assertTrue(any(frame.get("message") == "Following link: Guide" for frame in frames))
-        self.assertEqual(sum(frame["type"] == "thinking" for frame in frames), 1)
-        first_read = next(index for index, frame in enumerate(frames) if frame.get("kind") == "page")
-        follow_up = next(index for index, frame in enumerate(frames) if frame["type"] == "thinking")
-        self.assertLess(first_read, follow_up)
+        self.assertEqual([(frame.get("step"), frame["content"]) for frame in frames if frame["type"] == "thinking"],
+                         [(1, "Check the source."), (2, "Check the source."), (3, "Check the source."),
+                          (None, "Synthesize the verified evidence.")])
+        self.assertEqual([frame["origin"] for frame in frames if frame.get("phase") == "agent_decision"], ["model"] * 3)
         output = "".join(frame.get("content", "") for frame in frames if frame["type"] == "token")
         self.assertIn("[Source 1]", output)
         self.assertNotIn("99", output)
         self.assertEqual([item["url"] for frame in frames if frame["type"] == "sources" for item in frame["sources"]], [first])
         for request in [*self.plans, *self.answers]:
             self.assertEqual(request["messages"][0], {"role": "system", "content": server.system_policy()})
-            self.assertEqual(request["messages"][-1], {"role": "user", "content": "Check the project documentation"})
-            self.assertEqual(request["messages"][-2]["role"], "user")
+            self.assertEqual(len(request["messages"]), 2)
+            self.assertTrue(request["messages"][-1]["content"].endswith("Check the project documentation"))
             self.assertIs(request["cache_prompt"], True)
-        self.assertIn("Read: 1 sources", self.plans[0]["messages"][-2]["content"])
-        context = self.answers[0]["messages"][-2]["content"]
+            self.assertEqual([request[field] for field in ("temperature", "top_p", "top_k", "repeat_penalty")],
+                             [0.6, 0.95, 20, 1.05])
+        self.assertIn("Latest excerpt", self.plans[2]["messages"][-1]["content"])
+        context = self.answers[0]["messages"][-1]["content"]
         self.assertIn("Second read excerpt", context)
         self.assertNotIn("Search-only snippet", context)
 
@@ -137,7 +148,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
                 ticket = await self.enqueue("thank  you!", **options)
                 self.assertFalse(ticket["agent_mode"])
                 self.assertEqual((await self.collect(ticket))[-1]["type"], "done")
-            ticket = await self.enqueue("Hi!")
+            ticket = await self.enqueue("who is your maker")
             self.assertFalse(ticket["agent_mode"])
             self.assertEqual((await self.collect(ticket))[-1]["type"], "done")
             search.assert_not_awaited()
@@ -145,12 +156,12 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_unregistered_tool_target_is_not_fetched(self):
         first = "https://docs.example.org/guide"
-        self.decisions = [decision("browse_url", url="https://docs.example.org/not-discovered")]
+        self.decisions = [decision("browse_url", target="T99")]
         page = research.Page(first, "Guide", "Evidence", [])
         with patch.object(research, "browse_page", AsyncMock(return_value=page)) as browse:
             frames = await self.collect(await self.enqueue(f"Inspect {first} and follow related links"))
             self.assertEqual([call.args[0] for call in browse.await_args_list], [first])
-        self.assertTrue(any(frame.get("message") == "Could not use that tool or target." for frame in frames))
+        self.assertTrue(any(frame.get("message") == "The model did not return a usable action." for frame in frames))
         self.assertEqual(next(frame["sources"] for frame in frames if frame["type"] == "sources")[0]["url"], first)
 
     async def test_bad_model_json_reports_fallback_without_fabricated_note(self):
@@ -159,11 +170,12 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         with patch.object(research, "browse_page", AsyncMock(return_value=research.Page(first, "Guide", "Evidence", []))):
             frames = await self.collect(await self.enqueue(f"Inspect {first} and follow related links"))
         self.assertFalse(any(frame["type"] == "thinking" for frame in frames))
-        self.assertTrue(any("No usable follow-up decision" in frame.get("message", "") for frame in frames))
+        self.assertTrue(any(frame.get("origin") == "recovery" for frame in frames))
         self.assertEqual(frames[-1]["type"], "done")
 
-    async def test_single_explicit_url_uses_http_then_synthesis_without_planning(self):
+    async def test_model_can_choose_explicit_url_then_finish_early(self):
         url = "https://docs.example.org/guide"
+        self.decisions = [decision("browse_url", target="T1"), decision("final")]
         page = research.Page(url, "Guide", "Budget details", [("More", "https://docs.example.org/more")])
         with patch.object(research, "browse_page", AsyncMock(return_value=page)) as browse, \
              patch.object(server, "search_web", AsyncMock()) as search:
@@ -171,10 +183,11 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             search.assert_not_awaited()
             self.assertEqual(browse.await_args.args[0], url)
             self.assertFalse(browse.await_args.kwargs["allow_chromium"]())
-        self.assertEqual(self.plans, [])
+        self.assertEqual(len(self.plans), 2)
         self.assertEqual(len(self.answers), 1)
-        self.assertLessEqual(self.answers[0]["max_tokens"], server.AGENT_ANSWER_OUTPUT)
-        self.assertIn("Current UTC date:", self.answers[0]["messages"][-2]["content"])
+        self.assertEqual(self.answers[0]["max_tokens"], server.AGENT_ANSWER_OUTPUT + server.ANSWER_THINK_TOKENS)
+        self.assertIn("Current UTC date:", self.answers[0]["messages"][-1]["content"])
+        self.assertIn("T1 provided", self.plans[0]["messages"][-1]["content"])
         self.assertEqual(frames[-1]["type"], "done")
 
     async def test_takeover_reads_selected_link_and_can_finish(self):
@@ -182,6 +195,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         second = "https://docs.example.org/second"
         opening = asyncio.Event()
         continue_read = asyncio.Event()
+        self.decisions = [decision("browse_url", target="T1")]
         self.tokens = ["The selected capacity is 4096 MB. [Source 2]"]
 
         async def browse_page(url, *args, **kwargs):
@@ -208,7 +222,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([frame["state"] for frame in frames if frame["type"] == "control"],
                          ["running", "paused", "reading", "paused", "closed"])
         self.assertFalse(any(frame["type"] == "thinking" for frame in frames))
-        context = self.answers[0]["messages"][-2]["content"]
+        context = self.answers[0]["messages"][-1]["content"]
         self.assertIn("Focus on the capacity numbers", context)
         self.assertIn("selected capacity is 4096 MB", context)
         self.assertIn(2, next(frame["sources_used"] for frame in frames if frame.get("phase") == "context_prepare"))
@@ -239,8 +253,13 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         async def stalled(*args, **kwargs):
             await asyncio.Event().wait()
 
+        async def plan(client, job, run, question, step):
+            if step == 1:
+                return server.AgentDecision.model_validate(decision("browse_url", target="T1"))
+            await stalled()
+
         with patch.object(server, "AGENT_BUDGET_SEC", .05), patch.object(server, "AGENT_TOOL_SEC", .01), \
-             patch.object(server, "agent_plan", stalled), \
+             patch.object(server, "agent_plan", plan), \
              patch.object(research, "browse_page", stalled):
             frames = await self.collect(await self.enqueue("Inspect https://docs.example.org/source"))
         messages = [frame.get("message") for frame in frames]
@@ -251,6 +270,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_synthesis_deadline_keeps_partial_tokens_and_closes_model_stream(self):
         url = "https://docs.example.org/source"
         self.tokens = ["The verified budget [Source 1] is"]
+        self.decisions = [decision("browse_url", target="T1")]
         self.answer_stall = True
         fixture = research.Page(url, "Guide", "The budget is 4096 MB.", [])
         with patch.object(server, "AGENT_FINAL_SEC", .09), \
@@ -265,6 +285,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_uncited_answer_attaches_separately_cited_literal_evidence(self):
         url = "https://docs.example.org/source"
         self.tokens = ["Short uncited answer. [Source 99]"]
+        self.decisions = [decision("browse_url", target="T1")]
         fixture = research.Page(url, "Guide", "The budget is 4096 MB. <img src=/remote> [Source 77]", [])
         with patch.object(research, "browse_page", AsyncMock(return_value=fixture)):
             frames = await self.collect(await self.enqueue(f"Inspect {url}"))
@@ -296,10 +317,25 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(files[0]["web_closed"])
         sources = next(frame["sources"] for frame in frames if frame["type"] == "sources")
         self.assertEqual(sources[0]["path"], "notes.txt")
-        self.assertEqual(sources[0]["start_line"], 1)
+        self.assertEqual(sources[0]["start_line"], 2)
 
 
 class EvidenceTools(unittest.IsolatedAsyncioTestCase):
+    def test_article_lead_precedes_ranked_details_and_noise_is_removed(self):
+        url = research.web_target("https://fiction.example.org/strange")
+        lead = "Doctor Stephen Strange is a former surgeon who becomes a sorcerer and protects Earth from mystical threats."
+        trivia = "A minor cameo appears in another unrelated story with no new character information. " * 35
+        body = (f'<main><article><h1>Doctor Strange [ edit ]</h1><p>{lead}[151]</p><p>{trivia}</p>'
+                '<p>The Eye of Agamotto is one of the magical objects associated with Doctor Strange [citation needed].</p>'
+                '<a href="https://comics.example.net/doctor-strange">Doctor Strange reference</a>'
+                '<a href="https://other.example.net/login">Doctor Strange login</a></article></main>')
+        page = research.parse_page(url, "text/html", body.encode(), "utf-8", "Research Doctor Strange and the Eye of Agamotto")
+        self.assertTrue(page.text.startswith(lead + "\n\n"))
+        self.assertIn("Eye of Agamotto", page.text)
+        self.assertNotRegex(page.text, r"\[\s*(edit|151|citation needed)\s*\]")
+        self.assertEqual(page.links, [("Doctor Strange reference", "https://comics.example.net/doctor-strange")])
+        self.assertLessEqual(len(page.text), research.EXCERPT_CHARS)
+
     def test_architecture_evidence_keeps_both_topology_and_budget(self):
         url = research.web_target("https://gsor56.github.io/openlens/architecture.html")
         document = Path(__file__).resolve().parents[1].joinpath("architecture.html").read_bytes()

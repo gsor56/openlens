@@ -22,7 +22,8 @@ FILE_LINES = 120
 FILE_EXTENSIONS = set(".md .txt .rst .py .js .ts .tsx .jsx .html .css .json .toml .yaml .yml .rs .go .java .c .h .cpp .hpp .sh .sql .rb .php .xml".split())
 SKIP_DIRS = {"node_modules", "__pycache__", "runtime", "models", "vendor", "build", "dist"}
 WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
-STOP_WORDS = set("the and for that how what which from this with into about are you can does not have will show its please".split())
+STOP_WORDS = set("the and for that how what which from this with into about are you can does not have will show its please research inspect summarize".split())
+ARTICLE_NOISE = re.compile(r"[ \t]*\[\s*(?:edit|citation\s+needed|\d+(?:\s*[,–-]\s*\d+)*)\s*\]", re.I)
 PYTHON_LATEST = "https://www.python.org/downloads/latest/"
 
 
@@ -99,11 +100,17 @@ def keywords(text: str) -> set[str]:
     return set(WORD.findall(text.lower())) - STOP_WORDS
 
 
-def excerpts(text: str, question: str) -> str:
+def excerpts(text: str, question: str, limit: int = EXCERPT_CHARS) -> str:
+    if limit <= 0:
+        return ""
     words = list(re.finditer(r"\S+", text[:PAGE_BYTES]))
     wanted = keywords(question)
-    if len(text.strip()) <= EXCERPT_CHARS:
+    if len(text.strip()) <= limit:
         return text.strip()
+    count = min(3, (len(words) + 189) // 190, max(1, (limit + 150) // 440))
+    if not count:
+        return ""
+    window_chars = min(490, (limit - 2 * (count - 1)) // count)
     ranked = []
     for offset in range(0, len(words), 190):
         windows = []
@@ -113,15 +120,15 @@ def excerpts(text: str, question: str) -> str:
             sample = text[left:right]
             hit = next((word for word in WORD.finditer(sample.lower()) if word[0] in wanted), None)
             if hit:
-                left = max(0, left + hit.start() - 110)
-            clip = text[left:left + 490].strip()
+                left = max(0, left + hit.start() - min(110, window_chars // 3))
+            clip = text[left:left + window_chars].strip()
             windows.append((len(wanted & keywords(clip)), -left, clip))
         ranked.append(max(windows))
-    selected = sorted(sorted(ranked, reverse=True)[:3], key=lambda item: -item[1])
-    return "\n\n".join(item[2] for item in selected)[:EXCERPT_CHARS]
+    selected = sorted(sorted(ranked, reverse=True)[:count], key=lambda item: -item[1])
+    return "\n\n".join(item[2] for item in selected)[:limit].strip()
 
 
-def section_excerpts(tree, question: str) -> str:
+def section_excerpts(tree, question: str, limit: int = EXCERPT_CHARS, lead_text: str = "") -> str:
     wanted = keywords(question)
     ranked = []
     for index, section in enumerate(tree.xpath("//main//section[@id] | //article//section[@id]")[:40]):
@@ -131,15 +138,50 @@ def section_excerpts(tree, question: str) -> str:
         matches = wanted & keywords(section.get("id").replace("-", " ") + " " + heading)
         if matches:
             nodes = section.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::nav)]")
-            text = " ".join(" ".join(nodes).split())
-            lead = " ".join(section.xpath("string((.//p)[1])").split())
+            text = " ".join(ARTICLE_NOISE.sub("", " ".join(nodes)).split())
+            lead = " ".join(ARTICLE_NOISE.sub("", section.xpath("string((.//p)[1])")).split())
+            if lead and lead in lead_text and len(text) < len(lead) + len(heading) + 28:
+                continue
             if len(matches) > 1 and 80 <= len(lead) <= 350 and re.search(r"\b\d[\d,.]*\s*(?:[KMGT]i?B\b|%|cores?\b)", lead):
                 text = f"{heading} {lead}".strip()
             ranked.append((len(matches), index, text))
     chosen = sorted(sorted(ranked, key=lambda item: (-item[0], item[1]))[:2], key=lambda item: item[1])
-    return "\n\n".join(
-        text if len(text) <= 540 else text[:540].rsplit(" ", 1)[0] + "…" for _, _, text in chosen
-    )
+    if not chosen or limit <= 0:
+        return ""
+    share = min(540, (limit - 2 * (len(chosen) - 1)) // len(chosen))
+    return "\n\n".join(trim_paragraph(text, share) for _, _, text in chosen)
+
+
+def trim_paragraph(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    fragment, _, _ = text[:limit].rpartition(" ")
+    return (fragment or text[:limit - 1]) + "…"
+
+
+def article_excerpts(tree, article: str, question: str) -> str:
+    paragraphs = tree.xpath("(//main | //article | //*[@id='mw-content-text'])//p["
+                            "not(ancestor::nav or ancestor::aside or ancestor::table or ancestor::footer)]")
+    lead = ""
+    for paragraph in paragraphs[:24]:
+        text = " ".join(ARTICLE_NOISE.sub("", paragraph.text_content()).split())
+        if len(text) >= 55 and len(keywords(text)) >= 6:
+            lead = text
+            break
+    if not lead and article:
+        lead = next((line.strip() for line in article.splitlines() if len(line.strip()) >= 55), "")
+    if not lead:
+        return section_excerpts(tree, question) or excerpts(article, question)
+    introduction = trim_paragraph(lead, 495)
+    remaining = EXCERPT_CHARS - len(introduction) - 2
+    ranked = section_excerpts(tree, question, remaining, lead)
+    if not ranked:
+        start = article.find(lead)
+        if 0 <= start < 600:
+            article = article[start + len(lead):].lstrip()
+        if article.strip() != introduction:
+            ranked = excerpts(article, question, remaining)
+    return "\n\n".join(part for part in (introduction, ranked) if part)
 
 
 def parse_python_release(url: httpx.URL, page: str, today: date) -> dict | None:
@@ -187,20 +229,22 @@ def page_links(tree, url: httpx.URL, question: str) -> list[tuple[str, str]]:
             target = web_target(urljoin(str(url), href))
         except (ValueError, httpx.InvalidURL):
             continue
-        if same_repo and (target.host not in {home, "raw.githubusercontent.com"} or target.path.strip("/").split("/")[:2] != repo):
-            continue
-        if (not same_repo and target.host != home) or target == url or str(target) in candidates:
+        if target == url or str(target) in candidates:
             continue
         if re.search(r"/(?:login|logout|sign[-_]?in|sign[-_]?up|settings|edit|delete)(?:/|$)", target.path, re.I):
             continue
-        label = " ".join(anchor.text_content().split())[:120]
+        label = " ".join(ARTICLE_NOISE.sub("", anchor.text_content()).split())[:120]
         if not label:
             continue
         relevant = len(wanted & keywords(label + " " + target.path))
+        internal = (target.host == home if not same_repo else
+                    target.host in {home, "raw.githubusercontent.com"} and target.path.strip("/").split("/")[:2] == repo)
+        if not internal and not relevant:
+            continue
         useful = bool(re.search(r"/(?:blob|tree|docs?|guide|reference)(?:/|$)", target.path, re.I))
-        candidates[str(target)] = (relevant, useful, -position, label)
+        candidates[str(target)] = (relevant, useful, internal, -position, label)
     best = sorted(candidates, key=candidates.get, reverse=True)[:10]
-    return [(candidates[link][3], link) for link in best]
+    return [(candidates[link][-1], link) for link in best]
 
 
 def parse_page(url: httpx.URL, content_type: str, body: bytes, encoding: str, question: str) -> Page:
@@ -223,7 +267,8 @@ def parse_page(url: httpx.URL, content_type: str, body: bytes, encoding: str, qu
     article = trafilatura.extract(tree, include_comments=False, include_tables=True, favor_precision=True)
     if article and len(article) < 400 and re.search(r"(?:enable|requires?) javascript|javascript is required", article, re.I):
         article = ""
-    return Page(str(url), title, section_excerpts(tree, question) or excerpts(article or "", question), links)
+    cleaned = ARTICLE_NOISE.sub("", article or "")
+    return Page(str(url), title, article_excerpts(tree, cleaned, question), links)
 
 
 def chromium_has_headroom() -> bool:

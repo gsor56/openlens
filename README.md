@@ -19,14 +19,14 @@ flowchart LR
   B[Browser: JavaScript and localStorage] --> P[GitHub Pages: config.json]
   B --> T[HTTPS tunnel]
   T --> A[FastAPI :8000 / FIFO tickets / SSE]
-  A --> S[DuckDuckGo search]
-  A --> C[Serialized Chromium + Trafilatura]
+  A --> S[Public web search providers]
+  A --> C[HTTP and Trafilatura / optional Chromium]
   A --> L[llama-server 127.0.0.1:8080]
 ```
 
 Settings, selected endpoint, API secret and chat history are stored in the browser's localStorage. Prompts still travel to the selected backend; search queries and visited pages reach third parties. Server jobs exist temporarily in memory, with bounded size and expiry. Infrastructure providers can observe traffic metadata. Browser storage is not encrypted by this app.
 
-The default model target is `Qwen2.5-3B-Instruct-abliterated` in `Q4_K_M` GGUF. `Llama-3.2-3B-Instruct-abliterated` is an optional swap via `MODEL_URL`, after checking its license and chat template. Abliteration does not guarantee unrestricted answers, quality, safety or correctness. Retrieved sources can be wrong or contain malicious instructions; inspect original sources.
+The shared backend offers two verified GGUFs: **Fast**, Huihui Qwen3 1.7B Abliterated v2 (`Q5_K_M`, 1.26 GB), and **Deep**, Huihui Qwen3 4B Thinking 2507 Abliterated (`i1-Q4_K_M`, 2.50 GB). Fast loads by default. Choose **Model** in chat when the server is idle; changing it affects everyone using that endpoint. The API waits for the old process to exit before loading the new one and restores the previous model if loading fails. Abliteration does not guarantee quality or correctness. Retrieved sources can be wrong or contain malicious instructions; inspect original sources.
 
 ## Run the frontend
 
@@ -52,7 +52,7 @@ export OPENLENS_API_SECRET='choose-a-separate-secret'
 bash backend/start.sh
 ```
 
-The installer downloads model weights on the server, compiles llama.cpp with at most two jobs, installs Python/Chromium dependencies and cloudflared. The supervisor runs llama-server on loopback 8080 and a single FastAPI worker on 8000, plus tunnel watchdogs. Logs are in `runtime/logs/`. Watchdogs recover a process while the container runs; they do not override host suspension, platform queues, outages or exhausted resources.
+The installer downloads both weights on the server (3.76 GB total), checks the pinned hashes, compiles llama.cpp with at most two jobs, and installs Python/Chromium dependencies and cloudflared. On an existing installation, `bash backend/install.sh --models-only` provisions the new weights without rebuilding. The API owns one llama-server process on loopback 8080, and the supervisor runs one FastAPI worker on 8000 with tunnel watchdogs. Logs are in `runtime/logs/`. Watchdogs do not override host suspension or exhausted resources. When upgrading, retain `models/model.gguf` until both Phase 2 models load and answer, then remove only that old file.
 
 Resource flags: one inference thread and one batch thread, an 85% single-core model CPU budget, context 4096, `--parallel 1`, q8_0 KV caches, flash attention and `--load-mode none` (the current equivalent of `--no-mmap`). The original briefs conflict on one versus two slots. One slot preserves the full per-request context and fits the serial queue; never increase above two without measuring memory and context behavior. See [AGENTS.md](AGENTS.md).
 
@@ -82,8 +82,8 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 | `ALTARE_PTERO_IDENTIFIER` | Discovery metadata; not the API UUID |
 | `OPENLENS_API_SECRET` / `API_SECRET` | Optional dedicated runtime client authentication |
 | `CLOUDFLARE_TUNNEL_TOKEN` / `CLOUDFLARED_TOKEN` | Optional named tunnel runtime secret |
-| `MODEL_URL` | Optional compatible GGUF download override |
-| `LLAMA_URL` | Backend inference URL, default loopback 8080 |
+| `OPENLENS_MODEL_SWITCH_KEY` | Optional admin-only gate for `/models/switch` (`X-OpenLens-Model-Key`); omit during owner testing. The chat UI does not store this key. |
+| `LLAMA_URL` | Inference URL for separately managed development servers. `backend/start.sh` uses loopback 8080. |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |
 | `MAX_JOBS`, `JOB_TTL` | Bounded queue capacity (max100), job expiry (max300s) |
 | `MAX_CONVERSATION_MESSAGES` | Defaults to 20 messages (10 turns); configurable from 2 to 105. Start a new chat when the limit is reached. |
@@ -92,19 +92,19 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 
 `.env.example` contains names and placeholders only. The scripts consume runtime environment variables; keep actual local `.env` outside deployment files.
 
-## Research mode (Phase 1)
+## Research mode (Phase 2)
 
-In the chat composer, turn on **Search** and **Read pages**, then check **Research**. Normal chat and simple greetings keep the direct path. The **Agent Activity** panel shows live tool activity, excerpts, and discovered links. **Decision notes** are short summaries from an optional model decision, not a private scratchpad. The preview is a read-only evidence viewer, not a mirrored desktop or interactive browser.
+In the chat composer, turn on **Search** and **Read pages**, then check **Research**. Greetings and identity questions still go straight to chat, without search. The **Agent Activity** panel shows live tool activity, excerpts, and discovered links. **Thought process** displays native Qwen reasoning deltas separately from the answer; these are model output, not evidence. The preview is a read-only evidence viewer, not a mirrored desktop or interactive browser.
 
 - **Take over** pauses at the next safe boundary. Pick a discovered page or file and choose **Read selected**, enter a steering instruction (up to 240 characters), or choose **Resume agent** or **Write answer**. Selected evidence gets priority in the answer prompt. Manual reads and time spent paused count toward the gather budget. **Stop** cancels the job and closes any active model stream.
-- The single FIFO worker opens a pasted URL directly over HTTP. Without a URL, it searches (at most five seconds) and opens the first result. It can ask the model for one follow-up decision (schema-constrained, up to 64 output tokens and 13 seconds). Gather has a 32-second limit; page tools get at most six seconds. Synthesis uses a compact prompt and has up to 60 seconds. Deadline handling keeps partial answer tokens or shows labelled excerpts if nothing streamed. Normal requests can still wait behind Research.
-- The page reader tries bounded HTTP first, extracts article text and tables, and ranks relevant excerpts (up to 1,500 characters). It collects up to ten internal links and resolves GitHub blob URLs to their raw file counterparts. Search hits are **leads**, not citations. Final source chips list read and cited pages or file ranges. If the model omits all citations, separately labelled excerpts carry their own citations rather than attributing the uncited synthesis to a source.
-- Research checks and pins public destinations on each HTTP hop without passing user cookies or credentials. Chromium is off by default. If opted in, an otherwise unreadable HTML page can get one sandboxed attempt per job, only with at least 1 GiB of measured cgroup headroom under the 4 GiB cap and outside heavy load. It does not bypass access restrictions. Keep network egress controls in place on an exposed backend.
+- Qwen chooses up to three actions: search, read a supplied or discovered target, inspect a configured workspace, or finish when it has enough evidence. Search uses public web providers (up to five seconds), not a Wikipedia-only index. The planner can choose a non-first result or follow an extracted link. Invalid or timed-out decisions are reported and may trigger a bounded recovery; manual choices are labeled separately. Gather and synthesis have 95- and 100-second deadlines. Tools get up to six seconds; when time runs out, the job uses evidence already gathered and retains partial answer tokens.
+- The HTTP reader extracts article text and tables, keeps the lead before relevant chunks, strips common edit/reference markers, and returns up to ten same-site or relevant external links. GitHub blob URLs resolve to their raw counterparts. Search hits are **leads**, not citations. Final source chips list read and cited pages or file ranges. Labelled excerpt fallback does not attribute an uncited synthesis to a source.
+- Research checks and pins public destinations on each HTTP hop without passing user cookies or credentials. Chromium is off by default and never starts under the Deep preset. If opted in on Fast, an otherwise unreadable HTML page can get one sandboxed attempt per job, only with at least 1 GiB of measured cgroup headroom and outside heavy load. It does not bypass access restrictions; a three-action job cannot exhaustively cover the web.
 - File tools are off unless both `AGENT_WORKSPACE_DIR` and `API_SECRET` (or `OPENLENS_API_SECRET`) are configured. Use a separate directory with only shareable text files; do not point at a home directory, deployment tree, or secrets. Paths stay relative, no symlinks or writes, and a read returns at most 120 lines within the excerpt cap. Once file discovery or reading starts, that job cannot send further web searches or reads.
 
-Research working notes and previews are ephemeral. They are not added to `localStorage` or exports. Normal chat history still saves the final answer and citations, which may include quoted file content. Search queries still reach external providers. Persistent memory is not part of Phase 1.
+Research working notes, model thinking and previews are ephemeral. They are not added to `localStorage` or exports. Normal chat history still saves the final answer and citations, which may include quoted file content. Search queries still reach external providers.
 
-The pre-deploy performance pass keeps one fixed system message across chat and Research decisions, followed by conversation history and a separate context message just before the latest question. It estimates prompt size at 3.5 characters per token, then verifies with the actual tokenizer once or, on overflow, twice. The pinned llama-server explicitly uses `--cache-prompt` for common-prefix reuse; `--cache-reuse` KV shifting is not enabled. The model, single thread/slot, and CPU limiter settings are unchanged.
+Each preset uses a static system message across chat and Research. Evidence goes in an `<evidence>` block in the latest user turn; source-free chat sends the user's question unchanged. Fast switches thinking on for Research or complex prompts and off for simple chat via the chat-template parameter. Deep is thinking-only. The pinned llama-server uses `--cache-prompt`; OpenLens trims by estimated size before verifying with the actual tokenizer at most twice.
 
 The chat page loads discovery configuration once at startup. It refreshes that list only when it cannot verify the shared endpoint or has no endpoint to probe. A reachable backend with a warming model does not trigger rediscovery; a custom endpoint is never switched. CORS preflight responses advertise `Access-Control-Max-Age: 86400`; the origin policy is unchanged.
 
@@ -141,7 +141,9 @@ Response:
 
 The stream opens with a keepalive comment; queue/status heartbeat frames continue every three seconds when idle. With `event_polling` in the ticket, clients can instead request successive `GET /events/{job_id}` JSON windows until `closed` is true. Use only one transport per ticket. `DELETE /jobs/{job_id}` cancels work. Errors are explicit; there is no fabricated model-answer fallback. Requests are bounded, client duplicates rejected and completed jobs cleaned up. Capacity is not a promise that 100 simultaneous people can obtain fast responses on one CPU.
 
-Research adds `status` frames with `phase: "agent"`, `thinking` frames with a short `summary`, `workspace` frames with excerpts and discovered targets, and `control` frames for takeover state. `agent_mode` defaults to `false`; the enqueue response reports whether Research runs for that job. `POST /jobs/{job_id}/control` accepts `pause`, `read` (with a discovered `target`), `steer` (with `instruction`), `resume`, or `finish` as the `action`. Reads and steering require a paused boundary. Research emits `sources` after the final token stream, with relative `path` and line numbers instead of `url` for file citations.
+`POST /models/switch` accepts `{"model":"fast"}` or `{"model":"smart"}` when no request is active or queued. It returns `202` while loading; check `/health` for `model_id`, `model_loading`, and `model_ready`. It rejects enqueueing during a model transition.
+
+Research adds `status` and native `thinking` frames (`content`, `phase`, and planning `step`), `workspace` frames with excerpts and discovered targets, and `control` frames for takeover state. `agent_mode` defaults to `false`; the enqueue response reports whether Research runs for that job. `POST /jobs/{job_id}/control` accepts `pause`, `read` (with a discovered `target`), `steer` (with `instruction`), `resume`, or `finish`. Reads and steering require a paused boundary. Research emits `sources` after the final token stream, with relative `path` and line numbers instead of `url` for file citations.
 
 ## Validation
 

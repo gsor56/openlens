@@ -14,12 +14,8 @@ export PLAYWRIGHT_BROWSERS_PATH="$ROOT/runtime/browsers"
 export UV_CACHE_DIR="$ROOT/runtime/uv-cache"
 export CMAKE_BUILD_PARALLEL_LEVEL=2
 LLAMA_REF="${LLAMA_REF:-218c576c89c83293a58d2d6169a93c0ec39c8b1a}"
-DEFAULT_MODEL_URL='https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf'
-MODEL_URL="${MODEL_URL:-$DEFAULT_MODEL_URL}"
-if [[ "$MODEL_URL" == "$DEFAULT_MODEL_URL" ]]; then
-  export MODEL_SHA256="${MODEL_SHA256:-c771d34ef5ad81f3a2ffb44a747c61de35b7ea2cc1fa522d9613e872a6dfe9eb}"
-else
-  export MODEL_SHA256="${MODEL_SHA256:-}"
+if [[ "${1:-}" == --models-only ]]; then
+  exec .venv/bin/python -m backend.model_catalog
 fi
 echo "[OpenLens] install started $(date -u +%FT%TZ)"
 for cmd in bash git curl tar g++ make; do
@@ -44,21 +40,7 @@ cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DGGML_CUDA=OFF \
   -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
   -DCMAKE_BUILD_TYPE=Release
 cmake --build llama.cpp/build --target llama-server -j 2
-if [[ ! -f models/model.gguf ]]; then
-  curl --fail --location --retry 5 --continue-at - "$MODEL_URL" -o models/model.gguf.part
-  # GGUF magic + minimum expected model size: never treat an error page as weights.
-  .venv/bin/python - <<'PY'
-from pathlib import Path
-import hashlib, os
-p = Path('models/model.gguf.part')
-with p.open('rb') as f:
-    assert f.read(4) == b'GGUF' and p.stat().st_size > 1_000_000_000, 'Invalid model download'
-if os.environ.get('MODEL_SHA256'):
-    with p.open('rb') as f:
-        assert hashlib.file_digest(f, 'sha256').hexdigest() == os.environ['MODEL_SHA256'], 'Model checksum mismatch'
-p.rename('models/model.gguf')
-PY
-fi
+.venv/bin/python -m backend.model_catalog
 case "$(uname -m)" in
   x86_64) CF_ARCH=amd64 ;;
   aarch64|arm64) CF_ARCH=arm64 ;;

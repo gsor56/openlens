@@ -154,7 +154,8 @@ async def check_research_controls(browser, origin):
             for event in [{'type': 'control', 'state': 'running'},
                           {'type': 'status', 'phase': 'agent', 'step': 1, 'message': 'Opening resource docs…'},
                           {'type': 'workspace', 'kind': 'links', 'title': 'Discovered', 'targets': [target]},
-                          {'type': 'thinking', 'action': 'browse_url', 'summary': 'Check the published resource figures.'}]:
+                          {'type': 'thinking', 'phase': 'planning', 'step': 1, 'content': 'Check the published '},
+                          {'type': 'thinking', 'phase': 'planning', 'step': 1, 'content': 'resource figures.'}]:
                 events.put_nowait(event)
             payload = {'job_id': 'research-qa', 'agent_mode': True, 'event_polling': True}
         elif path == '/events/research-qa':
@@ -193,6 +194,8 @@ async def check_research_controls(browser, origin):
         await page.locator('#send-button').click()
         await expect(page.get_by_role('heading', name='Agent Activity')).to_be_visible()
         await expect(page.locator('#research-think-text')).to_have_text('Check the published resource figures.')
+        await expect(page.locator('.research-notes summary')).to_have_text('Thought process')
+        assert await page.locator('.research-notes').get_attribute('open') is None
         await page.locator('#research-pause').click()
         await page.locator('#research-instruction').fill('Prioritize the RAM limit.')
         await page.locator('#research-steer').click()
@@ -211,6 +214,54 @@ async def check_research_controls(browser, origin):
         await page.locator('#research-close').click()
         await page.get_by_role('button', name='Start a new conversation').click()
         await expect(page.locator('.conversation-limit')).to_be_hidden()
+    finally:
+        await context.close()
+
+
+async def check_model_switcher(browser, origin):
+    context = await browser.new_context(viewport={'width': 390, 'height': 844})
+    await context.add_init_script("localStorage.setItem('openlens.consent.v1','accepted')")
+    page = await context.new_page()
+    endpoint = 'https://model-fixture.invalid'
+    headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+               'Access-Control-Allow-Headers': 'content-type'}
+    active, target = 'fast', None
+    transitions = []
+
+    async def mock(route):
+        nonlocal target
+        if route.request.method == 'OPTIONS':
+            return await route.fulfill(status=204, headers=headers)
+        if route.request.url.endswith('/health'):
+            payload = {'status': 'degraded' if target else 'ok', 'model_id': active, 'model_loading': target,
+                       'model_ready': not target, 'model_switch_available': True,
+                       'models': [{'id': name, 'installed': True} for name in ('fast', 'smart')]}
+            return await route.fulfill(json=payload, headers=headers)
+        if route.request.url.endswith('/models/switch'):
+            target = route.request.post_data_json['model']
+            transitions.append(target)
+            return await route.fulfill(status=202, json={'status': 'loading', 'model_id': target}, headers=headers)
+        await route.fulfill(status=404, headers=headers)
+
+    try:
+        await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
+        await page.route(endpoint + '/**', mock)
+        await page.goto(origin + '/chat.html')
+        model = page.get_by_label('Model', exact=True)
+        await expect(model).to_have_value('fast')
+        await expect(model).to_be_enabled()
+        for chosen, label in (('smart', 'Deep'), ('fast', 'Fast')):
+            await model.select_option(chosen)
+            await expect(page.locator('#model-state')).to_contain_text('Loading ' + label)
+            await expect(model).to_be_disabled()
+            await expect(page.locator('#send-button')).to_be_disabled()
+            await page.wait_for_function("document.querySelector('#connection-label').textContent === 'Model loading'")
+            active, target = chosen, None
+            await expect(model).to_be_enabled()
+            await expect(model).to_have_value(chosen)
+            await expect(page.locator('#send-button')).to_be_enabled()
+        assert transitions == ['smart', 'fast']
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         await context.close()
 
@@ -291,7 +342,9 @@ async def main(origin):
   await check_chat_discovery(browser, origin)
   checks.append('chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints')
   await check_research_controls(browser, origin)
-  checks.append('chat: Quick Tunnel event windows, early pause, live notes, selected read, steering, and conversation cap')
+  checks.append('chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap')
+  await check_model_switcher(browser, origin)
+  checks.append('chat: idle shared model switch, warming state, and mobile layout')
   assert not errors,errors
   (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))

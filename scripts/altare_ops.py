@@ -61,7 +61,7 @@ def main():
         print(json.dumps({"name": server["name"], "memoryMb": server.get("memoryMb"), "diskMb": server.get("diskMb"), "cpuPercent": server.get("cpuPercent"), "location": details.get("location"), "git_connected": details.get("git") is not None}, indent=2))
     elif args.action == "upload":
         root = Path(__file__).resolve().parents[1]
-        files = ["boot.sh", "backend/install.sh", "backend/start.sh", "backend/server.py", "backend/research.py", "backend/status.py", "backend/cpu_limit.py", "backend/requirements.txt", "backend/__init__.py"]
+        files = ["boot.sh", "backend/install.sh", "backend/start.sh", "backend/server.py", "backend/research.py", "backend/inference.py", "backend/model_catalog.py", "backend/model_runtime.py", "backend/status.py", "backend/cpu_limit.py", "backend/requirements.txt", "backend/__init__.py"]
         for name in files:
             api(prefix + "/files/write", {"path": "/" + name, "content": (root / name).read_text(encoding="utf-8").replace("\r\n", "\n")})
             print("Uploaded " + name)

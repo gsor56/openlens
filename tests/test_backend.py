@@ -182,7 +182,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                    {"role": "user", "content": "recent question"},
                    {"role": "assistant", "content": "recent answer"},
                    {"role": "user", "content": "new query"}]
-        context = "OpenLens context (chat answer). Use only supplied evidence."
+        context = "Current UTC date: 2026-12-09."
         keep = server.PromptBlock("[Source 2] useful excerpt", {"index": 2})
         drop = server.PromptBlock("excess evidence " * 1000, {"index": 1})
         async with server.httpx.AsyncClient() as client:
@@ -192,13 +192,12 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(self.token_counts[0], server.PROMPT_BUDGET)
         self.assertEqual(trimmed[0], {"role": "system", "content": server.system_policy()})
         self.assertEqual(trimmed[1:3], history[2:4])
-        self.assertEqual(trimmed[-2], {"role": "user", "content": context + "\n" + keep.text})
-        self.assertEqual(trimmed[-1], history[-1])
+        self.assertEqual(trimmed[-1], {"role": "user", "content": f"<evidence>\n{context}\n{keep.text}\n</evidence>\n\nQuestion: new query"})
         self.assertEqual(sources, [{"index": 2}])
 
     async def test_dense_context_retries_once_without_truncating_system_or_breaking_evidence(self):
         question = "高密度文字" * 800
-        context = "OpenLens context (research answer). Use only supplied evidence."
+        context = "Current UTC date: 2026-12-09."
         block = server.PromptBlock("[Source 1] useful excerpt", {"index": 1})
         async with server.httpx.AsyncClient() as client:
             trimmed, sources = await server.fit_context(client, [{"role": "user", "content": question}], context, (block,))
@@ -207,8 +206,10 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(self.token_counts[0], server.PROMPT_BUDGET)
         self.assertLessEqual(self.token_counts[1], server.PROMPT_BUDGET)
         self.assertEqual(self.templates[0][0], trimmed[0])
-        self.assertEqual(trimmed[-2]["content"], context + "\n" + block.text)
-        self.assertTrue(trimmed[-1]["content"] and question.startswith(trimmed[-1]["content"]))
+        self.assertEqual(len(trimmed), 2)
+        evidence, supplied_question = trimmed[-1]["content"].split("\n\nQuestion: ", 1)
+        self.assertEqual(evidence, f"<evidence>\n{context}\n{block.text}\n</evidence>")
+        self.assertTrue(supplied_question and question.startswith(supplied_question))
         self.assertEqual(sources, [{"index": 1}])
 
     async def test_second_token_overflow_never_starts_generation(self):
@@ -413,7 +414,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_conversation_identity_and_code_bypass_search_without_fake_citations(self):
         self.gate.set()
         with patch.object(server, "search_web", AsyncMock()) as search:
-            for number, question in enumerate(["hi", "Got it!", "sounds good", "who made you?", "what model are you?",
+            for number, question in enumerate(["hi", "Got it!", "sounds good", "who is your maker", "who trained you", "what model are you?",
                                                "can you write html?", "do you hallucinate?", "What is 2 + 2?", "7 − 4",
                                                "Calculate 40 percent of 12", "Write source code for a Python sorting function."]):
                 payload = self.payload(number)
@@ -424,9 +425,9 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                 policy = self.model_messages[-1][0]["content"]
                 self.assertIn("Alibaba Cloud", policy)
                 self.assertIn("gsor56", policy)
-                self.assertIn("You can make mistakes", policy)
-                self.assertNotIn("No sources", policy)
-                self.assertIn("No sources are supplied", self.model_messages[-1][-2]["content"])
+                self.assertIn("Qwen3-1.7B", policy)
+                self.assertEqual(len(self.model_messages[-1]), 2)
+                self.assertNotIn("OpenLens context", response.text)
                 self.assertEqual(self.model_messages[-1][-1]["content"], question)
                 self.assertIs(self.prompt_caching[-1], True)
             search.assert_not_awaited()
