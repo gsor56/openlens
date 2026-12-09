@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://told-alpha-sticky-bases.trycloudflare.com",
+  "endpoint": "https://munich-garcia-roles-bestsellers.trycloudflare.com",
   "endpoints": [
-    "https://told-alpha-sticky-bases.trycloudflare.com"
+    "https://munich-garcia-roles-bestsellers.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",
