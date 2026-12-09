@@ -107,7 +107,7 @@ The pre-deploy performance pass keeps one fixed system message across chat and R
 
 The chat page loads discovery configuration once at startup. It refreshes that list only when it cannot verify the shared endpoint or has no endpoint to probe. A reachable backend with a warming model does not trigger rediscovery; a custom endpoint is never switched. CORS preflight responses advertise `Access-Control-Max-Age: 86400`; the origin policy is unchanged.
 
-**Rollout:** Deploy `backend/server.py`, `backend/research.py`, and the startup flags together. Verify `/health` returns `status: ok` and `agent_mode: true` before testing the shared deployment. See [deployment and validation status](docs/STATUS.md#research-phase-1-development-2026-12-09).
+**Rollout:** Phase 1 is deployed. Fast-path chat and Stop work on the shared deployment, but the Quick Tunnel batches events and the live Research run hit the synthesis deadline. Treat live browser Take over as experimental. See [live test results and known limitations](docs/STATUS.md#research-phase-1-live-2026-12-09).
 
 ## API contract
 

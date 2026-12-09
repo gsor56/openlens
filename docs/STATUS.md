@@ -1,6 +1,42 @@
 # OpenLens build status
 
-Updated 2026-12-08, 23:48 IST. Backend recovered; CPU-limited runtime and revised search verified live. The recovery results below supersede the earlier interruption.
+Updated 2026-12-09. Phase 1 is deployed and reachable; see the live acceptance gaps before relying on Search or Research results.
+
+## Research Phase 1 live, 2026-12-09
+
+Release `711329c` and discovery update `f97ea5b` are on `main`. Altare's Node template was updated via the files API and restarted at 11:36:59 UTC. The rotated Quick Tunnel returned `status: ok`, `model_ready: true`, and `agent_mode: true`; the public Pages chat used that endpoint without overrides. The model, one thread and slot, and 85% CPU limiter were retained. File tools and Research Chromium fallback remained disabled.
+
+**Direct chat and delivery.** Times are seconds from request submission to first received token and to `done`, or to first visible text and completion in Playwright. Both direct API calls reported `search_skipped: true` despite Search being selected. The Python function correctly reverses the links in place.
+
+| Prompt | API first / done | Playwright first / done |
+| --- | ---: | ---: |
+| `hi` | 27.357 / 27.358 | 6.370 / 6.702 |
+| Reverse a linked list (same conversation) | 29.153 / 29.156 | 29.575 / 29.644 |
+
+The two API requests reached the backend's first-token checkpoint at 21.881 s and 8.771 s, respectively. Native prefill logged 230 new tokens in 21.775 s, then 70 in 8.595 s. This demonstrates prefix reuse in this run, not a controlled cache-on/off speedup. The longer code answer still took longer end to end. The tunnel delivered many frames together rather than when the backend produced them. The standalone API retry also observed batching with uncompressed HTTP/1.1. Cloudflare documents that Quick Tunnels do not support SSE; a healthy `/health` response does not validate live streaming.
+
+Chromium CDP registered one `config.json` GET, one `/enqueue` preflight for seven enqueues, seven preflights on unique `/stream/{job_id}` URLs, and one Stop preflight. The preflights advertised `Access-Control-Max-Age: 86400`. The uncredentialed stream GET still sends `Content-Type: application/json` and can avoid that per-ticket preflight if the header is removed.
+
+**Search freshness.** Playwright received its answer at 29.300 s and completed at 29.302 s. It asserted Python 3.15.2 with `[Source 1]`; [that URL](https://www.python.org/downloads/latest/) redirected during verification to [Python 3.15.3](https://www.python.org/downloads/release/python-3153/), released December 8, 2026. [Source 2](https://www.python.org/downloads/) also listed 3.15.3. The links were real; the rendered answer did not match them. The initial API client timed out after 30 s without receiving a body. The longer-timeout retry had no usable results (0.772 s retrieval), gave the unverified and wrong answer `2.11.0`, and completed at 8.267 s (first token 8.266 s).
+
+**Research in Pages.** The architecture request reached an error at 120.613 s without a token or citation. Qwen produced one valid `web_search` action and one visible, expandable decision note. Step 2 did not yield a usable decision; the bounded fallback read the requested architecture page over HTTP. Step 3 reached the 45 s research deadline (not the four-step cap). Final synthesis reached its separate 75 s limit. The published architecture page describes GitHub Pages/local storage → Cloudflare Tunnel → FastAPI on port 8000 and its in-memory FIFO → llama-server on port 8080, with 4,096 MB RAM, 1.25 vCPU, 15,360 MB disk, and no GPU. The preview was real, but the model did not return that summary.
+
+**Research API retry.** Stream headers arrived at 0.667 s, but the public tunnel held the event body until the run ended. The table uses client receipt times, not backend step start times. The planner emitted two schema-valid actions, but both ran near-identical searches instead of browsing the supplied URL. Neither attempt establishes a JSON syntax failure; a generic unusable-decision status does not distinguish timeout from parsing or upstream failure.
+
+| API receipt | Signal |
+| ---: | --- |
+| 120.277 s | Step 1 `thinking` / `web_search`: search for the topology and resource budget; query `openlens architecture topology resource budget`. |
+| 120.278–120.280 s | Step 2 `thinking` / `web_search`: check the linked documentation; action actually searched `OpenLens architecture topology and resource budget`. |
+| 120.280 s | Step 3 started; the 45 s exploration deadline fired before a usable decision. No page was read and no fourth step ran. |
+| 120.281–120.287 s | Final synthesis started, delivered 20 token events (first at 120.285 s), then hit the 75 s synthesis deadline and emitted `error`. No `sources` event or `done`; the partial answer did not give the topology or budget. |
+
+**Browser controls.** Take over never became clickable during its 37 s observation window. That request finished automatically in 88.067 s; it read one page and returned an uncited overview, not a completed manual takeover. Stop during a separate active job sent `DELETE` and got HTTP 200 in 0.366 s. The app reported idle on the first health poll 1.164 s after the click; the next chat completed in 16.371 s. The llama log shows the cancelled inference slot releasing 9.736 s after its cancellation signal, so app queue release is not immediate compute release.
+
+**Direct API controls.** Pause was acknowledged at 0.943 s. A selected read was rejected until the planner yielded; at 18.190 s the API accepted the architecture target and the `workspace` event confirmed the excerpt. Resume and finish were acknowledged at 25.967 and 26.840 s. The held stream later delivered `paused`, selected read, and resumed events, but final synthesis failed at 116.994 s without a token or citation. A separate API Stop on an active job acknowledged `DELETE` in 0.353 s and reported idle at 0.664 s from the DELETE start. The next chat completed at 14.146 s (first token 14.145 s).
+
+**Host observations.** The cgroup samples between 11:42:01 and 11:49:04 UTC show a 4,035,325,952-byte memory peak (3.758 GiB), no OOMs or CPU throttles, and average use of about 0.66 CPU cores over that mixed busy/idle window. This does not establish safe headroom with concurrent inference or Chromium.
+
+**Phase 2 priorities:** Move to an SSE-capable stable endpoint, verify authoritative pages for freshness claims, and shorten the planner/final prompts on the 1.25-vCPU host. Log planner deadline, schema, HTTP, and invalid-target failures separately, and measure app cancellation separately from llama slot release. Keep the 4 GB design limit.
 
 ## Research Phase 1 development, 2026-12-09
 
