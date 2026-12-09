@@ -1,5 +1,11 @@
 # OpenLens build status
 
+## Public tunnel recovery, 2026-12-09
+
+Altare's loopback API and Fast model were healthy. The previously published Quick Tunnel returned HTTP 530 after cloudflared registered a replacement at 16:47:04 UTC. The new endpoint, `https://roads-energy-agent-sparc.trycloudflare.com`, returned HTTP 200 with `model_ready: true` and allowed the Pages origin. `7f15271` published it without another server restart or runtime changes.
+
+Live Playwright confirmed the published chat reached `/health`, streamed a real `hi` reply over WebSocket, and completed in 11.609 s from Send. The public status page read **Server is up**. A Quick Tunnel can change again; use a named tunnel and stable hostname to avoid republishing discovery after a restart.
+
 ## Altare CPU tuning and live Markdown, 2026-12-09
 
 `lscpu` on the Altare Xeon E-2388G reported `fma`, `avx`, `avx2`, `avx512f`, `avx512_vbmi2` and `avx512_vnni`. The pinned llama.cpp build (`218c576c8`, GCC 12.2) independently reported `AVX2=1`, `FMA=1`, `AVX512=1`, `AVX512_VBMI=1`, `AVX512_VNNI=1` and `REPACK=1` via `llama_print_system_info`. No SIMD feature was missing or required a rebuild. Existing builds keep native dispatch; new builds explicitly enable CPU repacking.
