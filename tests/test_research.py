@@ -168,6 +168,13 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             search.assert_not_awaited()
         self.assertEqual(self.plans, [])
 
+    async def test_fast_direct_chat_skips_thinking_even_for_complex_prompts(self):
+        ticket = await self.enqueue("Compare two Python function implementations step by step.", use_browser=False)
+        events = await self.collect(ticket)
+        self.assertFalse(self.thought_calls)
+        self.assertFalse(any(event["type"] == "thinking" for event in events))
+        self.assertTrue(any(event["type"] == "token" for event in events))
+
     async def test_unregistered_tool_target_is_not_fetched(self):
         first = "https://docs.example.org/guide"
         self.decisions = [decision("browse_url", target="T99")]

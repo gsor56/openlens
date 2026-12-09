@@ -27,12 +27,10 @@ bash backend/start.sh
 ```
 
 The installer uses a user-local uv executable and a Python 3.11 virtual
-environment. It compiles a pinned llama.cpp commit using at most two compiler
-jobs, downloads the Qwen2.5-3B-Instruct-abliterated Q4_K_M model at install time,
-installs cloudflared and Playwright Chromium, and smoke-tests Chromium. A custom
-`MODEL_URL` can select a compatible GGUF, including an appropriate
-Llama-3.2-3B-Instruct-abliterated quantization, after checking its license and
-memory needs. Models are not committed to GitHub.
+environment. It compiles the pinned llama.cpp commit with native CPU tuning and
+weight repacking, using at most two compiler jobs. It provisions the verified
+Qwen3 1.7B Fast and Qwen3 4B Deep weights, installs cloudflared and Playwright
+Chromium, and smoke-tests Chromium. Models are not committed to GitHub.
 
 For nonroot containers, Chromium libraries are downloaded from the container's
 distribution repositories and extracted under `runtime/sysroot`; `LD_LIBRARY_PATH`
@@ -49,13 +47,12 @@ with access logging disabled and does not trust arbitrary proxy headers.
 `TRUST_CLOUDFLARE_HEADERS=1` accepts the visitor IP only from the loopback
 cloudflared connection. Do not enable this setting with a publicly bound API.
 
-The model uses one inference thread and one batch thread, an 85% single-core CPU budget, a **single** inference slot, 4,096 tokens of
-context, q8 KV caches and `--load-mode none` (the current equivalent of `--no-mmap`). This resolves the original prompts'
-conflicting `--parallel 1` / `--parallel 2` directives conservatively: llama.cpp
-can split total context across slots, and the FIFO application already runs only
-one generation at once. Never increase slots above two or remove `--load-mode none` (the current equivalent of `--no-mmap`)
-without remeasuring memory and context behavior. Do not remove the backend's
-single Chromium lock or increase generation temperature above 0.2.
+The validated defaults are one decode thread, two batch threads, disabled
+thread polling, a 105% model CPU budget, a single inference slot, 4,096 tokens
+of context and q8 KV caches. Fast uses `--load-mode none`; Deep uses direct I/O
+and is admin-locked by default. Do not change slots or loading modes without
+remeasuring memory and throughput. The server writes CPU flags to
+`runtime/logs/cpu.log`. See `docs/STATUS.md` for the direct and public benchmarks.
 
 Set `CLOUDFLARE_TUNNEL_TOKEN` for a named tunnel. `CLOUDFLARED_TOKEN` is accepted
 as a compatibility alias. Tokens are passed through the environment, not argv.

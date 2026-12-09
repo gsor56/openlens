@@ -38,7 +38,7 @@ class ModelRuntime:
         self.base_url = base_url
         self.managed = managed
         self.root = root
-        self.model = CATALOG.get(os.getenv("OPENLENS_MODEL_PROFILE", "fast"), DEFAULT_MODEL)
+        self.model = DEFAULT_MODEL
         self.target: ModelSpec | None = None
         self.error = ""
         self.serving = False
@@ -69,13 +69,14 @@ class ModelRuntime:
             raise RuntimeError("GGUF is unavailable or not verified")
         logs = self.root / "runtime" / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        threads = "1" if os.getenv("MODEL_THREADS") == "1" else "2"
-        batch_threads = "1" if os.getenv("MODEL_BATCH_THREADS", threads) == "1" else "2"
+        threads = "2" if os.getenv("MODEL_THREADS") == "2" else "1"
+        batch_threads = "1" if os.getenv("MODEL_BATCH_THREADS") == "1" else "2"
         command = [
             sys.executable, "backend/cpu_limit.py", "--percent", os.getenv("MODEL_CPU_PERCENT", "105"),
             "--parent-pid", str(os.getpid()), "--lock-file", "runtime/llama.lock", "--",
             "llama.cpp/build/bin/llama-server", "-m", str(model.path), "--alias", model.key,
             "--host", "127.0.0.1", "--port", "8080", "-t", threads, "-tb", batch_threads, "-c", "4096",
+            "--poll", "0", "--poll-batch", "0",
             "--parallel", "1", "-b", "16", "-ub", "16", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
             "--cache-prompt", "-fa", "on", "--load-mode", "dio" if model.thinking_only else "none", "--jinja", "--reasoning-format", "deepseek",
             "--reasoning-budget", "224",

@@ -35,7 +35,8 @@ fi
 if [[ ! -d llama.cpp/.git ]]; then git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git; fi
 git -C llama.cpp fetch --depth 1 origin "$LLAMA_REF"
 git -C llama.cpp checkout --detach FETCH_HEAD
-cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DGGML_CUDA=OFF \
+if command -v lscpu >/dev/null; then LC_ALL=C lscpu | awk '/^(Architecture|Model name|Flags):/'; fi
+cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DGGML_CPU_REPACK=ON -DGGML_CUDA=OFF \
   -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF \
   -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
   -DCMAKE_BUILD_TYPE=Release

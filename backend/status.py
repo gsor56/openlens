@@ -47,7 +47,7 @@ def snapshot():
                 item['load_mode'] = 'dio' if '--load-mode dio' in args else 'none'
                 item['parallel_one'] = '--parallel 1' in args
                 item['context_4096'] = '-c 4096' in args
-                for flag, label in (("-t", "threads"), ("-tb", "batch_threads")):
+                for flag, label in (("-t", "threads"), ("-tb", "batch_threads"), ("--poll", "poll"), ("--poll-batch", "poll_batch")):
                     match = re.search(r"(?:^| )" + flag + r" (\d+) ", args)
                     item[label] = int(match[1]) if match else None
                 item['one_thread'] = item['threads'] == item['batch_threads'] == 1
@@ -65,6 +65,7 @@ def snapshot():
         "memory_file_bytes": memory.get('file'),
         "memory_events": read('/sys/fs/cgroup/memory.events'),
         "cpu_max": read('/sys/fs/cgroup/cpu.max'),
+        "cpu_max_burst": read('/sys/fs/cgroup/cpu.max.burst'),
         "cpu_stat": read('/sys/fs/cgroup/cpu.stat'),
         "browser_smoke_passed": (ROOT / 'runtime/browser-ready').exists(),
         "model_health": health('http://127.0.0.1:8080/health'),

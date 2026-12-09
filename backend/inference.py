@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from contextlib import aclosing
+from dataclasses import dataclass, field
 import json
+import os
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -10,6 +13,26 @@ ASSISTANT = "<|im_start|>assistant\n"
 THINK_OPEN = "<think>\n"
 THINK_CLOSE = "\n</think>\n\n"
 STOP = ["<|im_end|>", "<|endoftext|>"]
+
+
+@dataclass(frozen=True)
+class Upstream:
+    base_url: str
+    model: str
+    api_key: str = field(repr=False, default="")
+
+    @classmethod
+    def from_env(cls) -> Upstream | None:
+        base = os.getenv("UPSTREAM_BASE_URL", "").strip().rstrip("/")
+        model = os.getenv("UPSTREAM_MODEL", "").strip()
+        key = os.getenv("UPSTREAM_API_KEY", "").strip()
+        if not (base or model or key):
+            return None
+        url = urlsplit(base)
+        secure = url.scheme == "https" or (url.scheme == "http" and url.hostname in {"127.0.0.1", "::1"})
+        if not (secure and url.hostname and model) or url.username is not None or url.query or url.fragment:
+            raise ValueError("Set UPSTREAM_BASE_URL to an HTTPS API base (HTTP only on loopback) and set UPSTREAM_MODEL.")
+        return cls(base, model, key)
 
 
 def sampling(thought_tokens: int, temperature: float) -> dict:
@@ -101,3 +124,58 @@ async def completion(client: httpx.AsyncClient, base_url: str, prompt: str, *, t
     for kind, delta in parser.feed("", final=True):
         if kind == "content":
             yield kind, delta
+
+
+async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, messages: list[dict], *,
+                              thought_tokens: int, answer_tokens: int, temperature: float, schema: dict | None = None):
+    options = sampling(thought_tokens, temperature)
+    headers = {"Accept": "text/event-stream", "Accept-Encoding": "identity"}
+    if upstream.api_key:
+        headers["Authorization"] = f"Bearer {upstream.api_key}"
+    body = {"model": upstream.model, "messages": messages, "stream": True,
+            "max_tokens": thought_tokens + answer_tokens, "temperature": options["temperature"], "top_p": options["top_p"]}
+    if schema is not None:
+        latest = dict(messages[-1])
+        latest["content"] += "\nReturn exactly one JSON object, with no code fence or other text: " + json.dumps(schema, separators=(",", ":"))
+        body["messages"] = [*messages[:-1], latest]
+        body["response_format"] = {"type": "json_object"}
+    parser = TaggedThought()
+    finished = False
+    for _ in range(2 if schema is not None else 1):
+        async with client.stream("POST", f"{upstream.base_url}/chat/completions", json=body, headers=headers,
+                                 follow_redirects=False, timeout=httpx.Timeout(300, connect=5)) as response:
+            if response.status_code in {400, 422} and body.pop("response_format", None) is not None:
+                continue
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    finished = True
+                    break
+                event = json.loads(data)
+                if event.get("error"):
+                    raise RuntimeError("Upstream generation failed")
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = choice.get("delta") or {}
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                if thought_tokens and isinstance(reasoning, str) and reasoning:
+                    yield "thinking", reasoning
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    for kind, part in parser.feed(text):
+                        if kind == "content" or thought_tokens:
+                            yield kind, part
+                if choice.get("finish_reason") is not None:
+                    finished = True
+                    break
+        break
+    if not finished:
+        raise RuntimeError("Upstream stream ended without completion")
+    for kind, part in parser.feed("", final=True):
+        if kind == "content" or thought_tokens:
+            yield kind, part

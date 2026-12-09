@@ -32,6 +32,8 @@ Before final delivery update docs/STATUS.md with exact results and failures, liv
 
 ## CPU budget and delivery
 
-The streaming upgrade uses two inference and batch threads (`-t 2 -tb 2`, `OMP_NUM_THREADS=1`) through `backend/cpu_limit.py`, default `MODEL_CPU_PERCENT=105`. The wrapper samples model CPU time and pauses/resumes its process group. It caps sustained model work, not every container-wide burst; measure cgroup usage and throttling over stated intervals before claiming headroom. Shutdown must resume a stopped child before TERM. Fast stays enabled and default; keep both GGUFs on disk and one resident model. Compiler job limit remains two.
+Altare measured better decode with `-t 1 -tb 2 --poll 0 --poll-batch 0` (`OMP_NUM_THREADS=1`). Keep `backend/cpu_limit.py` at the default `MODEL_CPU_PERCENT=105`; it did not show a large slowdown. It caps sustained model work, not every container-wide burst; measure cgroup usage before claiming headroom. Shutdown must resume a stopped child before TERM. Local boot always loads Fast (`Q4_K_S`; `Q5_K_M` can be selected for rollback). Deep stays on disk and requires `ENABLE_DEEP_MODEL=1` plus the key in `X-OpenLens-Model-Key`. Load one local model at a time; don't start it at all in upstream mode. Compiler job limit remains two. Do not force AVX512 on other hosts; the pinned native build already supports it on Altare.
+
+The optional server-side upstream receives prompts and evidence. Keep the key out of client config, logs and browser storage; use the runtime client API secret to protect a shared paid provider. Don't label fixture output or advertised GPU throughput as measured live results.
 
 Do not equate the first event with the first model token. Measure time to the first `thinking` and `token` frames separately, and use llama's timing logs for native decode throughput. Verify the transport with the public tunnel and a real Pages origin before claiming unbuffered delivery.

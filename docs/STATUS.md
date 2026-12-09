@@ -1,5 +1,29 @@
 # OpenLens build status
 
+## Altare CPU tuning and live Markdown, 2026-12-09
+
+`lscpu` on the Altare Xeon E-2388G reported `fma`, `avx`, `avx2`, `avx512f`, `avx512_vbmi2` and `avx512_vnni`. The pinned llama.cpp build (`218c576c8`, GCC 12.2) independently reported `AVX2=1`, `FMA=1`, `AVX512=1`, `AVX512_VBMI=1`, `AVX512_VNNI=1` and `REPACK=1` via `llama_print_system_info`. No SIMD feature was missing or required a rebuild. Existing builds keep native dispatch; new builds explicitly enable CPU repacking.
+
+**Direct-loopback benchmark, 16:17–16:24 UTC.** Same prompt and 64 generated tokens per case, no prompt-cache reuse, one llama process at a time, no browser/tunnel in the path. Native decode excludes prefill; total includes it. CPU is mean cgroup usage during the request as a percentage of one core. RAM is the sampled cgroup peak including load. Altare reported `cpu.max=125000 100000` with a burst allowance; zero cgroup throttled periods and zero OOM kills were recorded across these samples. Observed peaks were below the application's 4 GB target; these are not guarantees for every load.
+
+| Preset and quant | Decode / batch threads | Polling | 105% model limiter | Native tok/s | Total | Mean CPU | Peak RAM |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| Fast Q5_K_M, old | 2 / 2 | default | on | 2.101 | 32.917 s | 71.84% | 2.902 GB |
+| Fast Q5_K_M | 1 / 2 | off | on | 3.770 | 20.219 s | 65.75% | 2.906 GB |
+| Fast Q5_K_M | 2 / 2 | off | on | 2.338 | 29.281 s | 77.55% | 2.906 GB |
+| Fast Q5_K_M | 1 / 2 | off | off | 3.469 | 19.900 s | 64.56% | 2.900 GB |
+| Fast Q5_K_M | 2 / 2 | off | off | 2.505 | 27.918 s | 78.71% | 2.900 GB |
+| **Fast Q4_K_S, selected** | **1 / 2** | **off** | **on** | **4.702** | **15.638 s** | **64.55%** | **2.520 GB** |
+| Fast i1-Q4_0 | 1 / 2 | off | on | 4.714 | 15.177 s | 63.60% | 2.513 GB |
+| Deep i1-Q4_K_M, old | 2 / 2 | default | on | 1.500 | 46.473 s | 83.01% | 2.985 GB |
+| Deep i1-Q4_K_M, candidate | 1 / 2 | off | on | 2.161 | 32.630 s | 69.32% | 2.985 GB |
+
+Two decode threads used more CPU while delivering fewer tokens on this host. The with/without comparison does not support a 4× limiter slowdown, so the limiter stays on. `Q4_K_S` and `i1-Q4_0` were effectively tied in this run; `Q4_K_S` is from the same quantization release as `Q5_K_M`. The old Q5 weights are retained for rollback. Deep was measured in isolation, not unlocked for the public UI.
+
+The public chat now renders sanitized GFM Markdown in the active answer on animation frames and keeps unchanged blocks in place. Optional upstream inference is server-side and reuses Chat/Research streaming and cancellation. No real GPU provider was configured on this deployment; no GPU tokens/s claim is made.
+
+Local QA: 74 Python tests, 21 Playwright interaction checks, nine fixture capture checks, and Python, JavaScript and Bash syntax checks passed. The browser fixture verified a growing table and highlighted, still-open code fence before `done`, plus the locked Deep menu. Upstream tests cover Chat, Research planning and citations, and closing the upstream response on cancellation using a fixture.
+
 ## WebSocket and inference update, 2026-12-09
 
 `3da7322` added WebSocket-first chat, animation-frame updates to the active answer, and titled source links in place of raw citation markers outside code. Altare matched the uploaded files by read-back and accepted a restart at 14:57:22 UTC; the replacement tunnel was healthy at 14:57:47 UTC and published via `7e766e9`. SSE and Quick Tunnel event windows remain available if the socket cannot claim a ticket. A claimed socket closes its job on disconnect. Fast is still default, Deep is selectable, and only one model loads at a time.

@@ -1,4 +1,5 @@
 import asyncio
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from backend import inference, model_runtime, server
+from backend import inference, model_catalog, model_runtime, server
 from backend.model_catalog import CATALOG, DEFAULT_MODEL
 from backend.model_runtime import ModelRuntime
 
@@ -40,24 +41,27 @@ class ModelSwitching(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(server, "model_runtime", self.runtime))
         self.enterContext(patch.object(server, "manager", server.QueueManager()))
         self.enterContext(patch.object(server, "installed", return_value=True))
+        self.enterContext(patch.object(model_catalog, "installed", return_value=True))
         self.enterContext(patch.object(server, "API_SECRET", ""))
-        self.enterContext(patch.object(server, "MODEL_SWITCH_KEY", ""))
+        self.enterContext(patch.object(server, "ENABLE_DEEP_MODEL", True))
+        self.enterContext(patch.object(server, "MODEL_SWITCH_KEY", "owner"))
+        self.admin_headers = {"X-OpenLens-Model-Key": "owner"}
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"))
         self.addAsyncCleanup(self.runtime.close)
 
     async def test_switch_waits_for_idle_and_blocks_enqueue_until_ready(self):
         server.manager.pending.append("job")
-        self.assertEqual((await self.client.post("/models/switch", json={"model": "smart"})).status_code, 409)
+        self.assertEqual((await self.client.post("/models/switch", json={"model": "smart"}, headers=self.admin_headers)).status_code, 409)
         server.manager.pending.clear()
-        response = await self.client.post("/models/switch", json={"model": "smart"})
+        response = await self.client.post("/models/switch", json={"model": "deep"}, headers=self.admin_headers)
         self.assertEqual(response.status_code, 202)
         state = (await self.client.get("/health")).json()
         self.assertFalse(state["model_ready"])
         self.assertEqual((state["model_id"], state["model_loading"]), ("fast", "smart"))
         payload = {"messages": [{"role": "user", "content": "hi"}], "client_id": "test"}
         self.assertEqual((await self.client.post("/enqueue", json=payload)).status_code, 503)
-        self.assertEqual((await self.client.post("/models/switch", json={"model": "fast"})).status_code, 409)
+        self.assertEqual((await self.client.post("/models/switch", json={"model": "fast"}, headers=self.admin_headers)).status_code, 409)
         self.release.set()
         await self.runtime.transition
         state = (await self.client.get("/health")).json()
@@ -70,7 +74,7 @@ class ModelSwitching(unittest.IsolatedAsyncioTestCase):
     async def test_switch_failure_restores_the_previous_model(self):
         self.fail = True
         self.release.set()
-        self.assertEqual((await self.client.post("/models/switch", json={"model": "smart"})).status_code, 202)
+        self.assertEqual((await self.client.post("/models/switch", json={"model": "smart"}, headers=self.admin_headers)).status_code, 202)
         await self.runtime.transition
         self.assertEqual(self.calls, ["stop", "smart", "stop", "fast"])
         state = (await self.client.get("/health")).json()
@@ -88,6 +92,28 @@ class ModelSwitching(unittest.IsolatedAsyncioTestCase):
             okay = await self.client.post("/models/switch", json={"model": "fast"}, headers=headers)
             self.assertEqual(okay.status_code, 200)
             self.assertEqual(self.calls, [])
+
+    async def test_deep_requires_both_enable_flag_and_correct_key(self):
+        for alias in ("smart", "deep"):
+            denied = await self.client.post("/models/switch", json={"model": alias})
+            self.assertEqual(denied.status_code, 403)
+        denied = await self.client.post("/models/switch", json={"model": "deep"}, headers={"X-OpenLens-Model-Key": "wrong"})
+        self.assertEqual(denied.status_code, 403)
+        for name, value in (("ENABLE_DEEP_MODEL", False), ("MODEL_SWITCH_KEY", "")):
+            with patch.object(server, name, value):
+                denied = await self.client.post("/models/switch", json={"model": "deep"}, headers=self.admin_headers)
+                self.assertEqual(denied.status_code, 403)
+                state = (await self.client.get("/health")).json()
+                models = {model["id"]: model for model in state["models"]}
+                self.assertTrue(models["fast"]["enabled"])
+                self.assertTrue(models["smart"]["installed"])
+                self.assertTrue(models["smart"]["admin_only"])
+                self.assertFalse(models["smart"]["enabled"])
+        self.assertEqual(self.calls, [])
+
+    def test_fast_boot_ignores_legacy_profile_env(self):
+        with patch.dict(os.environ, {"OPENLENS_MODEL_PROFILE": "smart"}):
+            self.assertEqual(ModelRuntime("http://llama", managed=True).model, DEFAULT_MODEL)
 
 
 class ThinkingDeltas(unittest.TestCase):

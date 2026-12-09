@@ -186,11 +186,26 @@ async def check_socket_chat(browser, origin):
         ws.send(json.dumps({'type': 'token', 'content': ' is on the list. Literal `[Source 1]`.'}))
         await expect(content).to_contain_text('is on the list.')
         assert await content.evaluate('(element) => element === window.liveMessage')
+        ws.send(json.dumps({'type': 'token', 'content': '\n\n## Metrics\n\n- Per model\n\n| Metric | Value |\n| --- | --- |\n| Speed | 4.7 |\n'}))
+        heading = content.get_by_role('heading', name='Metrics')
+        await expect(heading).to_be_visible()
+        await heading.evaluate('(element) => { window.liveHeading = element; }')
+        await expect(content.locator('ul li')).to_have_text('Per model')
+        await expect(content.locator('table td')).to_have_text(['Speed', '4.7'])
+        ws.send(json.dumps({'type': 'token', 'content': '| Threads | 1 |\n\n```python\ndef square(value):\n    return value**2\n'}))
+        await expect(content.locator('table td')).to_have_text(['Speed', '4.7', 'Threads', '1'])
+        await expect(content.locator('pre code')).to_contain_text('def square(value):')
+        await expect(content.locator('pre code .hljs-keyword').first).to_have_text('def')
+        await expect(page.get_by_role('button', name='Stop response')).to_be_visible()
+        assert await heading.evaluate('(element) => element === window.liveHeading')
+        ws.send(json.dumps({'type': 'token', 'content': '```\n\n<script>window.unsafeMarkdown = true</script>'}))
         ws.send(json.dumps({'type': 'sources', 'sources': [{'index': 1, 'url': 'https://example.org/trends', 'title': 'Trend rankings'}]}))
         ws.send(json.dumps({'type': 'done'}))
         await expect(page.get_by_role('button', name='Send message')).to_be_visible()
         await expect(page.get_by_role('link', name='Trend rankings')).to_have_attribute('href', 'https://example.org/trends')
-        await expect(content.locator('code')).to_have_text('[Source 1]')
+        await expect(content.locator('p code')).to_have_text('[Source 1]')
+        await expect(content.locator('script')).to_have_count(0)
+        assert not await page.evaluate('Boolean(window.unsafeMarkdown)')
         assert not fallback and seen == ['auth', 'start']
         await page.locator('#prompt').fill('Test fallback')
         await page.get_by_role('button', name='Send message').click()
@@ -291,22 +306,21 @@ async def check_model_switcher(browser, origin):
     endpoint = 'https://model-fixture.invalid'
     headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
                'Access-Control-Allow-Headers': 'content-type'}
-    active, target, occupied = 'fast', None, True
+    occupied = True
     transitions = []
 
     async def mock(route):
-        nonlocal target
         if route.request.method == 'OPTIONS':
             return await route.fulfill(status=204, headers=headers)
         if route.request.url.endswith('/health'):
-            payload = {'status': 'degraded' if target else 'ok', 'model_id': active, 'model_loading': target,
-                       'model_ready': not target, 'model_switch_available': True, 'active_jobs': int(occupied),
-                       'models': [{'id': name, 'installed': True} for name in ('fast', 'smart')]}
+            payload = {'status': 'ok', 'model_id': 'fast', 'model_ready': True,
+                       'model_switch_available': True, 'active_jobs': int(occupied),
+                       'models': [{'id': 'fast', 'enabled': True, 'installed': True},
+                                  {'id': 'smart', 'enabled': False, 'installed': True, 'admin_only': True}]}
             return await route.fulfill(json=payload, headers=headers)
         if route.request.url.endswith('/models/switch'):
-            target = route.request.post_data_json['model']
-            transitions.append(target)
-            return await route.fulfill(status=202, json={'status': 'loading', 'model_id': target}, headers=headers)
+            transitions.append(route.request.post_data_json['model'])
+            return await route.fulfill(status=403, headers=headers)
         await route.fulfill(status=404, headers=headers)
 
     try:
@@ -325,7 +339,10 @@ async def check_model_switcher(browser, origin):
         await expect(everyday).to_be_focused()
         await expect(everyday).to_have_attribute('aria-checked', 'true')
         await page.keyboard.press('ArrowDown')
-        await expect(deeper).to_be_focused()
+        await expect(everyday).to_be_focused()
+        await expect(deeper).to_be_disabled()
+        await expect(deeper).to_contain_text('Disabled by admin')
+        await deeper.evaluate('(button) => button.click()')
         popup, composer = await menu.bounding_box(), await page.locator('#composer').bounding_box()
         assert popup['y'] + popup['height'] <= composer['y']
         await page.keyboard.press('Escape')
@@ -334,22 +351,8 @@ async def check_model_switcher(browser, origin):
         await model.click()
         await page.locator('#prompt').click()
         await expect(menu).to_be_hidden()
-        for chosen, label, option in (('smart', 'Deep', deeper), ('fast', 'Fast', everyday)):
-            await model.click()
-            await option.click()
-            await expect(page.locator('#model-state')).to_contain_text('Loading ' + label)
-            await expect(model).to_be_disabled()
-            await expect(menu).to_be_hidden()
-            await expect(page.locator('#send-button')).to_be_disabled()
-            await page.wait_for_function("document.querySelector('#connection-label').textContent === 'Model loading'")
-            active, target = chosen, None
-            await expect(model).to_be_enabled()
-            await expect(model).to_have_text(label)
-            await expect(page.locator('#send-button')).to_be_enabled()
-            await model.click()
-            await expect(option).to_have_attribute('aria-checked', 'true')
-            await page.keyboard.press('Escape')
-        assert transitions == ['smart', 'fast']
+        assert transitions == []
+        await expect(page.locator('#send-button')).to_be_enabled()
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         await context.close()
@@ -431,11 +434,11 @@ async def main(origin):
   await check_chat_discovery(browser, origin)
   checks.append('chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints')
   await check_socket_chat(browser, origin)
-  checks.append('chat: WebSocket-first delivery, in-place text frames, citations, and JSON fallback')
+  checks.append('chat: WebSocket-first delivery, live sanitized Markdown and syntax highlighting, citations, and JSON fallback')
   await check_research_controls(browser, origin)
   checks.append('chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap')
   await check_model_switcher(browser, origin)
-  checks.append('chat: composer model menu, keyboard and dismissal, shared model switching, and mobile layout')
+  checks.append('chat: composer model menu, keyboard and dismissal, Deep admin lock, and mobile layout')
   assert not errors,errors
   (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))

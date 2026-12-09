@@ -22,11 +22,12 @@ flowchart LR
   A --> S[Public web search providers]
   A --> C[HTTP and Trafilatura / optional Chromium]
   A --> L[llama-server 127.0.0.1:8080]
+  A -. optional instead of local inference .-> G[OpenAI-compatible upstream]
 ```
 
 Settings, selected endpoint, API secret and chat history are stored in the browser's localStorage. Prompts still travel to the selected backend; search queries and visited pages reach third parties. Server jobs exist temporarily in memory, with bounded size and expiry. Infrastructure providers can observe traffic metadata. Browser storage is not encrypted by this app.
 
-The shared backend offers two verified GGUFs: **Fast**, Huihui Qwen3 1.7B Abliterated v2 (`Q5_K_M`, 1.26 GB), and **Deep**, Huihui Qwen3 4B Thinking 2507 Abliterated (`i1-Q4_K_M`, 2.50 GB). Fast loads by default. Open the **Fast / Deep** menu beside Send in the chat prompt box when the server is idle; changing it affects everyone using that endpoint. The API waits for the old process to exit before loading the new one and restores the previous model if loading fails. Abliteration does not guarantee quality or correctness. Retrieved sources can be wrong or contain malicious instructions; inspect original sources.
+**Fast**, Huihui Qwen3 1.7B Abliterated v2 (`Q4_K_S`, 1.06 GB), loads on local boot and skips thinking for ordinary chat. Research still runs the thinking and tool stages. **Deep**, Huihui Qwen3 4B Thinking 2507 Abliterated (`i1-Q4_K_M`, 2.50 GB), stays on disk and is locked in the prompt menu by default. An authorized switch affects the shared endpoint; it unloads the old model first and restores it if the new model fails. Markdown headings, lists, tables and fenced code render as the answer streams. Abliteration does not guarantee quality or correctness; inspect the original retrieved sources.
 
 ## Run the frontend
 
@@ -52,9 +53,15 @@ export OPENLENS_API_SECRET='choose-a-separate-secret'
 bash backend/start.sh
 ```
 
-The installer downloads both weights on the server (3.76 GB total), checks the pinned hashes, compiles llama.cpp with at most two jobs, and installs Python/Chromium dependencies and cloudflared. On an existing installation, `bash backend/install.sh --models-only` provisions the new weights without rebuilding. The API owns one llama-server process on loopback 8080, and the supervisor runs one FastAPI worker on 8000 with tunnel watchdogs. Logs are in `runtime/logs/`. Watchdogs do not override host suspension or exhausted resources. When upgrading, retain `models/model.gguf` until both Phase 2 models load and answer, then remove only that old file.
+The installer provisions the selected Fast weight and Deep on the server (3.56 GB total with the default quantization), verifies pinned hashes, compiles llama.cpp with at most two jobs, and installs Python/Chromium dependencies and cloudflared. `bash backend/install.sh --models-only` provisions weights without rebuilding; `FAST_MODEL_QUANTIZATION=Q5_K_M` restores the older Fast quantization on the next boot. The API owns one local llama-server process on loopback 8080, and the supervisor runs one FastAPI worker on 8000 with tunnel watchdogs. Logs are in `runtime/logs/`. Watchdogs do not override host suspension or exhausted resources.
 
-Resource defaults: two inference threads and two batch threads, a model budget of 105% of one core, context 4096, `--parallel 1`, q8_0 KV caches and flash attention. The model limiter does not cap the entire container; monitor CPU throttling and memory. Fast uses `--load-mode none`; Deep uses `--load-mode dio` and releases model-file page cache to stay within the 4 GB container target. A managed load that exceeds that target is rejected. See [AGENTS.md](AGENTS.md).
+Resource defaults: one decode thread, two batch threads, `--poll 0 --poll-batch 0`, a model budget of 105% of one core, context 4096, `--parallel 1`, q8_0 KV caches and flash attention. The model limiter does not cap the entire container. Fast uses `--load-mode none`; Deep uses `--load-mode dio` and releases model-file page cache to stay within the 4 GB target. See [the Altare benchmark](docs/STATUS.md#altare-cpu-tuning-and-live-markdown-2026-12-09) for measured results.
+
+### Optional GPU upstream
+
+Set `UPSTREAM_BASE_URL` (the API base including `/v1` if the provider requires it), `UPSTREAM_MODEL`, and `UPSTREAM_API_KEY` if the provider requires authentication. Restart the backend. It will use the provider's streamed `/chat/completions` endpoint and won't start the local llama process. Chat, Research and delivery still use the same OpenLens queue and WebSocket. Upstream health means the route is configured, not that a generation or its throughput has been verified. The speed depends on the provider and network. Unset the upstream variables and restart to return to local Fast.
+
+Provider credentials stay on the server. Prompts, history and selected evidence go to the configured provider; check its data-handling terms before enabling file tools. Protect a shared paid upstream with `OPENLENS_API_SECRET` before exposing it publicly.
 
 For a named Cloudflare tunnel, set `CLOUDFLARE_TUNNEL_TOKEN` (alias `CLOUDFLARED_TOKEN`) and configure its service as `http://127.0.0.1:8000`. Without a token, a temporary Quick Tunnel is used. Its URL can change on restart. Read the current URL from `runtime/logs/tunnel.log`, verify `/health` externally, then update the public `config.json` endpoint. Never publish a stale endpoint as ready.
 
@@ -82,10 +89,12 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 | `ALTARE_PTERO_IDENTIFIER` | Discovery metadata; not the API UUID |
 | `OPENLENS_API_SECRET` / `API_SECRET` | Optional dedicated runtime client authentication |
 | `CLOUDFLARE_TUNNEL_TOKEN` / `CLOUDFLARED_TOKEN` | Optional named tunnel runtime secret |
-| `OPENLENS_MODEL_SWITCH_KEY` | Optional admin-only gate for `/models/switch` (`X-OpenLens-Model-Key`); omit during owner testing. The chat UI does not store this key. |
+| `ENABLE_DEEP_MODEL`, `OPENLENS_MODEL_SWITCH_KEY` | Deep is disabled unless the flag is `1` and the valid admin key is supplied as `X-OpenLens-Model-Key` to `/models/switch`. The public chat never stores this key. |
+| `UPSTREAM_BASE_URL`, `UPSTREAM_MODEL`, `UPSTREAM_API_KEY` | Optional server-side OpenAI-compatible inference instead of local llama-server. |
+| `FAST_MODEL_QUANTIZATION` | `Q4_K_S` (default) or `Q5_K_M`, selected at boot. |
 | `LLAMA_URL` | Inference URL for separately managed development servers. `backend/start.sh` uses loopback 8080. |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |
-| `MODEL_CPU_PERCENT`, `MODEL_THREADS`, `MODEL_BATCH_THREADS` | Model CPU budget (% of a core) and llama thread counts. Defaults: 105, 2, 2. Lower these on smaller hosts. |
+| `MODEL_CPU_PERCENT`, `MODEL_THREADS`, `MODEL_BATCH_THREADS` | Model CPU budget (% of a core) and llama thread counts. Defaults: 105, 1, 2. Lower these on smaller hosts. |
 | `MAX_JOBS`, `JOB_TTL` | Bounded queue capacity (max100), job expiry (max300s) |
 | `MAX_CONVERSATION_MESSAGES` | Defaults to 20 messages (10 turns); configurable from 2 to 105. Start a new chat when the limit is reached. |
 | `AGENT_WORKSPACE_DIR` | Optional curated, read-only server folder for Research file tools. Requires a dedicated runtime API secret. |

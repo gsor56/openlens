@@ -40,17 +40,27 @@ class ModelSpec:
                 "size_bytes": self.size, "installed": installed(self)}
 
 
-CATALOG = {model.key: model for model in (
-    ModelSpec("fast", "Huihui-Qwen3-1.7B-abliterated-v2", "Fast · Qwen3 1.7B", "Q5_K_M",
-              "Huihui-Qwen3-1.7B-abliterated-v2-GGUF", "af887f397e0b7592d2c121223bbaeafa0fd200e1",
-              "Huihui-Qwen3-1.7B-abliterated-v2.Q5_K_M.gguf", 1257876064,
-              "7fcf4972d2553dd2f9dcae201419fb078b33f17b3f62226688fae1a95b8f05fe"),
-    ModelSpec("smart", "Huihui-Qwen3-4B-Thinking-2507-abliterated", "Deep · Qwen3 4B Thinking", "Q4_K_M",
-              "Huihui-Qwen3-4B-Thinking-2507-abliterated-i1-GGUF", "e1e518c47305e92a3d52f25a92835b2322c13f81",
-              "Huihui-Qwen3-4B-Thinking-2507-abliterated.i1-Q4_K_M.gguf", 2497281632,
-              "ec3ab8a45bb9c13fcde0bd914becc03019330f2b03bfb493de1e7a3db14bba21", True),
-)}
-DEFAULT_MODEL = CATALOG["fast"]
+def fast_variant(quantization: str, size: int, sha256: str) -> ModelSpec:
+    name = "Huihui-Qwen3-1.7B-abliterated-v2"
+    return ModelSpec("fast", name, "Fast · Qwen3 1.7B", quantization, name + "-GGUF",
+                     "af887f397e0b7592d2c121223bbaeafa0fd200e1", f"{name}.{quantization}.gguf", size, sha256)
+
+
+FAST_MODELS = {
+    "Q4_K_S": fast_variant("Q4_K_S", 1060186720, "6a8952d8f68719cc657ee499ceff38becd7dfc11a0c012c1081165ead8ac4aeb"),
+    "Q5_K_M": fast_variant("Q5_K_M", 1257876064, "7fcf4972d2553dd2f9dcae201419fb078b33f17b3f62226688fae1a95b8f05fe"),
+}
+FAST_QUANT = os.getenv("FAST_MODEL_QUANTIZATION", "Q4_K_S")
+if FAST_QUANT not in FAST_MODELS:
+    raise ValueError("FAST_MODEL_QUANTIZATION must be Q4_K_S or Q5_K_M")
+DEFAULT_MODEL = FAST_MODELS[FAST_QUANT]
+CATALOG = {
+    "fast": DEFAULT_MODEL,
+    "smart": ModelSpec("smart", "Huihui-Qwen3-4B-Thinking-2507-abliterated", "Deep · Qwen3 4B Thinking", "Q4_K_M",
+                       "Huihui-Qwen3-4B-Thinking-2507-abliterated-i1-GGUF", "e1e518c47305e92a3d52f25a92835b2322c13f81",
+                       "Huihui-Qwen3-4B-Thinking-2507-abliterated.i1-Q4_K_M.gguf", 2497281632,
+                       "ec3ab8a45bb9c13fcde0bd914becc03019330f2b03bfb493de1e7a3db14bba21", True),
+}
 
 
 def receipt(model: ModelSpec) -> str:
@@ -93,7 +103,7 @@ def provision() -> None:
         partial_size = part.stat().st_size if part.is_file() else 0
         required += model.size - min(model.size, partial_size)
     if required and shutil.disk_usage(MODELS_DIR).free < required + DISK_RESERVE:
-        raise SystemExit("Insufficient disk for both GGUFs and the install reserve; existing models were not removed.")
+        raise SystemExit("Insufficient disk for the selected Fast and Deep GGUFs and the install reserve; existing models were not removed.")
     for model in CATALOG.values():
         if installed(model):
             continue

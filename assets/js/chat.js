@@ -17,7 +17,7 @@
  conversationNotice.className='conversation-limit';conversationNotice.hidden=true;conversationNotice.setAttribute('role','status');
  freshChat.type='button';freshChat.textContent='Start a new conversation';freshChat.addEventListener('click',newChat);
  conversationNotice.append(limitLabel,freshChat);$('#composer').before(conversationNotice);
- const thoughtPanels=new WeakMap();
+ const thoughtPanels=new WeakMap(), liveMarkdown=new WeakMap();
  if(!Array.isArray(chats))chats=[];if(settings.endpointOverride===undefined){settings.endpointOverride=settings.provider==='openai'||Boolean(settings.endpoint&&!/\.trycloudflare\.com(?:[/:]|$)/i.test(settings.endpoint));}
  let clientId=read('client',null); if(!clientId){clientId=id();write('client',clientId);}
  function toast(text){$('#toast').textContent=text;$('#toast').hidden=false;setTimeout(()=>$('#toast').hidden=true,4000);}
@@ -52,7 +52,36 @@
   return (text||'').replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|~~~[\s\S]*?(?:~~~|$))|[ \t]?\[Source[ \t:]+\d{1,3}\]/gi,
    (match,literal)=>literal||'');
  }
- function richText(node,text){if(window.marked&&window.DOMPurify){node.innerHTML=DOMPurify.sanitize(marked.parse(text||''),{FORBID_TAGS:['style','iframe','form','input','button','img','video','audio'],FORBID_ATTR:['style']});}else node.textContent=text||'';node.querySelectorAll('a').forEach(a=>{if(!safeUrl(a.href))a.removeAttribute('href');a.target='_blank';a.rel='noopener noreferrer';});node.querySelectorAll('pre').forEach(pre=>{const code=pre.querySelector('code');if(code&&window.hljs){try{hljs.highlightElement(code);}catch{}}const button=document.createElement('button');button.type='button';button.className='copy-code';button.textContent='Copy code';button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code?.textContent||pre.textContent);button.textContent='Copied ✓';setTimeout(()=>button.textContent='Copy code',1600);}catch{toast('Select the code to copy it.');}});pre.append(button);});}
+ function decorateMarkdown(node){
+  const links=node.matches?.('a')?[node]:node.querySelectorAll('a');
+  for(const link of links){if(!safeUrl(link.href))link.removeAttribute('href');link.target='_blank';link.rel='noopener noreferrer';}
+  const blocks=node.matches?.('pre')?[node]:node.querySelectorAll('pre');
+  for(const pre of blocks){
+   const code=pre.querySelector('code');
+   if(code&&window.hljs){try{hljs.highlightElement(code);}catch{}}
+   const button=document.createElement('button');button.type='button';button.className='copy-code';button.textContent='Copy code';
+   button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code?.textContent||pre.textContent);button.textContent='Copied ✓';setTimeout(()=>button.textContent='Copy code',1600);}catch{toast('Select the code to copy it.');}});
+   pre.append(button);
+  }
+ }
+ function richText(node,text,live=false){
+  if(!window.marked||!window.DOMPurify){node.classList.toggle('is-streaming',live);node.textContent=text||'';return;}
+  node.classList.remove('is-streaming');
+  const body=DOMPurify.sanitize(marked.parse(text||'',{gfm:true}),{RETURN_DOM_FRAGMENT:true,
+   FORBID_TAGS:['style','iframe','form','input','button','img','video','audio'],FORBID_ATTR:['style']});
+  if(!live){decorateMarkdown(body);node.replaceChildren(body);return;}
+  const previous=liveMarkdown.get(node)||[];
+  const next=[...body.childNodes].map((block,index)=>{
+   const key=`${block.nodeType}:${block.outerHTML??block.textContent}`;
+   if(previous[index]===key)return key;
+   if(block.nodeType===Node.ELEMENT_NODE)decorateMarkdown(block);
+   const existing=node.childNodes[index];
+   if(existing)existing.replaceWith(block);else node.append(block);
+   return key;
+  });
+  while(node.childNodes.length>next.length)node.lastChild.remove();
+  liveMarkdown.set(node,next);
+ }
  function messageElement(message){
   const article=document.createElement('article');article.className='message '+message.role;
   if(message.role==='user'){const bubble=document.createElement('div');bubble.className='user-bubble';bubble.textContent=message.content;article.append(bubble);return article;}
@@ -285,12 +314,11 @@
   const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);
   $('#prompt').value='';$('#prompt').style.height='auto';setBusy(true);save();render(true);
   const liveText=$('#messages .assistant:last-child .message-content'), scroll=$('#messages-scroll');
-  liveText.classList.add('is-streaming');
   let frame=null;
   const paintAnswer=()=>{
    frame=null;
    const nearBottom=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<80;
-   liveText.textContent=answerText(answer.content);
+   richText(liveText,answerText(answer.content),true);
    if(nearBottom)scroll.scrollTop=scroll.scrollHeight;
   };
   activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;stopPromise=null;
@@ -408,7 +436,9 @@
   for(const option of modelOptions){
    const model=data.models?.find(model=>model.id===option.dataset.model);
    option.setAttribute('aria-checked',String(option.dataset.model===data.model_id));
-   option.disabled=model?.installed===false;
+   const deep=option.dataset.model==='smart';
+   option.disabled=deep||model?.installed===false;
+   if(deep)option.querySelector('small').textContent=model?.enabled?'Deep · Administrator only':'Deep · Disabled by admin';
   }
   const occupied=Boolean(data.active_jobs||data.queue_size);
   modelTrigger.disabled=Boolean(busy||loading||occupied||data.model_switch_locked);
@@ -421,7 +451,7 @@
  }
  async function switchModel(model){
   const data=modelState(), connection=settings, endpoint=base();
-  if(!data||modelTrigger.disabled||switchRequest||model===data.model_id)return;
+  if(!data||modelTrigger.disabled||switchRequest||model===data.model_id||modelOptions.find(option=>option.dataset.model===model)?.disabled)return;
   switchRequest={model,connection};renderModelControls();updateComposer();
   try{
    const response=await request(endpoint+'/models/switch',{method:'POST',headers:headers(),
