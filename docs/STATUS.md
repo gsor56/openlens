@@ -24,6 +24,17 @@ The public chat now renders sanitized GFM Markdown in the active answer on anima
 
 Local QA: 74 Python tests, 21 Playwright interaction checks, nine fixture capture checks, and Python, JavaScript and Bash syntax checks passed. The browser fixture verified a growing table and highlighted, still-open code fence before `done`, plus the locked Deep menu. Upstream tests cover Chat, Research planning and citations, and closing the upstream response on cancellation using a fixture.
 
+**Production rollout.** Seven backend files from `44ff621` matched by read-back and Altare accepted the restart at 16:36:45 UTC. Loopback health recovered, but the Quick Tunnel initially returned NXDOMAIN; public `/health` was confirmed at 16:41:59 UTC and `8f8d7f8` published the verified hostname `https://munich-garcia-roles-bestsellers.trycloudflare.com`. Startup `lscpu` flags remained the same, and the live process reported one decode thread, two batch threads and both polling settings at zero. Fast was resident (1.550 GB cgroup memory at readiness); Deep was installed but disabled. Both `deep` and `smart` requests to `/models/switch` returned HTTP 403.
+
+| Public Fast greeting | First answer | Done | Native decode |
+| --- | ---: | ---: | ---: |
+| Cold | 9.843 s | 12.156 s | 3.88 tokens/s |
+| Warm | 1.297 s | 2.453 s | 4.76 tokens/s |
+
+Both greetings skipped search and thinking and completed via the WebSocket. Native decode improved over the previous 2.66/2.81 tokens/s greetings. Cold first-token latency did not improve in this sample. A short greeting's timed decode includes its end token and need not equal the rate of visible WebSocket frames.
+
+**Live Pages Playwright.** The first check still showed Server unavailable during Pages propagation. The rerun used the published discovery file and real tunnel, without mock routes. It confirmed the locked Deep option, a table and highlighted Python while the response was still streaming, 52 token frames, a first answer frame at 5.875 s and completion at 17.250 s. No page errors. Research Take over and Resume each returned HTTP 200; Stop returned HTTP 200 and the queue was idle 0.625 s after the click. That test canceled the Research run instead of measuring synthesis.
+
 ## WebSocket and inference update, 2026-12-09
 
 `3da7322` added WebSocket-first chat, animation-frame updates to the active answer, and titled source links in place of raw citation markers outside code. Altare matched the uploaded files by read-back and accepted a restart at 14:57:22 UTC; the replacement tunnel was healthy at 14:57:47 UTC and published via `7e766e9`. SSE and Quick Tunnel event windows remain available if the socket cannot claim a ticket. A claimed socket closes its job on disconnect. Fast is still default, Deep is selectable, and only one model loads at a time.
