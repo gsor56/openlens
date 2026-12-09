@@ -2,9 +2,30 @@
 
 ## WebSocket and inference update, 2026-12-09
 
-- Local validation: 63 Python tests, 21 Playwright interaction checks and nine deterministic capture checks pass. These do not measure live transport, model speed or accuracy.
-- Chat prefers WebSockets, updates the active answer on animation frames and hides raw source markers outside code. SSE and Quick Tunnel event windows remain available before the socket claims a ticket. A claimed connection closes its job on disconnect.
-- Fast remains the default and Deep remains selectable, with one model resident. The proposed Altare runtime uses two inference/batch threads and the 105% model limiter. The compact prompt, shorter simple-chat thinking, page-list extraction and presence penalty are intended to reduce avoidable waits and repetition, not guarantee a specific response time.
+`3da7322` added WebSocket-first chat, animation-frame updates to the active answer, and titled source links in place of raw citation markers outside code. Altare matched the uploaded files by read-back and accepted a restart at 14:57:22 UTC; the replacement tunnel was healthy at 14:57:47 UTC and published via `7e766e9`. SSE and Quick Tunnel event windows remain available if the socket cannot claim a ticket. A claimed socket closes its job on disconnect. Fast is still default, Deep is selectable, and only one model loads at a time.
+
+**Live greeting benchmark.** Times are from before enqueue to the indicated public WebSocket frame, excluding time to switch models. Decode rates come from native llama logs, not WebSocket frame counts. Cold is the first greeting after load; warm is a fresh chat repeating the same greeting.
+
+| Preset | First thinking | First answer | Done | Native answer decode |
+| --- | ---: | ---: | ---: | ---: |
+| Fast cold | — | 8.109 s | 11.500 s | 2.66 tokens/s |
+| Fast warm | — | 1.281 s | 4.015 s | 2.81 tokens/s |
+| Deep cold | 19.391 s | 26.985 s | 36.188 s | 1.19 tokens/s |
+| Deep warm | 1.344 s | 8.906 s | 14.984 s | 1.48 tokens/s |
+
+The preceding polling benchmark recorded Deep's first answer at 55.000 s cold and 28.828 s warm, with completion at 83.687 s and 43.078 s. Native warm Deep decode was 1.75 tokens/s in that prior run; end-to-end improvement is not evidence of higher native throughput. The live changes reduce prompt work and cap thinking for simple Deep chat at eight tokens. Fast's cold greeting prefills 107 tokens; the same warm greeting prefills one. The native rate and first token vary by prompt, model state and host. Fast's coding follow-up skipped search and produced a correct linked-list reversal: first answer at 2.828 s, done at 54.109 s, native 2.36 tokens/s.
+
+**Published browser.** Playwright observed separate WebSocket frames and the first visible Fast reply at 1.953 s. For two turns Chromium made one discovery request, two enqueue requests and one enqueue preflight. The official Python query completed via the API in 1.265 s and displayed a titled Python.org link without a raw citation marker in Pages. Both a pre-claim API disconnect and a blocked browser WebSocket fell back to JSON windows and finished. These checks do not establish reliable native SSE through Quick Tunnel.
+
+**Research and cancellation.** The architecture prompt streamed real thinking at 13.703 s. Decision 1 timed out at 31.406 s; recovery opened the explicit URL at 31.734 s and read it at 32.078 s. Decision 2 also timed out, at 63.109 s, then synthesis started. The model got the topology and ports right but did not finish the budget: first answer 111.281 s, partial-answer deadline and separately labelled excerpts at 163.094 s, terminal `done` at 163.109 s. This was a planner deadline failure, not an observed malformed JSON response. Live Pages Take over was usable at 1.703 s, a selected article preview arrived at 3.234 s, and steering, Resume and Write answer worked. Stop during native synthesis thinking returned HTTP 200 in 0.391 s; FastAPI reported idle at 0.656 s after the click. The next reply's first answer frame came at 2.093 s. This browser test did not separately time the native slot release.
+
+**Trend quality and final release.** Intermediate trials showed that a real page read was not enough: models guessed on empty search results, Fast mislabeled search counts as views, and Deep repeated caveats after listing actual names. The final broad Search + Read pages route formats up to six source entries directly instead of asking Qwen to rewrite them. The public U.S. Google Trends feed is the fallback if search pages give no ranking; it is constrained to the same read budget and accepts only recent dated items. More specific questions and Research still use model synthesis.
+
+Altare read-back matched `01de588`; restart accepted at 15:28:13 UTC and readiness confirmed at 15:28:45 UTC. `2814ca9` published the replacement endpoint in both discovery fields. For “so what is trending right now?”, the live WebSocket run returned six Trendomap entries on Fast in **2.328 s** and on Deep in **1.813 s**, without model generation for either. The final Playwright check on published Pages exercised the feed fallback: six U.S. search terms and a single titled link, no raw source marker or repeated caveat; first content frame at **1.672 s**, done at **1.704 s**, and answer visible and Send restored by **1.922 s**. Both model choices were enabled and Fast was restored afterward.
+
+**Host samples.** The deployed startup uses `-t 2 -tb 2`, one slot, 4,096 context, `-b 16 -ub 16`, prompt caching, and a model limiter set to 105% of one core. Across the sampled runs the largest cgroup peak was **3,134,029,824 bytes** (3.13 GB); snapshots showed at most one llama process, no OOM events and no increase in CPU throttled periods. The highest observed whole-container average was **87.41% of a core** in approximately 30-second windows against the 125% quota. These are sampled averages, not claims about instantaneous peaks or other workloads.
+
+**Local verification.** 67 Python tests, 21 Playwright interaction checks, and nine deterministic capture checks pass. The browser fixture verifies incremental updates to the same answer node and that raw source markers disappear from prose while code literals remain. Fixture checks are separate from live results.
 
 ## Phase 2 release, 2026-12-09
 
@@ -20,7 +41,7 @@ Phase 2 adds idle-switchable Qwen3 presets, up to three model-chosen Research ac
 
 **Live control retest after `8425d0a`.** In Pages on Fast, Take over paused the planner at 1.828 s, the manually selected architecture preview arrived with port 8000 at 3.094 s, and Resume worked. A second pause followed by Write answer returned HTTP 200 and started synthesis at 4.328 s. Stop during that synthesis returned HTTP 200 in 0.344 s; FastAPI reported idle at 0.500 s from the click. The next `hi` reached its first visible token at 1.844 s and completed at 4.844 s without search or browser errors. This retest did not measure native slot release separately or wait for the steered synthesis to complete.
 
-Updated 2026-12-09. The faster, steerable Research release is deployed on Altare and GitHub Pages. Native SSE is still buffered by the temporary Quick Tunnel; browser activity uses event windows instead.
+At this earlier 2026-12-09 release, the temporary Quick Tunnel buffered native SSE and Pages used event windows instead. See the WebSocket update for current transport and timing.
 
 ## Steerable Research live verification, 2026-12-09
 
