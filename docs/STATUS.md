@@ -1,6 +1,31 @@
 # OpenLens build status
 
-Updated 2026-12-09. Phase 1 is deployed and reachable; see the live acceptance gaps before relying on Search or Research results.
+Updated 2026-12-09. The faster, steerable Research release is deployed on Altare and GitHub Pages. Native SSE is still buffered by the temporary Quick Tunnel; browser activity uses event windows instead.
+
+## Steerable Research live verification, 2026-12-09
+
+`73066c6` adds one- or two-call Research, early Take over, bounded event delivery and a configurable 20-message default conversation cap. `e0731cd` adds separately cited excerpts when Qwen returns an uncited or unfinished summary. `ab4b042` prioritizes user-selected evidence in the synthesis prompt. Altare restarts were accepted at 12:21:39, 12:31:49 and 12:39:44 UTC after backup and read-back. The final tunnel, `https://reflections-site-buildings-geological.trycloudflare.com`, reported ready and idle at 12:40:21 UTC. Pages discovery (`604a987`) advertises that URL in both fields. No model or CPU cap change; llama uses one slot, `-t 1 -tb 1 -c 4096 -b 16 -ub 16`, `q8_0` KV, cached prompts, and the 85% limiter. Research does not launch Chromium or read server files in production.
+
+**Delivery.** Local direct SSE tests verify the headers, initial padded comment, line-by-line tokens and disconnect cleanup. The real Quick Tunnel opened the response headers at **0.565 s**, but delivered the keepalive, first activity and first token together at **28.634 s**, then `done` at **28.635 s**. The backend reported its first token at 14.550 s; the edge did not forward `X-Accel-Buffering`. Raw SSE over Quick Tunnel is not fixed. Public Pages used bounded JSON event windows and displayed Research activity before generation. One browser session fetched `config.json` once and sent one `/enqueue` OPTIONS request across five prompts. Manual preflights advertised 86,400 seconds; Chromium's own cap still applies.
+
+| Live case | First activity | First answer text | Completion |
+| --- | ---: | ---: | ---: |
+| API one-shot Python Search | 0.643 s | 0.643 s | 0.784 s |
+| Pages Python Search on final tunnel | 0.900 s | 0.900 s | 0.974 s |
+| API `architecture.html` (first rollout) | 0.621 s | 37.327 s | 56.481 s |
+| Pages `architecture.html` (with citation fallback) | 0.698 s | 41.396 s | 64.302 s |
+| Pages Take over, steer, read and resume (before prompt priority fix) | 0.671 s | 39.133 s | 61.091 s |
+| Pages Take over, steer, read and Write answer (final rollout) | 0.777 s | 45.330 s | 64.404 s |
+
+**Search.** The official Python.org release page independently confirmed **Python 3.15.3**, released **December 8, 2026**. OpenLens returned that version, date and the exact official link as `[Source 1]`. A separate generic NASA search tried DuckDuckGo and then Yahoo/Wikipedia; retrieval including public URL checks took 1.201 s, and the model took 55.761 s end to end. The five-second retrieval limit is not a five-second answer guarantee. A stalled-provider fixture exercises the full deadline.
+
+**Explicit URL Research.** The browser observed opening at 0.698 s, scanning and an actual excerpt at 0.877 s, and writing at 3.851 s. There was no search or planner call. Qwen took about 37.347 s from synthesis start to its first token. The 60-second synthesis deadline fired at 63.851 s and the job sent `done` at 64.010 s, preserving partial tokens. Qwen wrongly placed the FIFO/web reader under llama-server and did not cite the page itself. The separately cited evidence identifies GitHub Pages → Cloudflare Tunnel → FastAPI on 8000 and its FIFO → llama-server on 8080, and provides 4,096 MB RAM, 1.25 vCPU, 15,360 MB disk and no GPU. That verifies evidence extraction and graceful completion, not the accuracy of the model's own synthesis.
+
+**Take over.** In Pages, Take over was clicked at 0.916 s and the job paused at 1.222 s. Steering and the selected Docs link were acknowledged at 1.412 s and 1.676 s; the architecture excerpt appeared by 2.336 s. Resume was acknowledged at 2.618 s. The optional planner started at 2.624 s and hit its 13-second deadline at 15.636 s. No complete decision JSON was returned, so no decision note was fabricated. The browser finished with citations for both read pages via the excerpt fallback. The earlier prompt packer had dropped the selected source. After the priority fix, the browser previewed the same discovered architecture page with both ports at 3.523 s and Write answer was acknowledged at 3.708 s. Synthesis reported `sources_used: [2]` (the user's selected page) at 3.869 s, without a planner call. Qwen's partial synthesis still needed the cited excerpt fallback; the job emitted `done` at 63.906 s without a page error.
+
+**Stop and host.** In three browser prefill stops, `DELETE` was acknowledged in 0.340 s, 0.384 s and 0.341 s; FastAPI was observed idle in 0.883 s, 0.377 s and 0.389 s from clicking Stop. Native logs show the cancelled slot releasing **1.095 s**, **0.509 s** and **1.096 s** after the cancellation signal (prior release: 9.736 s). The following requests completed; API idle and native release are separate measurements. The first acceptance window sampled a 4,087,791,616-byte peak (3.807 GiB), and the final window sampled 2,997,219,328 bytes (2.791 GiB), with zero OOMs or CPU throttles in those snapshots. This is a bounded smoke test, not a concurrency or 24/7 capacity guarantee.
+
+**Checks and next steps.** 49 Python tests, 19 Playwright fixture interaction checks, nine mock capture checks and syntax checks pass. Live API and Playwright traces use real Qwen and production Pages. Keep the event-window fallback until a stable SSE-capable tunnel is configured. Phase 2 should target prefill latency, the optional planner's deadline misses, and grounded synthesis quality; the current model still sometimes mishandles even a greeting.
 
 ## Research Phase 1 live, 2026-12-09
 
