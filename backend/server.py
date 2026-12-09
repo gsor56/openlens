@@ -648,7 +648,8 @@ async def agent_tool(job: Job, run: AgentRun, manager: "QueueManager", decision:
             run.chromium_tried |= allowed
             return allowed
 
-        page = await research.browse_page(str(url), question, browser_lock=browser_lock,
+        focus = f"{question}\n{run.direction}" if run.direction else question
+        page = await research.browse_page(str(url), focus, browser_lock=browser_lock,
                                           allow_chromium=allow_chromium, on_scan=scanning)
         targets = [run.add_target("page", label, link, "link") for label, link in page.links]
         result = {"title": page.title, "url": page.url, "text": page.text, "read_mode": page.mode}
@@ -865,14 +866,19 @@ async def local_answer(job: Job, answer: str, sources: list[dict]):
     await emit(job, "sources", sources=[source_metadata(source) for source in sources])
 
 
-async def research_excerpt_answer(job: Job, sources: list[dict]):
+async def research_excerpt_answer(job: Job, sources: list[dict], *, after_model: bool = False):
     if not sources:
         await local_answer(job, f"I couldn't verify this from readable sources as of {utc_date()} UTC.", [])
         return
-    excerpts = [f"{AgentCitations(set()).filter(source['text'], final=True)} [Source {source['index']}]"
-                for source in sources]
-    await local_answer(job, "The model did not finish a summary. Here are the excerpts I could verify:\n\n"
-                       + "\n\n".join(excerpts), sources)
+    excerpts = []
+    for source in sources:
+        text = AgentCitations(set()).filter(source["text"], final=True)
+        literal = re.sub(r"([\\`*_{}\[\]()#<>!~|&])", r"\\\1", text)
+        quote = "\n".join("> " + line for line in literal.splitlines())
+        excerpts.append(f"{quote}\n\n[Source {source['index']}]")
+    heading = ("\n\n**Excerpts from the sources read (not cited by the model)**" if after_model else
+               "The model did not finish a summary. Here are the excerpts from the sources read:")
+    await local_answer(job, heading + "\n\n" + "\n\n".join(excerpts), sources)
 
 
 async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict],
@@ -886,7 +892,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     if sources:
         context += "Answer from these excerpts; cite [Source N]. Preserve exact numbers and say if anything is unverified. "
         if agent:
-            context += "Use 2–4 short sentences. "
+            context += "Be brief; cover each requested part with exact names and units. "
         if FRESH_VERSION.search(" ".join(job.payload.messages[-1].content.split())):
             context += "For latest versions, give only the exact version and date explicitly present in the cited source; never guess. "
     else:
@@ -901,6 +907,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     phase_start = time.monotonic()
     citations = None
     emitted = False
+    read_sources = sources
     try:
         async with asyncio.timeout(AGENT_FINAL_SEC if agent else None):
             messages, selected = await fit_context(client, history, context, tuple(blocks),
@@ -933,12 +940,15 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         await emit(job, "status", phase="agent", message=("Answer deadline reached. Showing the partial answer."
                    if emitted else "Answer deadline reached. Showing the collected evidence."))
         if not emitted:
-            await research_excerpt_answer(job, sources)
+            await research_excerpt_answer(job, read_sources)
             return
     if citations:
         if tail := citations.filter("", final=True):
             await emit(job, "token", content=tail)
-        await emit(job, "sources", sources=[source_metadata(item) for item in sources if item["index"] in citations.cited])
+        if not citations.cited:
+            await research_excerpt_answer(job, read_sources, after_model=emitted)
+        else:
+            await emit(job, "sources", sources=[source_metadata(item) for item in sources if item["index"] in citations.cited])
 
 
 async def generate(job: Job, manager: "QueueManager"):

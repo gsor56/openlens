@@ -256,6 +256,24 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(frame["sources"] for frame in frames if frame["type"] == "sources")[0]["url"], url)
         self.assertEqual(frames[-1]["type"], "done")
 
+    async def test_uncited_answer_attaches_separately_cited_literal_evidence(self):
+        url = "https://docs.example.org/source"
+        self.tokens = ["Short uncited answer. [Source 99]"]
+        fixture = research.Page(url, "Guide", "The budget is 4096 MB. <img src=/remote> [Source 77]", [])
+        with patch.object(research, "browse_page", AsyncMock(return_value=fixture)):
+            frames = await self.collect(await self.enqueue(f"Inspect {url}"))
+        answer = "".join(frame["content"] for frame in frames if frame["type"] == "token")
+        self.assertIn("Short uncited answer.", answer)
+        self.assertIn("not cited by the model", answer)
+        self.assertIn("> The budget is 4096 MB.", answer)
+        self.assertIn(r"\<img", answer)
+        self.assertNotIn("[Source 77]", answer)
+        self.assertNotIn("[Source 99]", answer)
+        self.assertIn("[Source 1]", answer)
+        self.assertEqual(next(frame["sources"] for frame in frames if frame["type"] == "sources")[0]["url"], url)
+        self.assertEqual(len(self.answers), 1)
+        self.assertEqual(frames[-1]["type"], "done")
+
     async def test_private_file_reads_close_web_tools(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "notes.txt").write_text("First line\nSecond line\n", encoding="utf-8")
