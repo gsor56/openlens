@@ -42,19 +42,23 @@ def snapshot():
             fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
             item['cpu_seconds'] = round((int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK'), 3)
             if kind == 'llama':
-                item['no_mmap'] = ('--no-mmap' in args or '--load-mode none' in args)
+                item['no_mmap'] = any(flag in args for flag in ('--no-mmap', '--load-mode none', '--load-mode dio'))
+                item['load_mode'] = 'dio' if '--load-mode dio' in args else 'none'
                 item['parallel_one'] = '--parallel 1' in args
                 item['context_4096'] = '-c 4096' in args
                 item['one_thread'] = '-t 1 ' in args and '-tb 1 ' in args
             processes.append(item)
         except (OSError, StopIteration):
             pass
+    memory = dict(line.split() for line in (read('/sys/fs/cgroup/memory.stat') or '').splitlines())
     return {
         "checked_at": time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         "processes": processes,
         "memory_current_bytes": read('/sys/fs/cgroup/memory.current'),
         "memory_limit_bytes": read('/sys/fs/cgroup/memory.max'),
         "memory_peak_bytes": read('/sys/fs/cgroup/memory.peak'),
+        "memory_anon_bytes": memory.get('anon'),
+        "memory_file_bytes": memory.get('file'),
         "memory_events": read('/sys/fs/cgroup/memory.events'),
         "cpu_max": read('/sys/fs/cgroup/cpu.max'),
         "cpu_stat": read('/sys/fs/cgroup/cpu.stat'),

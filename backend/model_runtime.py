@@ -14,6 +14,23 @@ import httpx
 from .model_catalog import CATALOG, DEFAULT_MODEL, ROOT, ModelSpec, installed
 
 LOAD_TIMEOUT = 75.0
+MEMORY_TARGET = 4_000_000_000
+
+
+def drop_model_cache(model: ModelSpec) -> None:
+    if hasattr(os, "posix_fadvise"):
+        with contextlib.suppress(OSError), model.path.open("rb") as weights:
+            os.posix_fadvise(weights.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+def over_memory_target() -> bool:
+    cgroup = Path("/sys/fs/cgroup")
+    try:
+        hard_limit = int((cgroup / "memory.max").read_text())
+        current = int((cgroup / "memory.current").read_text())
+    except (OSError, ValueError):
+        return False
+    return current >= min(MEMORY_TARGET, hard_limit)
 
 
 class ModelRuntime:
@@ -58,7 +75,7 @@ class ModelRuntime:
             "llama.cpp/build/bin/llama-server", "-m", str(model.path), "--alias", model.key,
             "--host", "127.0.0.1", "--port", "8080", "-t", "1", "-tb", "1", "-c", "4096",
             "--parallel", "1", "-b", "16", "-ub", "16", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
-            "--cache-prompt", "-fa", "on", "--load-mode", "none", "--jinja", "--reasoning-format", "deepseek",
+            "--cache-prompt", "-fa", "on", "--load-mode", "dio" if model.thinking_only else "none", "--jinja", "--reasoning-format", "deepseek",
             "--reasoning-budget", "224",
         ]
         with (logs / "llama.log").open("ab", buffering=0) as log:
@@ -79,14 +96,23 @@ class ModelRuntime:
     async def load(self, model: ModelSpec) -> None:
         if self.process is not None:
             raise RuntimeError("Previous process must exit before loading another GGUF")
+        for candidate in CATALOG.values():
+            await asyncio.to_thread(drop_model_cache, candidate)
         self.process = self.spawn(model)
         async with asyncio.timeout(LOAD_TIMEOUT), httpx.AsyncClient(trust_env=False, timeout=2) as client:
             while self.process.poll() is None:
+                if model.thinking_only:
+                    await asyncio.to_thread(drop_model_cache, model)
+                if over_memory_target():
+                    raise RuntimeError("Selected model exceeded the container memory target")
                 try:
                     health = await client.get(f"{self.base_url}/health")
                     if health.is_success:
                         served = await client.get(f"{self.base_url}/v1/models")
                         if served.is_success and any(item.get("id") == model.key for item in served.json().get("data", [])):
+                            await asyncio.to_thread(drop_model_cache, model)
+                            if over_memory_target():
+                                raise RuntimeError("Selected model exceeded the container memory target")
                             self.model = model
                             self.serving = True
                             return

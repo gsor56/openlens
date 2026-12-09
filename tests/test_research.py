@@ -124,7 +124,12 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("json_schema" not in request for request in self.thought_calls))
         self.assertTrue(all("Check the source.\n</think>" in request["prompt"] for request in self.plans))
         self.assertEqual(len(self.answers), 1)
-        self.assertEqual(self.plans[0]["json_schema"], server.DECISION_SCHEMA)
+        first_actions = [branch["properties"]["action"]["const"] for branch in self.plans[0]["json_schema"]["anyOf"]]
+        self.assertEqual(first_actions, ["web_search", "final"])
+        second_actions = {branch["properties"]["action"]["const"]: branch["properties"]["args"]
+                          for branch in self.plans[1]["json_schema"]["anyOf"]}
+        self.assertEqual(set(second_actions["browse_url"]["properties"]["target"]["enum"]), {"T1", "T2"})
+        self.assertEqual(second_actions["browse_url"]["required"], ["target"])
         self.assertEqual(search.await_args.kwargs["result_limit"], 4)
         self.assertEqual(search.await_args.args[0], "project docs reference")
         self.assertEqual([call.args[0] for call in browse.await_args_list], [first, second])
@@ -169,7 +174,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         with patch.object(research, "browse_page", AsyncMock(return_value=page)) as browse:
             frames = await self.collect(await self.enqueue(f"Inspect {first} and follow related links"))
             self.assertEqual([call.args[0] for call in browse.await_args_list], [first])
-        self.assertTrue(any(frame.get("message") == "The model did not return a usable action." for frame in frames))
+        self.assertTrue(any("unavailable or repeated action" in frame.get("message", "") for frame in frames))
         self.assertEqual(next(frame["sources"] for frame in frames if frame["type"] == "sources")[0]["url"], first)
 
     async def test_bad_model_json_reports_fallback_without_fabricated_note(self):

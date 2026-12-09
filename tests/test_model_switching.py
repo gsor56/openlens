@@ -1,10 +1,12 @@
 import asyncio
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import httpx
 
-from backend import inference, server
+from backend import inference, model_runtime, server
 from backend.model_catalog import CATALOG, DEFAULT_MODEL
 from backend.model_runtime import ModelRuntime
 
@@ -103,3 +105,15 @@ class ThinkingDeltas(unittest.TestCase):
         self.assertEqual(prompt, user + "<|im_start|>assistant\n<think>\n\n</think>\n\n")
         self.assertEqual(inference.sampling(0, 0.2)["temperature"], 0.2)
         self.assertEqual(inference.sampling(224, 0.2)["temperature"], 0.6)
+
+
+class ModelProcessFlags(unittest.TestCase):
+    def test_deep_loads_without_buffering_the_weights_as_page_cache(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(model_runtime, "installed", return_value=True), \
+             patch.object(model_runtime.subprocess, "Popen") as process:
+            runtime = ModelRuntime("http://llama", managed=True, root=Path(folder))
+            for profile, mode in (("fast", "none"), ("smart", "dio")):
+                runtime.spawn(CATALOG[profile])
+                command = process.call_args.args[0]
+                self.assertEqual(command[command.index("--load-mode") + 1], mode)
+                self.assertEqual(command[command.index("--parallel") + 1], "1")
