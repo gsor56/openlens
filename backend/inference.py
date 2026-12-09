@@ -16,7 +16,7 @@ def sampling(thought_tokens: int, temperature: float) -> dict:
     return {
         "temperature": 0.6 if thought_tokens else temperature,
         "top_p": 0.95 if thought_tokens else 0.8,
-        "top_k": 20, "min_p": 0, "repeat_penalty": 1.05,
+        "top_k": 20, "min_p": 0, "repeat_penalty": 1.05, "presence_penalty": 1.15,
     }
 
 

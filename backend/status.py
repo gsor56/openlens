@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import time
 from urllib.request import urlopen
 
@@ -46,7 +47,10 @@ def snapshot():
                 item['load_mode'] = 'dio' if '--load-mode dio' in args else 'none'
                 item['parallel_one'] = '--parallel 1' in args
                 item['context_4096'] = '-c 4096' in args
-                item['one_thread'] = '-t 1 ' in args and '-tb 1 ' in args
+                for flag, label in (("-t", "threads"), ("-tb", "batch_threads")):
+                    match = re.search(r"(?:^| )" + flag + r" (\d+) ", args)
+                    item[label] = int(match[1]) if match else None
+                item['one_thread'] = item['threads'] == item['batch_threads'] == 1
             processes.append(item)
         except (OSError, StopIteration):
             pass

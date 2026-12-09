@@ -13,6 +13,12 @@ import signal
 import subprocess
 import time
 
+DEFAULT_CPU_PERCENT = 105.0
+
+
+def budget_rate(percent: float) -> float:
+    return min(DEFAULT_CPU_PERCENT, max(10.0, percent)) / 100.0
+
 
 def replenish(credit: float, elapsed: float, used: float, rate: float) -> float:
     return min(0.08, credit + max(0.0, elapsed) * rate - max(0.0, used))
@@ -38,7 +44,7 @@ def run(command: list[str], percent: float, parent_pid: int | None = None, lease
     if parent_pid is not None and os.getppid() != parent_pid:
         return 1
     child = subprocess.Popen(command, start_new_session=True, pass_fds=() if lease_fd is None else (lease_fd,))
-    rate = min(90.0, max(10.0, percent)) / 100.0
+    rate = budget_rate(percent)
     credit = 0.0
     previous_wall = time.monotonic()
     print(f'[OpenLens] model CPU budget {rate * 100:.0f}% of one core', flush=True)
@@ -79,7 +85,7 @@ def run(command: list[str], percent: float, parent_pid: int | None = None, lease
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--percent', type=float, default=85)
+    parser.add_argument('--percent', type=float, default=DEFAULT_CPU_PERCENT)
     parser.add_argument('--parent-pid', type=int)
     parser.add_argument('--lock-file', type=Path)
     parser.add_argument('command', nargs=argparse.REMAINDER)

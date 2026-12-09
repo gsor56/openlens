@@ -134,6 +134,72 @@ async def check_chat_discovery(browser, origin):
         await context.close()
 
 
+async def check_socket_chat(browser, origin):
+    endpoint = 'https://chat-socket.trycloudflare.com'
+    context = await browser.new_context()
+    await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa')")
+    page = await context.new_page()
+    connections = asyncio.Queue()
+    fallback = []
+    seen = []
+
+    async def api(route):
+        path = route.request.url.removeprefix(endpoint)
+        if path == '/health':
+            payload = {'status': 'ok'}
+        elif path == '/enqueue':
+            payload = {'job_id': 'socket-qa', 'websocket': True, 'event_polling': True}
+        elif path == '/events/socket-qa':
+            fallback.append(path)
+            payload = {'events': [{'type': 'token', 'content': 'Fallback answer'}, {'type': 'done'}], 'closed': True}
+        else:
+            raise AssertionError(path)
+        await route.fulfill(json=payload, headers={'Access-Control-Allow-Origin': origin})
+
+    async def socket(ws):
+        def frame(raw):
+            message = json.loads(raw)
+            seen.append(message['type'])
+            if message['type'] == 'auth':
+                ws.send(json.dumps({'type': 'ready'}))
+            elif message['type'] == 'start':
+                connections.put_nowait(ws)
+        if seen:
+            await ws.close()
+        else:
+            ws.on_message(frame)
+
+    try:
+        await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
+        await page.route(endpoint + '/**', api)
+        await page.route_web_socket('wss://chat-socket.trycloudflare.com/ws/socket-qa', socket)
+        await page.goto(origin + '/chat.html')
+        await page.wait_for_function("document.querySelector('#connection-status').hidden")
+        await page.locator('#prompt').fill('Which item is on the page?')
+        await page.get_by_role('button', name='Send message').click()
+        ws = await asyncio.wait_for(connections.get(), timeout=5)
+        for event in ({'type': 'status', 'message': 'Reading'}, {'type': 'token', 'content': 'Lunar garden [Source 1]'}):
+            ws.send(json.dumps(event))
+        content = page.locator('.message.assistant:last-child .message-content')
+        await expect(content).to_have_text('Lunar garden')
+        await content.evaluate('(element) => { window.liveMessage = element; }')
+        ws.send(json.dumps({'type': 'token', 'content': ' is on the list. Literal `[Source 1]`.'}))
+        await expect(content).to_contain_text('is on the list.')
+        assert await content.evaluate('(element) => element === window.liveMessage')
+        ws.send(json.dumps({'type': 'sources', 'sources': [{'index': 1, 'url': 'https://example.org/trends', 'title': 'Trend rankings'}]}))
+        ws.send(json.dumps({'type': 'done'}))
+        await expect(page.get_by_role('button', name='Send message')).to_be_visible()
+        await expect(page.get_by_role('link', name='Trend rankings')).to_have_attribute('href', 'https://example.org/trends')
+        await expect(content.locator('code')).to_have_text('[Source 1]')
+        assert not fallback and seen == ['auth', 'start']
+        await page.locator('#prompt').fill('Test fallback')
+        await page.get_by_role('button', name='Send message').click()
+        await expect(content).to_have_text('Fallback answer')
+        assert len(fallback) == 1
+    finally:
+        await context.close()
+
+
 async def check_research_controls(browser, origin):
     endpoint = 'https://research-fixture.trycloudflare.com'
     commands = []
@@ -364,6 +430,8 @@ async def main(origin):
   checks+=['status: live fixture state stays separate from recorded history; fits 390px','status: refresh handles degraded, unavailable and unexpected health payloads','status: observed timer survives reload and discards stale observations','status: bundled history fallback and JSON download']
   await check_chat_discovery(browser, origin)
   checks.append('chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints')
+  await check_socket_chat(browser, origin)
+  checks.append('chat: WebSocket-first delivery, in-place text frames, citations, and JSON fallback')
   await check_research_controls(browser, origin)
   checks.append('chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap')
   await check_model_switcher(browser, origin)

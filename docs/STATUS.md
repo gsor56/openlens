@@ -1,5 +1,11 @@
 # OpenLens build status
 
+## WebSocket and inference update, 2026-12-09
+
+- Local validation: 63 Python tests, 21 Playwright interaction checks and nine deterministic capture checks pass. These do not measure live transport, model speed or accuracy.
+- Chat prefers WebSockets, updates the active answer on animation frames and hides raw source markers outside code. SSE and Quick Tunnel event windows remain available before the socket claims a ticket. A claimed connection closes its job on disconnect.
+- Fast remains the default and Deep remains selectable, with one model resident. The proposed Altare runtime uses two inference/batch threads and the 105% model limiter. The compact prompt, shorter simple-chat thinking, page-list extraction and presence penalty are intended to reduce avoidable waits and repetition, not guarantee a specific response time.
+
 ## Phase 2 release, 2026-12-09
 
 Phase 2 adds idle-switchable Qwen3 presets, up to three model-chosen Research actions, native model thinking, and lead-first page excerpts. The Altare restart for `291b2ec` was accepted at 13:56:20 UTC. Fast was ready on loopback by 13:57:02 UTC. `cabfb5b` recovered Pages discovery at `https://extension-demanding-schedule-radiation.trycloudflare.com`; the prior tunnel returned HTTP 530 and one local resolver briefly cached NXDOMAIN for the replacement.

@@ -48,12 +48,17 @@
   });
  }
  function safeUrl(value){try{const u=new URL(value);return ['https:','http:'].includes(u.protocol)?u.href:null;}catch{return null;}}
+ function answerText(text){
+  return (text||'').replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|~~~[\s\S]*?(?:~~~|$))|[ \t]?\[Source[ \t:]+\d{1,3}\]/gi,
+   (match,literal)=>literal||'');
+ }
  function richText(node,text){if(window.marked&&window.DOMPurify){node.innerHTML=DOMPurify.sanitize(marked.parse(text||''),{FORBID_TAGS:['style','iframe','form','input','button','img','video','audio'],FORBID_ATTR:['style']});}else node.textContent=text||'';node.querySelectorAll('a').forEach(a=>{if(!safeUrl(a.href))a.removeAttribute('href');a.target='_blank';a.rel='noopener noreferrer';});node.querySelectorAll('pre').forEach(pre=>{const code=pre.querySelector('code');if(code&&window.hljs){try{hljs.highlightElement(code);}catch{}}const button=document.createElement('button');button.type='button';button.className='copy-code';button.textContent='Copy code';button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code?.textContent||pre.textContent);button.textContent='Copied ✓';setTimeout(()=>button.textContent='Copy code',1600);}catch{toast('Select the code to copy it.');}});pre.append(button);});}
  function messageElement(message){
   const article=document.createElement('article');article.className='message '+message.role;
   if(message.role==='user'){const bubble=document.createElement('div');bubble.className='user-bubble';bubble.textContent=message.content;article.append(bubble);return article;}
   const label=document.createElement('div');label.className='assistant-label';label.innerHTML='<button type="button" class="brandmark assistant-orbit" aria-label="Pulse OpenLens dot"><span class="orbit-core" aria-hidden="true"></span></button> OpenLens ';article.append(label);
    const thoughts=thoughtPanels.get(message);if(thoughts)article.append(thoughts.panel);
+  const content=document.createElement('div');content.className='message-content';richText(content,answerText(message.content));article.append(content);
   if(message.sources?.length){
    const sources=document.createElement('div');sources.className='sources';
    message.sources.forEach(source=>{
@@ -61,13 +66,11 @@
     if(!url&&!(source.read_mode==='file'&&source.path))return;
     const chip=document.createElement(url?'a':'span');chip.className='source-chip';
     if(url){chip.href=url;chip.target='_blank';chip.rel='noopener noreferrer';}
-    const number=document.createElement('b');number.textContent='['+source.index+']';
     const name=url?(source.title||new URL(url).hostname):`${source.path}:${source.start_line}–${source.end_line}`;
-    chip.title=name;chip.append(number,document.createTextNode(name));sources.append(chip);
+    chip.title=name;chip.textContent=name;sources.append(chip);
    });
    if(sources.childElementCount)article.append(sources);
   }
-  const content=document.createElement('div');content.className='message-content';richText(content,message.content);article.append(content);
   if(message.error){const error=document.createElement('div');error.className='message-error';error.textContent=message.error;article.append(error);}
   return article;
  }
@@ -203,6 +206,40 @@
  $('#research-instruction').addEventListener('input',renderResearchControls);
  $('#research-instruction').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();researchCommand('steer');}});
  async function consumeSSE(response,handler){if(!response.body)throw new Error('This browser does not support streamed responses.');const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';while(true){const {done,value}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done}).replace(/\r\n/g,'\n');let end;while((end=buffer.indexOf('\n\n'))!==-1){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);const payload=frame.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');if(!payload)continue;if(payload==='[DONE]'){handler({type:'done'});continue;}try{handler(JSON.parse(payload));}catch(e){if(!(e instanceof SyntaxError))throw e;}}if(done)break;}}
+ function consumeSocket(connection,ticket,signal,handler){
+  if(typeof WebSocket!=='function')return Promise.resolve(false);
+  return new Promise((resolve,reject)=>{
+   const url=new URL(connection.base+'/ws/'+ticket);
+   url.protocol=url.protocol==='https:'?'wss:':'ws:';
+   let socket;
+   try{socket=new WebSocket(url);}catch{return resolve(false);}
+   let claimed=false,settled=false;
+   const finish=(connected,error)=>{
+    if(settled)return;
+    settled=true;clearTimeout(timer);signal.removeEventListener('abort',abort);
+    if(socket.readyState<WebSocket.CLOSING)socket.close();
+    if(error)reject(error);else resolve(connected);
+   };
+   const abort=()=>finish(false,new DOMException('Stopped','AbortError'));
+   const timer=setTimeout(()=>finish(false),1800);
+   if(signal.aborted){abort();return;}
+   signal.addEventListener('abort',abort,{once:true});
+   socket.onopen=()=>{if(!settled)socket.send(JSON.stringify({type:'auth',key:connection.headers.Authorization?.slice(7)||''}));};
+   socket.onmessage=message=>{
+    if(settled)return;
+    try{
+     const event=JSON.parse(message.data);
+     if(!claimed){
+      if(event.type!=='ready'){finish(false);return;}
+      socket.send(JSON.stringify({type:'start'}));claimed=true;clearTimeout(timer);return;
+     }
+     handler(event);
+     if(event.type==='done')finish(true);
+    }catch(error){finish(false,claimed?error:null);}
+   };
+   socket.onclose=socket.onerror=()=>finish(false,claimed?new Error('The live connection closed before the answer finished.'):null);
+  });
+ }
  async function cancelTicket(connection,ticket){
   await request(connection.base+'/jobs/'+encodeURIComponent(ticket),{method:'DELETE',headers:connection.headers,signal:AbortSignal.timeout(5500)});
  }
@@ -247,6 +284,15 @@
   }
   const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);
   $('#prompt').value='';$('#prompt').style.height='auto';setBusy(true);save();render(true);
+  const liveText=$('#messages .assistant:last-child .message-content'), scroll=$('#messages-scroll');
+  liveText.classList.add('is-streaming');
+  let frame=null;
+  const paintAnswer=()=>{
+   frame=null;
+   const nearBottom=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<80;
+   liveText.textContent=answerText(answer.content);
+   if(nearBottom)scroll.scrollTop=scroll.scrollHeight;
+  };
   activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;stopPromise=null;
   let gotDone=false;status('Connecting to your server…');
   const update=event=>{
@@ -257,14 +303,11 @@
    }
    if(event.type==='workspace'&&researchView)recordPreview(event);
    if(event.type==='thinking')addThinking(answer,event);
-   if(event.type==='sources'){answer.sources=event.sources||[];render(true);}
+   if(event.type==='sources')answer.sources=event.sources||[];
    if(event.type==='token'){
-    answer.content+=event.content||'';status('OpenLens is writing…');
-    if(researchView){
-     const content=$('#messages .assistant:last-child .message-content');
-     if(content)richText(content,answer.content);
-     const scroll=$('#messages-scroll');scroll.scrollTop=scroll.scrollHeight;
-    }else render(true);
+    if(!answer.content)status('OpenLens is writing…');
+    answer.content+=event.content||'';
+    if(frame===null)frame=requestAnimationFrame(paintAnswer);
    }
    if(event.type==='error')throw new Error(event.message||event.detail||'The server could not complete this response.');
    if(event.type==='done'){gotDone=true;$('#queue-banner').hidden=true;}
@@ -289,14 +332,15 @@
     if(ticket.agent_mode===true)startResearch(answer);
     if(ticket.position>0)queue(ticket.position,ticket.estimated_wait_sec,ticket.heavy_load);
     const ticketPath=encodeURIComponent(ticket.job_id);
-    if(ticket.event_polling&&new URL(connection.base).hostname.endsWith('.trycloudflare.com')){
+    const streamed=ticket.websocket&&await consumeSocket(connection,ticketPath,controller.signal,update);
+    if(!streamed&&ticket.event_polling&&new URL(connection.base).hostname.endsWith('.trycloudflare.com')){
      while(!gotDone&&!stopRequested){
       const response=await request(connection.base+'/events/'+ticketPath,{signal:controller.signal,headers:connection.headers,cache:'no-store'});
       const window=await response.json();
       for(const event of window.events)update(event);
       if(window.closed)break;
      }
-    }else{
+    }else if(!streamed){
      const stream=await request(connection.base+'/stream/'+ticketPath,{signal:controller.signal,headers:{...connection.headers,Accept:'text/event-stream'}});
      await consumeSSE(stream,update);
     }
@@ -310,6 +354,7 @@
    answer.error=stopRequested?(cancelResult||'Stopped receiving. Server cancellation was not verified.'):error.message;
   }
   finally{
+   if(frame!==null)cancelAnimationFrame(frame);
    if(researchView){researchView.state=answer.error?(stopRequested?'stopped':'failed'):'complete';researchView.error='';if(answer.error)logResearch(answer.error);}
    setBusy(false);$('#queue-banner').hidden=true;controller=null;pendingTicket=null;activeRequest=null;stopPromise=null;
    renderResearchControls();save();render(true);checkHealth();

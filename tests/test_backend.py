@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 import unittest
+from contextlib import asynccontextmanager
 from datetime import date
 from unittest.mock import AsyncMock, patch
 
@@ -95,6 +96,61 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
     def payload(self, number):
         return {"messages": [{"role": "user", "content": "question-" + str(number)}],
                 "client_id": "client-" + str(number), "use_browser": False, "deep_read": False}
+
+    @asynccontextmanager
+    async def open_socket(self, ticket, origin=None):
+        inbound, outbound = asyncio.Queue(), asyncio.Queue()
+        scope = {"type": "websocket", "scheme": "wss", "path": "/ws/" + ticket, "query_string": b"",
+                 "headers": [] if origin is None else [(b"origin", origin.encode())]}
+        task = asyncio.create_task(server.app(scope, inbound.get, outbound.put))
+        inbound.put_nowait({"type": "websocket.connect"})
+
+        def send(message):
+            inbound.put_nowait({"type": "websocket.receive", "text": json.dumps(message)})
+
+        async def receive():
+            return await asyncio.wait_for(outbound.get(), timeout=3)
+
+        try:
+            yield send, receive
+        finally:
+            inbound.put_nowait({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(task, timeout=3)
+
+    async def test_websocket_leases_ticket_and_disconnect_closes_model_stream(self):
+        self.stall_stream = True
+        ticket = (await self.client.post("/enqueue", json=self.payload(82))).json()
+        self.assertTrue(ticket["websocket"])
+        key = ticket["job_id"]
+        async with self.open_socket(key) as (send, receive):
+            self.assertEqual((await receive())["type"], "websocket.accept")
+            send({"type": "auth", "key": ""})
+            self.assertEqual(json.loads((await receive())["text"]), {"type": "ready"})
+            send({"type": "start"})
+            async with asyncio.timeout(3):
+                while (event := json.loads((await receive())["text"]))["type"] != "token":
+                    pass
+            self.assertEqual(event["content"], "First token")
+            self.assertEqual((await self.client.get("/events/" + key)).status_code, 409)
+        await asyncio.wait_for(self.model_stream_closed.wait(), timeout=3)
+        self.assertNotIn(key, server.manager.jobs)
+
+    async def test_websocket_checks_origin_and_secret_without_claiming_fallback(self):
+        with patch.object(server, "API_SECRET", "fixture-secret"), patch.object(server, "origins", ["https://allowed.example"]):
+            headers = {"Authorization": "Bearer fixture-secret"}
+            key = (await self.client.post("/enqueue", json=self.payload(83), headers=headers)).json()["job_id"]
+            async with self.open_socket(key, "https://untrusted.example") as (_, receive):
+                self.assertEqual((await receive())["type"], "websocket.close")
+            async with self.open_socket(key, "https://allowed.example") as (send, receive):
+                self.assertEqual((await receive())["type"], "websocket.accept")
+                send({"type": "auth", "key": "wrong"})
+                self.assertEqual((await receive())["code"], 1008)
+            async with self.open_socket(key, "https://allowed.example") as (send, receive):
+                self.assertEqual((await receive())["type"], "websocket.accept")
+                send({"type": "auth", "key": "fixture-secret"})
+                self.assertEqual(json.loads((await receive())["text"])["type"], "ready")
+            self.gate.set()
+            self.assertEqual((await self.client.get("/events/" + key, headers=headers)).status_code, 200)
 
     async def test_ten_clients_fifo_tokens_heavy_load_and_cleanup(self):
         first = await self.client.post("/enqueue", json=self.payload(0))
@@ -395,7 +451,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         payload.update(use_browser=True, deep_read=True)
         sources = [{"index": 1, "title": "Example", "url": "https://example.com/", "text": "real snippet", "read_mode": "search_excerpt"}]
         cancelled = asyncio.Event()
-        async def stalled_browser(results):
+        async def stalled_browser(results, question, *, chromium=False):
             try:
                 await asyncio.sleep(5)
             finally:

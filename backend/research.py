@@ -24,6 +24,8 @@ SKIP_DIRS = {"node_modules", "__pycache__", "runtime", "models", "vendor", "buil
 WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
 STOP_WORDS = set("the and for that how what which from this with into about are you can does not have will show its please research inspect summarize".split())
 ARTICLE_NOISE = re.compile(r"[ \t]*\[\s*(?:edit|citation\s+needed|\d+(?:\s*[,–-]\s*\d+)*)\s*\]", re.I)
+LIST_REQUEST = re.compile(r"\b(?:trend(?:s|ing)?|top \d+|most popular|list (?:of|the|all|me)|which items)\b", re.I)
+PAGE_CHROME = "not(ancestor::nav or ancestor::footer or ancestor::header or ancestor::aside or ancestor::noscript)"
 PYTHON_LATEST = "https://www.python.org/downloads/latest/"
 
 
@@ -100,6 +102,46 @@ def keywords(text: str) -> set[str]:
     return set(WORD.findall(text.lower())) - STOP_WORDS
 
 
+def detail_is_thin(text: str, question: str) -> bool:
+    if len(" ".join(text.split())) < 300:
+        return True
+    return bool(LIST_REQUEST.search(question) and not re.search(r"(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+\w", text))
+
+
+def reader_root(tree):
+    return (tree.xpath("(//main | //*[@role='main'])[1]")
+            or tree.xpath("//article[count(//article)=1]") or tree.xpath("//body") or [tree])[0]
+
+
+def node_text(node) -> str:
+    return " ".join(ARTICLE_NOISE.sub("", " ".join(node.xpath(".//text()[not(ancestor::style or ancestor::script)]"))).split())
+
+
+def structured_items(root, question: str) -> str:
+    wanted = keywords(question)
+    choices = []
+    for index, group in enumerate(root.xpath(f".//*[self::ol or self::ul or self::table][{PAGE_CHROME}]")[:36]):
+        heading_nodes = group.xpath("preceding::*[self::h2 or self::h3][1]")
+        heading = node_text(heading_nodes[0]) if heading_nodes else ""
+        if group.tag == "table":
+            rows = group.xpath("./tr | ./tbody/tr")[:8]
+            items = [" | ".join(node_text(cell) for cell in row.xpath("./td")) for row in rows if len(row.xpath("./td")) >= 2]
+        else:
+            items = [node_text(item) for item in group.xpath("./li")[:8]]
+        items = list(dict.fromkeys(item for item in items if len(item) >= 4 and any(char.isalpha() for char in item)))
+        if len(items) >= 2:
+            score = (len(wanted & keywords(heading)), group.tag != "ul", len(items), -index)
+            choices.append((score, heading, items))
+    headings = [node_text(node) for node in root.xpath(f".//*[self::h2 or self::h3][{PAGE_CHROME}]")[:40]]
+    numbered = [heading for heading in headings if re.match(r"^#?\d{1,3}[.): -]+\S", heading)][:8]
+    if len(numbered) >= 3:
+        choices.append(((len(wanted & keywords(" ".join(headings[:4]))), True, len(numbered), 0), "", numbered))
+    if not choices:
+        return ""
+    _, heading, items = max(choices)
+    return "\n".join(([trim_paragraph(heading, 110)] if heading else []) + [f"- {trim_paragraph(item, 128)}" for item in items])
+
+
 def excerpts(text: str, question: str, limit: int = EXCERPT_CHARS) -> str:
     if limit <= 0:
         return ""
@@ -140,9 +182,12 @@ def section_excerpts(tree, question: str, limit: int = EXCERPT_CHARS, lead_text:
             nodes = section.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::nav)]")
             text = " ".join(ARTICLE_NOISE.sub("", " ".join(nodes)).split())
             lead = " ".join(ARTICLE_NOISE.sub("", section.xpath("string((.//p)[1])")).split())
-            if lead and lead in lead_text and len(text) < len(lead) + len(heading) + 28:
-                continue
-            if len(matches) > 1 and 80 <= len(lead) <= 350 and re.search(r"\b\d[\d,.]*\s*(?:[KMGT]i?B\b|%|cores?\b)", lead):
+            if lead and lead in lead_text:
+                text = text.replace(lead, "", 1)
+                if len(text.split()) <= len(heading.split()) + 3:
+                    continue
+                text = " ".join(text.split())
+            elif len(matches) > 1 and 80 <= len(lead) <= 350 and re.search(r"\b\d[\d,.]*\s*(?:[KMGT]i?B\b|%|cores?\b)", lead):
                 text = f"{heading} {lead}".strip()
             ranked.append((len(matches), index, text))
     chosen = sorted(sorted(ranked, key=lambda item: (-item[0], item[1]))[:2], key=lambda item: item[1])
@@ -264,11 +309,23 @@ def parse_page(url: httpx.URL, content_type: str, body: bytes, encoding: str, qu
         return Page(str(url), title, "", [])
     title = " ".join(tree.xpath("string(//title)").split())[:120] or title
     links = page_links(tree, url, question)
-    article = trafilatura.extract(tree, include_comments=False, include_tables=True, favor_precision=True)
+    article = trafilatura.extract(tree, include_comments=False, include_tables=True,
+                                  include_formatting=True, favor_recall=True)
     if article and len(article) < 400 and re.search(r"(?:enable|requires?) javascript|javascript is required", article, re.I):
         article = ""
     cleaned = ARTICLE_NOISE.sub("", article or "")
-    return Page(str(url), title, article_excerpts(tree, cleaned, question), links)
+    root = reader_root(tree)
+    list_question = LIST_REQUEST.search(question)
+    if len(cleaned.strip()) < 300 or (list_question and not re.search(r"(?m)^\s*[-*\d]+[.)]?\s+\w", cleaned)):
+        nodes = root.xpath(f".//*[self::h2 or self::h3 or self::li or self::p][{PAGE_CHROME}]")[:120]
+        fallback = "\n".join(dict.fromkeys(node_text(node) for node in nodes))[:24000]
+        if len(fallback) > len(cleaned):
+            cleaned = fallback
+    text = article_excerpts(tree, cleaned, question)
+    if list_question and (items := structured_items(root, question)):
+        lead = trim_paragraph(text.split("\n\n", 1)[0], 270)
+        text = "\n\n".join(part for part in (lead, items) if part)[:EXCERPT_CHARS]
+    return Page(str(url), title, text, links)
 
 
 def chromium_has_headroom() -> bool:

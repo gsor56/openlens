@@ -45,7 +45,7 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             framed = lambda text: f"data: {json.dumps({'content': text, 'stop': False})}\n\n"
             if "</think>" in body["stop"]:
                 self.thought_calls.append(body)
-                thought = "Check the source." if "Research action " in self.messages[-1]["content"] else "Synthesize the verified evidence."
+                thought = "Check the source." if "you must browse" in self.messages[-1]["content"] else "Synthesize the verified evidence."
                 return httpx.Response(200, text=(framed(thought) if self.reasoning else "") + 'data: {"stop":true}\n\n')
             capture = {**body, "messages": self.messages}
             if "json_schema" not in body:
@@ -148,8 +148,8 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(request["messages"]), 2)
             self.assertTrue(request["messages"][-1]["content"].endswith("Check the project documentation"))
             self.assertIs(request["cache_prompt"], True)
-            self.assertEqual([request[field] for field in ("temperature", "top_p", "top_k", "repeat_penalty")],
-                             [0.6, 0.95, 20, 1.05])
+            self.assertEqual([request[field] for field in ("temperature", "top_p", "top_k", "repeat_penalty", "presence_penalty")],
+                             [0.6, 0.95, 20, 1.05, 1.15])
         self.assertIn("Latest excerpt", self.plans[2]["messages"][-1]["content"])
         context = self.answers[0]["messages"][-1]["content"]
         self.assertIn("Second read excerpt", context)
@@ -334,6 +334,46 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
 
 
 class EvidenceTools(unittest.IsolatedAsyncioTestCase):
+    def test_thin_article_retains_real_ranked_items_not_navigation(self):
+        document = b'''<html><body><nav><ul><li>Login</li><li>Careers</li></ul></nav><main>
+        <p>This ranking summarizes the most searched topics in the current measurement period.</p>
+        <h2>Trending topics</h2><table><tbody><tr><td>1</td><td>Lunar garden</td><td>35,000</td></tr>
+        <tr><td>2</td><td>Portable sashiko kit</td><td>24,000</td></tr></tbody></table></main></body></html>'''
+        url = research.web_target("https://example.org/trends")
+        with patch("trafilatura.extract", return_value="A tracker has a list of current trends.") as extract:
+            page = research.parse_page(url, "text/html", document, "utf-8", "so what is trending right now?")
+        self.assertTrue(extract.call_args.kwargs["favor_recall"])
+        self.assertTrue(extract.call_args.kwargs["include_tables"])
+        self.assertTrue(extract.call_args.kwargs["include_formatting"])
+        self.assertIn("- 1 | Lunar garden | 35,000", page.text)
+        self.assertIn("- 2 | Portable sashiko kit | 24,000", page.text)
+        self.assertNotIn("Careers", page.text)
+
+    async def test_one_shot_reads_two_thin_hits_over_http(self):
+        sources = [{"url": f"https://example.org/{number}", "text": "A listicle description", "index": number} for number in range(1, 4)]
+        async def inspect(url, question, *, browser_lock, allow_chromium):
+            self.assertFalse(allow_chromium())
+            return research.Page(url, "Real article", "- A factual item", [])
+        with patch.object(research, "browse_page", AsyncMock(side_effect=inspect)) as browse:
+            await server.read_pages(sources, "What is trending?")
+        self.assertEqual(browse.await_count, 2)
+        self.assertEqual([item.get("read_mode") for item in sources], ["article", "article", None])
+
+    def test_research_requires_a_read_when_search_only_found_descriptions(self):
+        run = server.AgentRun(None)
+        target = run.add_target("page", "Trend rankings", "https://example.org/trends", "search", "A tracker lists recent topics.")
+        self.assertTrue(server.pending_thin_lead(run, "What is trending?"))
+        run.attempted.add((target.key,))
+        self.assertFalse(run.can_read(target))
+        self.assertFalse(server.pending_thin_lead(run, "What is trending?"))
+
+    def test_research_does_not_require_browsing_a_substantial_snippet(self):
+        run = server.AgentRun(None)
+        detail = "The observatory is open Tuesday through Sunday between 10 a.m. and 5 p.m. " * 5
+        target = run.add_target("page", "Opening hours", "https://example.org/hours", "search", detail)
+        self.assertLessEqual(len(target.view()["snippet"]), 240)
+        self.assertFalse(server.pending_thin_lead(run, "What are the observatory hours?"))
+
     def test_article_lead_precedes_ranked_details_and_noise_is_removed(self):
         url = research.web_target("https://fiction.example.org/strange")
         lead = "Doctor Stephen Strange is a former surgeon who becomes a sorcerer and protects Earth from mystical threats."

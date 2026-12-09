@@ -18,7 +18,7 @@ Actual Playwright capture of this interface with a deterministic test backend. T
 flowchart LR
   B[Browser: JavaScript and localStorage] --> P[GitHub Pages: config.json]
   B --> T[HTTPS tunnel]
-  T --> A[FastAPI :8000 / FIFO tickets / SSE]
+  T --> A[FastAPI :8000 / FIFO tickets / WebSocket first]
   A --> S[Public web search providers]
   A --> C[HTTP and Trafilatura / optional Chromium]
   A --> L[llama-server 127.0.0.1:8080]
@@ -54,7 +54,7 @@ bash backend/start.sh
 
 The installer downloads both weights on the server (3.76 GB total), checks the pinned hashes, compiles llama.cpp with at most two jobs, and installs Python/Chromium dependencies and cloudflared. On an existing installation, `bash backend/install.sh --models-only` provisions the new weights without rebuilding. The API owns one llama-server process on loopback 8080, and the supervisor runs one FastAPI worker on 8000 with tunnel watchdogs. Logs are in `runtime/logs/`. Watchdogs do not override host suspension or exhausted resources. When upgrading, retain `models/model.gguf` until both Phase 2 models load and answer, then remove only that old file.
 
-Resource flags: one inference thread and one batch thread, an 85% single-core model CPU budget, context 4096, `--parallel 1`, q8_0 KV caches and flash attention. Fast uses `--load-mode none`; Deep uses `--load-mode dio` and releases model-file page cache to stay within the 4 GB container target. A managed load that exceeds that target is rejected. See [AGENTS.md](AGENTS.md).
+Resource defaults: two inference threads and two batch threads, a model budget of 105% of one core, context 4096, `--parallel 1`, q8_0 KV caches and flash attention. The model limiter does not cap the entire container; monitor CPU throttling and memory. Fast uses `--load-mode none`; Deep uses `--load-mode dio` and releases model-file page cache to stay within the 4 GB container target. A managed load that exceeds that target is rejected. See [AGENTS.md](AGENTS.md).
 
 For a named Cloudflare tunnel, set `CLOUDFLARE_TUNNEL_TOKEN` (alias `CLOUDFLARED_TOKEN`) and configure its service as `http://127.0.0.1:8000`. Without a token, a temporary Quick Tunnel is used. Its URL can change on restart. Read the current URL from `runtime/logs/tunnel.log`, verify `/health` externally, then update the public `config.json` endpoint. Never publish a stale endpoint as ready.
 
@@ -85,6 +85,7 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 | `OPENLENS_MODEL_SWITCH_KEY` | Optional admin-only gate for `/models/switch` (`X-OpenLens-Model-Key`); omit during owner testing. The chat UI does not store this key. |
 | `LLAMA_URL` | Inference URL for separately managed development servers. `backend/start.sh` uses loopback 8080. |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |
+| `MODEL_CPU_PERCENT`, `MODEL_THREADS`, `MODEL_BATCH_THREADS` | Model CPU budget (% of a core) and llama thread counts. Defaults: 105, 2, 2. Lower these on smaller hosts. |
 | `MAX_JOBS`, `JOB_TTL` | Bounded queue capacity (max100), job expiry (max300s) |
 | `MAX_CONVERSATION_MESSAGES` | Defaults to 20 messages (10 turns); configurable from 2 to 105. Start a new chat when the limit is reached. |
 | `AGENT_WORKSPACE_DIR` | Optional curated, read-only server folder for Research file tools. Requires a dedicated runtime API secret. |
@@ -98,7 +99,7 @@ In the chat composer, turn on **Search** and **Read pages**, then check **Resear
 
 - **Take over** pauses at the next safe boundary. Pick a discovered page or file and choose **Read selected**, enter a steering instruction (up to 240 characters), or choose **Resume agent** or **Write answer**. Selected evidence gets priority in the answer prompt. Manual reads and time spent paused count toward the gather budget. **Stop** cancels the job and closes any active model stream.
 - Qwen chooses up to three actions: search, read a supplied or discovered target, inspect a configured workspace, or finish when it has enough evidence. Search uses public web providers (up to five seconds), not a Wikipedia-only index. The planner can choose a non-first result or follow an extracted link. Invalid or timed-out decisions are reported and may trigger a bounded recovery; manual choices are labeled separately. Gather has a 95-second deadline on Fast and 130 seconds on Deep; synthesis gets up to 100 seconds. Tools get up to six seconds; when time runs out, the job uses evidence already gathered and retains partial answer tokens.
-- The HTTP reader extracts article text and tables, keeps the lead before relevant chunks, strips common edit/reference markers, and returns up to ten same-site or relevant external links. GitHub blob URLs resolve to their raw counterparts. Search hits are **leads**, not citations. Final source chips list read and cited pages or file ranges. Labelled excerpt fallback does not attribute an uncited synthesis to a source.
+- The HTTP reader keeps the lead before relevant sections and extracts ranked lists and tables when available. Research reads promising pages when snippets only describe the requested facts, and ordinary Search with **Read pages** can read up to two thin hits in parallel. Research search hits are **leads**, not citations. Titled source links and separate excerpt fallbacks distinguish read evidence from the model's prose.
 - Research checks and pins public destinations on each HTTP hop without passing user cookies or credentials. Chromium is off by default and never starts under the Deep preset. If opted in on Fast, an otherwise unreadable HTML page can get one sandboxed attempt per job, only with at least 1 GiB of measured cgroup headroom and outside heavy load. It does not bypass access restrictions; a three-action job cannot exhaustively cover the web.
 - File tools are off unless both `AGENT_WORKSPACE_DIR` and `API_SECRET` (or `OPENLENS_API_SECRET`) are configured. Use a separate directory with only shareable text files; do not point at a home directory, deployment tree, or secrets. Paths stay relative, no symlinks or writes, and a read returns at most 120 lines within the excerpt cap. Once file discovery or reading starts, that job cannot send further web searches or reads.
 
@@ -108,13 +109,13 @@ Each preset uses a static system message across chat and Research. Evidence goes
 
 The chat page loads discovery configuration once at startup. It refreshes that list only when it cannot verify the shared endpoint or has no endpoint to probe. A reachable backend with a warming model does not trigger rediscovery; a custom endpoint is never switched. CORS preflight responses advertise `Access-Control-Max-Age: 86400`; the origin policy is unchanged.
 
-Cloudflare Quick Tunnels do not support native SSE reliably. The shared chat uses short JSON event windows on Quick Tunnels when the backend advertises them; SSE remains available on a compatible proxy or direct connection. See [deployment results and known limits](docs/STATUS.md).
+Chat opens a WebSocket first and paints incoming answer text on animation frames, rendering Markdown when the turn finishes. If the socket cannot connect, Quick Tunnels use short JSON event windows and other deployments can use SSE. Transport affects delivery, not the model's prefill or token generation time. See [deployment results and known limits](docs/STATUS.md).
 
 ## API contract
 
-Optional `Authorization: Bearer <API_SECRET>` applies to enqueue, both event transports, research control and cancellation. Health is public. See [backend reference](docs/BACKEND.md) for full implementation details.
+Optional `Authorization: Bearer <API_SECRET>` applies to HTTP job routes. The WebSocket checks the optional API secret in its first message, never in the URL. Health is public. See [backend reference](docs/BACKEND.md) for full implementation details.
 
-`GET /health` returns readiness, queue information, and capability fields `agent_mode`, `event_polling`, and `max_conversation_messages`. It must not be read as a guarantee of future completion.
+`GET /health` returns readiness, queue information, and capability fields `agent_mode`, `websocket`, `event_polling`, and `max_conversation_messages`. It must not be read as a guarantee of future completion.
 
 `POST /enqueue`:
 
@@ -125,8 +126,10 @@ Optional `Authorization: Bearer <API_SECRET>` applies to enqueue, both event tra
 Response:
 
 ```json
-{"job_id":"opaque-ticket","status":"queued","position":1,"estimated_wait_sec":35,"heavy_load":false,"agent_mode":true}
+{"job_id":"opaque-ticket","status":"queued","position":1,"estimated_wait_sec":35,"heavy_load":false,"agent_mode":true,"websocket":true,"event_polling":true}
 ```
+
+`WS /ws/{job_id}` exchanges `{"type":"auth","key":""}` (send the optional API secret as `key`), `{"type":"ready"}` from the server, and `{"type":"start"}` from the client. After `start`, the socket receives job events as individual JSON messages. Closing a claimed socket cancels unfinished work; switch transports only before claiming the ticket.
 
 `GET /stream/{job_id}` responds as `text/event-stream`, with each frame `data: <JSON>\n\n`:
 

@@ -43,6 +43,8 @@
 .research-notes summary { cursor:pointer; }
 .research-notes section { padding:7px 0 5px 12px; border-left:1px solid var(--border); }
 .research-notes p { margin:3px 0 0; white-space:pre-wrap; }
+.message-content.is-streaming { white-space:pre-wrap; }
+.message.assistant > .sources { margin:12px 0 0; }
 .chat-body .composer { position:relative; }
 .composer-actions { display:flex; align-items:center; gap:7px; flex-shrink:0; margin-inline-start:auto; }
 .model-trigger { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:0 11px; border:1px solid var(--chat-edge); border-radius:999px; color:var(--text); background:var(--chat-soft); font-size:.78rem; font-weight:500; white-space:nowrap; }

@@ -6,7 +6,7 @@ Read README.md and docs/STATUS.md first. Check current live state: the existence
 
 This repository is application source of truth. The user's original Windows control workspace contains private `.env` plus original briefs and a local work log. Application builds and QA live in system TEMP; model weights live only on the remote server. The user explicitly requested local handoff Markdown, so retain those documents. Delete temporary source only after remote code and deployment are verified; otherwise leave a precise recovery path.
 
-GitHub Pages serves the HTML/CSS/JavaScript frontend. Browser localStorage holds settings and history. `config.json` publishes backend discovery addresses, never credentials. HTTPS tunnel reaches FastAPI on 8000. A single FIFO worker searches, optionally reads Chromium pages with Trafilatura, then calls llama-server at 127.0.0.1:8080. Chat data is ephemeral server memory; no database.
+GitHub Pages serves the HTML/CSS/JavaScript frontend. Browser localStorage holds settings and history. `config.json` publishes backend discovery addresses, never credentials. The HTTPS tunnel reaches FastAPI on 8000. A single FIFO worker searches, reads pages over HTTP first, then calls llama-server at 127.0.0.1:8080. Browser delivery is WebSocket-first, with SSE and JSON event-window fallbacks. Chat data is ephemeral server memory; no database.
 
 ## Proven environment facts
 
@@ -30,6 +30,8 @@ Run backend tests against the fake llama HTTP client; do not call that a real-mo
 
 Before final delivery update docs/STATUS.md with exact results and failures, live URL, actual runtime flags, remaining risks, and next steps. Never commit local-ops backups or .env. Update the local work log too. Do not put GitHub or Altare administrative tokens on the inference server.
 
-## CPU budget preference (latest user instruction)
+## CPU budget and delivery
 
-The user requested normal chat CPU below 100%. Keep one inference and batch thread (`-t 1 -tb 1`, OMP_NUM_THREADS=1) and launch llama through backend/cpu_limit.py, default MODEL_CPU_PERCENT=85. The wrapper samples process CPU time and pauses/resumes only the model process group, leaving API/tunnel headroom. It caps sustained model work, not every container-wide burst; measure cgroup usage over stated intervals before claiming a CPU result. Do not restore two threads or remove the limiter without an explicit reason and updated measurements. Shutdown must resume a stopped child before TERM to avoid a stuck restart. Compiler job limit remains two.
+The streaming upgrade uses two inference and batch threads (`-t 2 -tb 2`, `OMP_NUM_THREADS=1`) through `backend/cpu_limit.py`, default `MODEL_CPU_PERCENT=105`. The wrapper samples model CPU time and pauses/resumes its process group. It caps sustained model work, not every container-wide burst; measure cgroup usage and throttling over stated intervals before claiming headroom. Shutdown must resume a stopped child before TERM. Fast stays enabled and default; keep both GGUFs on disk and one resident model. Compiler job limit remains two.
+
+Do not equate the first event with the first model token. Measure time to the first `thinking` and `token` frames separately, and use llama's timing logs for native decode throughput. Verify the transport with the public tunnel and a real Pages origin before claiming unbuffered delivery.

@@ -9,6 +9,9 @@ export LD_LIBRARY_PATH="$ROOT/runtime/sysroot/usr/lib/x86_64-linux-gnu:$ROOT/run
 export LLAMA_URL=http://127.0.0.1:8080
 export OPENLENS_MANAGED_MODELS=1
 export OPENLENS_MODEL_PROFILE=fast
+export MODEL_CPU_PERCENT="${MODEL_CPU_PERCENT:-105}"
+export MODEL_THREADS="${MODEL_THREADS:-2}"
+export MODEL_BATCH_THREADS="${MODEL_BATCH_THREADS:-$MODEL_THREADS}"
 export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 # Only our local cloudflared reaches loopback: accepting its visitor header is
@@ -18,6 +21,9 @@ if [[ -f runtime/browser-ready ]]; then export BROWSER_AVAILABLE=1; else export 
 mkdir -p runtime/logs
 [[ -f runtime/install-complete ]] || { echo 'Run bash backend/install.sh first'; exit 1; }
 [[ -f backend/server.py ]] || { echo 'backend/server.py is missing'; exit 1; }
+if ! .venv/bin/python -c 'import websockets' >/dev/null 2>&1; then
+  uv pip install --python .venv/bin/python 'websockets>=15,<17' >>runtime/logs/install.log 2>&1
+fi
 if [[ -n "${OPENLENS_API_SECRET:-}" && -z "${API_SECRET:-}" ]]; then export API_SECRET="$OPENLENS_API_SECRET"; fi
 PIDS=()
 shutdown() {
@@ -37,7 +43,7 @@ watch() {
     sleep 3
   done
 }
-watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers --timeout-graceful-shutdown 5 & PIDS+=("$!")
+watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers --ws websockets --ws-max-size 4096 --ws-max-queue 4 --ws-per-message-deflate false --timeout-graceful-shutdown 5 & PIDS+=("$!")
 watch status .venv/bin/python backend/status.py & PIDS+=("$!")
 TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-${CLOUDFLARED_TOKEN:-}}"
 if [[ -n "$TOKEN" ]]; then
