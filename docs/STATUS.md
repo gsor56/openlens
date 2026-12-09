@@ -61,3 +61,13 @@ See PERFORMANCE.json for exact metrics and phase values. All21localtests(19backe
 ## Published connection repair
 
 The Server unavailable message was reproduced while Pages still served the old pre-restart tunnel. Pages/Checks passed for820cba1, which publishes the healthy replacement. Playwright reloaded the public chat and observed Connected. Added refresh of shared discovery on periodic health checks and window focus, while idle; two browser scenarios verified an already-open tab adopts a rotated shared URL and an explicit custom endpoint is preserved. Active requests keep their original endpoint. A future unavailable message can also indicate a real host/tunnel failure; discovery refresh does not guarantee uptime.
+
+## Status page verification, 2026-12-09
+
+Before this release, the public `https://gsor56.github.io/openlens/status/` returned HTTP 404. The configured tunnel, `https://smtp-collectors-throw-eos.trycloudflare.com`, returned HTTP 200 from `/health` with `model_ready: true`. Playwright loaded the draft assets under the Pages origin, using the published `config.json` and the real, unmocked health endpoint. The draft displayed **Server is up**.
+
+Serving the draft on an arbitrary local port reproduced **Unable to verify**: Chromium blocked the health response because that origin was not allowed by CORS. At 08:37:48 UTC, serving the same draft on `http://127.0.0.1:8765` returned HTTP 200 for the page and the live health probe, with the matching CORS response header. The draft displayed **Server is up** without page errors. No backend settings or runtime flags changed; this was a readiness check, not a live inference test.
+
+Release QA covered the menu-only directory and 25 individual guides, the redesigned footer, the centered Stop button, the quiet chat header, the assistant dot and its five-tap Easter egg, and reduced motion. Playwright passed 16 interaction checks and nine mock UI capture checks. Status fixtures covered all three live states, invalid health payloads, bundled history fallback, JSON download, and 390px layout. A static check passed for 551 local navigation and asset targets across 29 pages.
+
+All 24 backend, CPU-budget, and monitor tests passed in a standalone run. The existing cancellation test hit its two-second limit during concurrent browser QA, but passed in the full standalone rerun. JavaScript, Python, and shell syntax checks passed. The monitor tests cover creating history, appending samples, and keeping the retention file compact enough for the GitHub Contents API. Production verification is separate from these test fixtures.

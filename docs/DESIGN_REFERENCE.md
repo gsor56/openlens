@@ -15,8 +15,16 @@ Home, how it works, docs, scanner, directory, pricing, API, about, privacy, term
 - Quiet hover/focus transitions; motion must respect reduced-motion preferences. Preserve accessible native controls.
 - OpenLens keeps its own content, functional chat, queue, source links, usage consent, and interactive theme circle. Avoid importing FindFlower's botanical content, account flows, analytics claims, or service promises.
 
+## Interface controls
+
+- The hamburger and the footer **Topics** button open the same searchable catalog. Escape closes it and returns focus to the opener. Individual guide pages remain reachable directly.
+- In chat, Settings has a brief motion accent; the Send and Stop icons are centered SVGs. The assistant dot beats during generation and responds to a click. Five quick taps trigger the eclipse Easter egg. Reduced-motion mode suppresses the animation without changing the controls.
+- The informational pages use a shared footer layout and link to the public status page. The chat keeps connection issues visible without a permanent health or model badge.
+
 ## Verification
 
 Use `scripts/capture_screenshots.py` and inspect the resulting desktop/mobile images after every material redesign. Those captures use deterministic API fixtures and must stay labeled as interface previews. A screenshot does not establish live inference or visual equivalence across all viewports.
+
+Run `scripts/check_interactions.py` for the menu, footer, animation, Stop and status flows. The [status screenshot](screenshots/status-desktop.png) shows mocked health and history, not a live reading.
 
 Reference source revision: d89bc757e54ad95b563f9fc3534db5007fbfb330.

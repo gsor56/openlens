@@ -1,0 +1,142 @@
+﻿"""Frontend navigation/motion QA. Mock API only; no live inference."""
+import asyncio, json
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from playwright.async_api import async_playwright, expect
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+async def check_status(page, origin):
+    endpoint = 'https://status-qa.invalid'
+    invalid_endpoint = 'https://invalid-status-qa.invalid'
+    headers = {'Access-Control-Allow-Origin': origin}
+    samples = [{'at': '2026-12-09T06:55:00Z', 'state': 'up'}, {'at': '2026-12-09T07:00:00Z', 'state': 'down'}]
+    payload = {'status': 'ok', 'model_ready': True}
+
+    async def health(route):
+        if payload is None:
+            await route.abort()
+        else:
+            await route.fulfill(json=payload, headers=headers)
+
+    await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoints': [invalid_endpoint, endpoint]}))
+    await page.route(endpoint + '/health', health)
+    await page.route(invalid_endpoint + '/health', lambda route: route.fulfill(json={'other': 'service'}, headers=headers))
+    await page.route('https://raw.githubusercontent.com/gsor56/openlens/status-data/history.json', lambda route: route.fulfill(status=404, headers=headers))
+    await page.route(origin + '/status/history.json', lambda route: route.fulfill(json={'samples': samples}))
+    await page.set_viewport_size({'width': 390, 'height': 844})
+    await page.goto(origin + '/status/')
+    heading = page.locator('#health-title')
+    refresh = page.get_by_role('button', name='Check now')
+    await expect(heading).to_have_text('Server is up')
+    await expect(page.locator('#recorded-state')).to_have_text('Unreachable')
+    await expect(page.locator('.status-bar')).to_have_count(2)
+    await expect(page.locator('#status-events li')).to_have_count(2)
+    assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    await page.set_viewport_size({'width': 1440, 'height': 900})
+    await page.screenshot(path=str(ROOT/'docs/screenshots/status-desktop.png'), animations='disabled')
+
+    payload = {'status': 'degraded', 'model_ready': False}
+    await refresh.click()
+    await expect(heading).to_have_text('Service is limited')
+    payload = None
+    await refresh.click()
+    await expect(heading).to_have_text('Unable to verify')
+    await expect(page.locator('#health-detail')).to_contain_text('do not prove the server is down')
+    async with page.expect_download() as download:
+        await page.get_by_role('button', name='Download observations').click()
+    path = await (await download.value).path()
+    assert json.loads(path.read_text(encoding='utf-8'))['samples'] == samples
+
+
+async def main(origin):
+ async with async_playwright() as p:
+  browser=await p.chromium.launch()
+  context=await browser.new_context(viewport={'width':1440,'height':900})
+  await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa');localStorage.setItem('openlens.settings',JSON.stringify({provider:'openlens',endpoint:'https://ui-qa.invalid',endpointOverride:true}));")
+  gate=asyncio.Event();deleted=[];errors=[]
+  async def mock(route):
+   url=route.request.url
+   if '/health' in url: await route.fulfill(json={'status':'ok','queue_size':0})
+   elif '/enqueue' in url: await route.fulfill(json={'job_id':'motion-qa','position':1})
+   elif '/stream/' in url:
+    await gate.wait()
+    await route.fulfill(content_type='text/event-stream',body='data: {"type":"token","content":"Fixture answer"}\n\ndata: {"type":"done"}\n\n')
+   elif '/jobs/' in url: deleted.append(route.request.method);gate.set();await route.fulfill(json={'status':'cancelled'})
+   else: await route.fulfill(status=204)
+  await context.route('https://ui-qa.invalid/**',mock)
+  page=await context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
+  checks=[]
+  for route in ['index.html','architecture.html','topics/coding.html','chat.html']:
+   await page.goto(origin+'/'+route)
+   await page.locator('.nav-toggle').click()
+   await page.locator('.menu-topics a').last.wait_for()
+   assert await page.locator('.menu-primary').get_by_role('link',name='Status',exact=True).get_attribute('href') == origin+'/status/'
+   assert await page.locator('.menu-topics a').count()==25
+   assert await page.locator('#menu-search').evaluate('(e)=>e===document.activeElement')
+   await page.locator('#menu-search').fill('coding')
+   assert await page.locator('.menu-topics a:visible').count()==1
+   await page.locator('#menu-search').fill('zzzzzz')
+   assert await page.locator('.menu-empty').is_visible()
+   await page.keyboard.press('Escape')
+   assert await page.locator('.site-menu').is_hidden()
+   assert await page.locator('.nav-toggle').evaluate('(e)=>e===document.activeElement')
+   checks.append(route+': 25 menu topics, filter, empty result, Escape and focus return')
+  assert '3B' not in await page.locator('.model-picker').inner_text()
+  await page.wait_for_function("document.querySelector('#connection-status').hidden")
+  await page.locator('#prompt').fill('Fixture only')
+  await page.locator('#send-button').click()
+  await page.get_by_role('button',name='Stop response').wait_for()
+  center=await page.locator('#send-button').evaluate('''e=>{const a=e.getBoundingClientRect(),b=e.querySelector('rect').getBoundingClientRect();return [Math.abs(a.x+a.width/2-b.x-b.width/2),Math.abs(a.y+a.height/2-b.y-b.height/2)]}''')
+  assert max(center)<.1,center
+  orbit=page.locator('.assistant-orbit').last
+  assert await orbit.locator('.orbit-core').evaluate("e=>getComputedStyle(e).animationName")=='orbit-heartbeat'
+  await orbit.click(click_count=5,delay=90)
+  assert await orbit.evaluate("e=>e.classList.contains('orbit-eclipse')")
+  await page.emulate_media(reduced_motion='reduce')
+  assert await orbit.locator('.orbit-core').evaluate("e=>getComputedStyle(e).animationName")=='none'
+  await page.get_by_role('button',name='Stop response').click()
+  await page.get_by_role('button',name='Send message',exact=True).wait_for()
+  assert deleted==['DELETE'],deleted
+  checks+=['quiet header and healthy connection hidden','SVG Stop centered within 0.1px','busy assistant pulse and five-tap Easter egg','reduced motion disables heartbeat','explicit Stop sends one cancellation']
+  for width in [390,700,1440]:
+   await page.set_viewport_size({'width':width,'height':844})
+   for route in ['chat.html','index.html','topics/coding.html']:
+    await page.goto(origin+'/'+route)
+    assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,route)
+    await page.locator('.nav-toggle').click()
+    await page.locator('.menu-topics a').last.wait_for()
+    assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    await page.keyboard.press('Escape')
+   checks.append(f'{width}px: chat, footer and topic menu fit viewport')
+  await page.set_viewport_size({'width':1440,'height':900})
+  await page.goto(origin+'/index.html')
+  await page.locator('.footer').scroll_into_view_if_needed()
+  await page.screenshot(path=str(ROOT/'docs/screenshots/footer-desktop.png'))
+  await page.locator('.nav-toggle').click()
+  await page.screenshot(path=str(ROOT/'docs/screenshots/topic-menu.png'))
+  await page.keyboard.press('Escape')
+  await page.locator('.footer').get_by_role('button',name='Topics').click()
+  await page.locator('.menu-topics a').last.wait_for()
+  await page.keyboard.press('Escape')
+  checks.append('footer Topics button opens the shared menu')
+  await check_status(page, origin)
+  checks+=['status: live fixture state stays separate from recorded history; fits 390px','status: refresh handles degraded, unavailable and unexpected health payloads','status: bundled history fallback and JSON download']
+  assert not errors,errors
+  (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
+  print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))
+  await browser.close()
+if __name__ == '__main__':
+    with ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=str(ROOT))) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            asyncio.run(main(f'http://127.0.0.1:{server.server_port}'))
+        finally:
+            server.shutdown()

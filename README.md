@@ -4,7 +4,7 @@ An independent AI workspace: browser-local conversations, live web grounding, an
 
 **Build and deployment evidence:** read [docs/STATUS.md](docs/STATUS.md). Code existence is not a claim that a model is currently online. The UI reports connection state and supports your own backend.
 
-[Open workspace](https://gsor56.github.io/openlens/chat.html) · [Architecture](https://gsor56.github.io/openlens/architecture.html) · [Agent handoff](AGENTS.md)
+[Open workspace](https://gsor56.github.io/openlens/chat.html) · [Architecture](https://gsor56.github.io/openlens/architecture.html) · [Server status](https://gsor56.github.io/openlens/status/) · [Agent handoff](AGENTS.md)
 
 ## Interface
 
@@ -31,9 +31,10 @@ The default model target is `Qwen2.5-3B-Instruct-abliterated` in `Q4_K_M` GGUF. 
 ## Run the frontend
 
 ```sh
-python3 -m http.server 8001
-# Open http://localhost:8001; configure a backend in chat Settings.
+python3 -m http.server 8765 --bind 127.0.0.1
 ```
+
+Open `http://127.0.0.1:8765/status/` to check the shared backend, or `http://127.0.0.1:8765/chat.html` to configure a backend in chat Settings. Use port `8765` for a local preview against the hosted API. On a different port the browser can report **Unable to verify** even if a direct `/health` request succeeds, because the API must allow the exact browser origin. If you self-host, configure `CORS_ORIGINS` (or `ALLOWED_ORIGINS` if set) to allow your frontend origin.
 
 The project is compatible with static hosting because the interactions run in JavaScript. A server-side renderer is not required. Never put secrets in `config.json`; it is public. The discovery file supports `endpoint` and `endpoints` (URLs or objects with `url`). When the shared endpoint is unavailable, configure your own OpenLens or OpenAI-compatible endpoint in Settings. Provider requests come directly from your browser and require provider CORS support.
 
@@ -130,6 +131,7 @@ python -m py_compile backend/server.py
 bash -n backend/install.sh backend/start.sh
 python -m playwright install chromium
 python scripts/capture_screenshots.py
+python scripts/check_interactions.py
 ```
 
 Backend integration tests exercise the real ASGI app and queue with a mocked llama HTTP client. UI screenshots use a deterministic mock backend and are labeled accordingly. Record real model/browser tests separately in [docs/STATUS.md](docs/STATUS.md).
@@ -152,6 +154,10 @@ OpenLens code is MIT licensed. Model weights and third-party components retain t
 
 ## Topic outlines
 
-[Browse 25 guide topics](https://gsor56.github.io/openlens/topics.html). These are intentionally brief page outlines. Edit scripts/build_topics.py and run it to regenerate the index and individual pages. The directory filters locally in JavaScript. Current detailed guidance remains in the architecture page and repository documentation.
+Open the hamburger menu and search the 25 guide topics, or use the **Topics** button in the footer. Each result has its own outline page; there is no separate directory page. Edit and run `scripts/build_topics.py` to regenerate the outlines and the menu catalog. See the [design reference](docs/DESIGN_REFERENCE.md#interface-controls) for the interface controls and Easter egg.
+
+## Public status
+
+The **Server status** page checks the public `/health` endpoint every 30 seconds while visible. GitHub Actions records shared observations on changes to endpoint discovery or the monitor, and on a schedule targeting five minutes between checks. Scheduled runs can be delayed. The observed duration and history are not exact process uptime or outage boundaries, and a failed browser request does not prove the backend is down.
 
 Live search defaults to compact excerpts; Read pages is opt-in. Query rewriting no longer runs a second inference by default. See docs/BACKEND.md for budgets and phase timings, and docs/STATUS.md for the latest deployment availability. Individual conversation deletion removes that chat only from this browser after confirmation.

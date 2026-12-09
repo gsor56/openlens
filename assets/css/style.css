@@ -581,3 +581,29 @@ th { font-size:12px; }
 .chat-body .history-delete{display:grid;place-items:center;flex:0 0 32px;width:32px;min-height:36px;border:0;border-radius:8px;background:transparent;color:var(--muted);opacity:.8}
 .chat-body .history-delete:hover,.chat-body .history-delete:focus-visible{color:#a24c45;background:#a24c4512;opacity:1}
 @media(max-width:767px){.chat-body .header-save{display:none}.chat-body .connection-status{max-width:138px;white-space:nowrap}.chat-body #connection-label{overflow:hidden;text-overflow:ellipsis}}
+
+/* Shared topic drawer and restrained interaction details. */
+.menu-link{border:0;padding:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px}
+.site-menu{top:14px;right:14px;width:390px;max-width:calc(100vw - 28px);max-height:calc(100dvh - 28px);overflow-y:auto;overscroll-behavior:contain;padding:22px;border-radius:12px;z-index:80;scrollbar-width:thin}
+.site-menu[hidden],.site-menu [hidden]{display:none!important}
+.menu-backdrop{inset:0;z-index:75;background:#17171730;backdrop-filter:blur(2px)}
+.menu-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}.menu-heading strong{font-size:17px;font-weight:500}.menu-close{font-size:24px}
+.menu-primary{display:flex;flex-wrap:wrap;gap:0 4px;padding-bottom:18px;border-bottom:1px solid var(--border);margin-bottom:20px}.site-menu .menu-primary a{font-size:13px;padding:8px 10px}
+.menu-search-label{display:block;font-size:16px;font-weight:500;margin-bottom:12px}#menu-search{width:100%;font:inherit;font-size:14px;padding:11px 12px;border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--text)}
+.menu-topics h2{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:500;margin:24px 10px 6px}.menu-topics a{font-size:14px;padding:9px 10px}.menu-empty{font-size:14px;color:var(--muted)}
+.chat-body .nav-toggle{display:grid;order:0;width:32px;height:32px;font-size:21px;margin:0}
+.send-button,.chat-body .send-button{padding:0;display:grid;place-items:center;line-height:0;flex-shrink:0}.send-button svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.assistant-label .assistant-orbit{display:grid;place-items:center;position:relative;width:24px;height:24px;padding:0;flex:none;border:0;border-radius:50%;background:transparent;color:var(--accent);line-height:1;cursor:pointer}
+.orbit-core{display:block;width:15px;height:15px;border:1.5px solid currentColor;border-radius:50%;position:relative}.orbit-core:after{content:'';position:absolute;inset:3px;border-radius:50%;background:currentColor}
+.is-writing .assistant:last-child .orbit-core{animation:orbit-heartbeat 1.65s ease-in-out infinite}.orbit-eclipse{color:var(--text)!important}.orbit-eclipse .orbit-core:after{transform:translateX(4px)}
+button,a,input,select,textarea{ -webkit-tap-highlight-color:transparent}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.suggestion,.source-chip,.toggle-pill,.history-row,.site-menu a{transition:background-color .18s,color .18s,border-color .18s}.source-chip:hover{border-color:var(--accent)}.toggle-pill:has(input:checked){border-color:var(--accent)}
+@keyframes orbit-heartbeat{0%,35%,100%{transform:scale(1);box-shadow:0 0 0 0 transparent}12%{transform:scale(1.18);box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 10%,transparent)}23%{transform:scale(1.02)}29%{transform:scale(1.12)}}
+@media(prefers-reduced-motion:no-preference){.site-menu:not([hidden]){animation:menu-arrive .22s ease-out}.modal[open]{animation:dialog-arrive .2s ease-out}.menu-topics a:hover{transform:translateX(2px)}@keyframes menu-arrive{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}@keyframes dialog-arrive{from{opacity:0;transform:translateY(5px) scale(.99)}to{opacity:1;transform:none}}}
+@media(prefers-reduced-motion:reduce){.orbit-core{animation:none!important}*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+@media(max-width:540px){.chat-header{padding-inline:12px}.header-tools{gap:7px}.chat-body .header-save{font-size:12px}.chat-body .connection-status{max-width:90px}.site-menu{padding:18px}}
+
+/* FindFlower-style footer: open columns, quiet links, no cards. */
+.footer.wrap{display:grid;grid-template-columns:2fr 1fr 1fr;align-items:start;gap:60px;padding-top:72px;padding-bottom:84px;border-top:1px solid var(--border);margin-top:70px;font-size:16px;line-height:1.6}.footer .footer-about{display:block}.footer .brand{display:inline-flex;align-items:center;gap:10px;font-size:21px;font-weight:500;letter-spacing:-.5px}.footer-mark{color:var(--accent);font-size:18px}.footer-about p{font-size:16px;color:var(--muted);margin:16px 0 0;max-width:360px}.footer .footer-column{display:flex;flex-direction:column;align-items:flex-start;gap:13px}.footer-column h2{font-size:16px;font-weight:500;color:var(--text);margin:0 0 6px}.footer-column a,.footer-column .menu-link{font:inherit;color:var(--muted);text-decoration:none;padding:0;text-align:left}.footer-column a:hover,.footer-column .menu-link:hover{color:var(--text)}
+@media(max-width:650px){.footer.wrap{grid-template-columns:1fr 1fr;gap:38px 24px;padding-block:45px}.footer-about{grid-column:1/-1}.footer-about p{max-width:100%}}
+#connection-status[hidden]{display:none!important}

@@ -1,4 +1,4 @@
-"""Capture real OpenLens UI with deterministic, explicitly mocked API responses.
+﻿"""Capture real OpenLens UI with deterministic, explicitly mocked API responses.
 
 Run from any directory: python scripts/capture_screenshots.py
 Requires pip install playwright; python -m playwright install chromium.
@@ -35,7 +35,7 @@ async def answer(question):
 
 Your history stays in this browser. The selected backend still receives your prompts.
 
-*Interface test preview — deterministic fixture, not live model output.*
+*Interface test preview â€” deterministic fixture, not live model output.*
 """
 
 
@@ -70,7 +70,7 @@ async def run():
                 await route.fulfill(json={"job_id": "qa-ticket", "status": "queued", "position": 1, "estimated_wait_sec": 35, "heavy_load": False})
             elif path.startswith("/stream/"):
                 counters["stream"] += 1
-                events = [{"type": "queue", "position": 1, "eta_sec": 35, "heavy_load": False}, {"type": "status", "message": "Reading test fixture sources…"}, {"type": "sources", "sources": [{"index": 1, "title": "MDN · Server-sent events", "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events"}]}]
+                events = [{"type": "queue", "position": 1, "eta_sec": 35, "heavy_load": False}, {"type": "status", "message": "Reading test fixture sourcesâ€¦"}, {"type": "sources", "sources": [{"index": 1, "title": "MDN Â· Server-sent events", "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events"}]}]
                 events += [{"type": "token", "content": chunk + " "} for chunk in ANSWER.split(" ")]
                 events += [{"type": "done"}]
                 await route.fulfill(content_type="text/event-stream", body="".join("data: " + json.dumps(e) + "\n\n" for e in events))
@@ -115,6 +115,7 @@ async def run():
         await page.screenshot(animations="disabled", path=str(OUT / "landing-overview.png"))
         for path in ("index.html", "architecture.html"):
             await page.goto(origin + "/" + path, wait_until="networkidle")
+            await page.locator("img").evaluate_all("images=>Promise.all(images.map(i=>{i.loading='eager';return i.decode().catch(()=>{});}))")
             images = await page.locator("img").evaluate_all("images=>images.map(i=>({src:i.getAttribute('src'),ok:i.complete&&i.naturalWidth>0}))")
             assert all(i["ok"] for i in images), images
             checks.append(path + " image links verified")

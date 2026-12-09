@@ -1,0 +1,26 @@
+{
+  "fixture": "mock API, not live inference",
+  "checks": [
+    "index.html: 25 menu topics, filter, empty result, Escape and focus return",
+    "architecture.html: 25 menu topics, filter, empty result, Escape and focus return",
+    "topics/coding.html: 25 menu topics, filter, empty result, Escape and focus return",
+    "chat.html: 25 menu topics, filter, empty result, Escape and focus return",
+    "quiet header and healthy connection hidden",
+    "SVG Stop centered within 0.1px",
+    "busy assistant pulse and five-tap Easter egg",
+    "reduced motion disables heartbeat",
+    "explicit Stop sends one cancellation",
+    "390px: chat, footer and topic menu fit viewport",
+    "700px: chat, footer and topic menu fit viewport",
+    "1440px: chat, footer and topic menu fit viewport",
+    "footer Topics button opens the shared menu",
+    "status: live fixture state stays separate from recorded history; fits 390px",
+    "status: refresh handles degraded, unavailable and unexpected health payloads",
+    "status: bundled history fallback and JSON download"
+  ],
+  "stop_center_error_px": [
+    6.103515625e-05,
+    0
+  ],
+  "page_errors": []
+}
