@@ -43,8 +43,18 @@
 .research-notes summary { cursor:pointer; }
 .research-notes section { padding:7px 0 5px 12px; border-left:1px solid var(--border); }
 .research-notes p { margin:3px 0 0; white-space:pre-wrap; }
-.openlens-model { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; flex-shrink:0; padding:0 clamp(12px,3vw,28px) 4px; color:var(--muted); font-size:.8rem; }
-.openlens-model select { min-width:0; max-width:100%; border:1px solid var(--border); border-radius:8px; padding:4px 7px; color:var(--text); background:var(--surface); font:inherit; }
+.chat-body .composer { position:relative; }
+.composer-actions { display:flex; align-items:center; gap:7px; flex-shrink:0; margin-inline-start:auto; }
+.model-trigger { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:0 11px; border:1px solid var(--chat-edge); border-radius:999px; color:var(--text); background:var(--chat-soft); font-size:.78rem; font-weight:500; white-space:nowrap; }
+.model-trigger:hover:not(:disabled), .model-trigger[aria-expanded="true"] { background:var(--chat-edge); }
+.model-trigger:disabled { opacity:.64; cursor:default; }
+.model-menu { position:absolute; z-index:5; inset-inline-end:55px; inset-block-end:calc(100% + 6px); width:min(220px,calc(100vw - 96px)); padding:5px; border:1px solid var(--chat-edge); border-radius:15px; background:var(--surface); box-shadow:0 8px 28px #0002; }
+.model-option { display:grid; grid-template-columns:16px 1fr; align-items:center; gap:8px; width:100%; padding:8px 9px; border:0; border-radius:9px; background:transparent; text-align:start; color:var(--text); font-size:.83rem; line-height:1.35; }
+.model-option:hover:not(:disabled), .model-option:focus-visible { background:var(--chat-soft); }
+.model-option:disabled { opacity:.55; cursor:default; }
+.model-option small { display:block; color:var(--muted); font-size:.72rem; }
+.model-check { visibility:hidden; color:var(--accent); }
+.model-option[aria-checked="true"] .model-check { visibility:visible; }
 .chat-body .toggles { flex-wrap:wrap; }
 #research-view svg { display:block; }
 
@@ -57,4 +67,7 @@
 }
 @media (max-width:1049px) {
  .research-pane { position:fixed; z-index:12; inset:60px 12px 12px auto; width:min(380px,calc(100% - 24px)); border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 40px #0003; }
+}
+@media (max-width:767px) {
+ .model-menu { inset-inline-end:51px; }
 }

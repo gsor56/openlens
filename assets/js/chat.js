@@ -9,6 +9,8 @@
  let activeRequest=null, researchView=null;
  let discoveryReady=false, checkingHealth=false;
  let modelHealth=null, modelConnection=null, switchRequest=null;
+ const modelPicker=$('#model-switcher'), modelTrigger=$('#model-preset'), modelMenu=$('#model-menu');
+ const modelOptions=[...modelMenu.querySelectorAll('[data-model]')], modelLabels={fast:'Fast',smart:'Deep'};
  const DEFAULT_CONVERSATION_MESSAGES=20;
  let conversationLimit=DEFAULT_CONVERSATION_MESSAGES, stopPromise=null;
  const conversationNotice=document.createElement('p'), limitLabel=document.createElement('span'), freshChat=document.createElement('button');
@@ -337,28 +339,44 @@
  }
  function modelState(){return modelConnection===settings&&modelHealth?.model_switch_available?modelHealth:null;}
  function modelUnavailable(){return switchRequest?.connection===settings||modelState()?.model_ready===false;}
+ function closeModelMenu(restoreFocus=false){
+  if(modelMenu.hidden)return;
+  modelMenu.hidden=true;modelTrigger.setAttribute('aria-expanded','false');
+  if(restoreFocus)modelTrigger.focus();
+ }
+ function openModelMenu(edge){
+  const options=modelOptions.filter(option=>!option.disabled);
+  if(modelTrigger.disabled||!options.length)return;
+  modelMenu.hidden=false;modelTrigger.setAttribute('aria-expanded','true');
+  const checked=options.find(option=>option.getAttribute('aria-checked')==='true');
+  (edge==='last'?options.at(-1):edge==='first'?options[0]:checked||options[0]).focus();
+ }
  function renderModelControls(){
-  const data=modelState(), select=$('#model-preset');
-  $('#model-switcher').hidden=!data;
-  if(!data)return;
+  const data=modelState();
+  modelPicker.hidden=!data;
+  if(!data){closeModelMenu();return;}
   const loading=(switchRequest?.connection===settings&&switchRequest.model)||data.model_loading;
-  const selected=loading||data.model_id;
-  if(['fast','smart'].includes(selected))select.value=selected;
-  for(const option of select.options){
-   const model=data.models?.find(model=>model.id===option.value);
+  const selected=modelLabels[data.model_id]||'Model';
+  const label=loading?`Loading ${modelLabels[loading]||'model'}…`:selected;
+  $('#model-label').textContent=label;
+  modelTrigger.setAttribute('aria-label',`Model: ${label}`);
+  for(const option of modelOptions){
+   const model=data.models?.find(model=>model.id===option.dataset.model);
+   option.setAttribute('aria-checked',String(option.dataset.model===data.model_id));
    option.disabled=model?.installed===false;
   }
   const occupied=Boolean(data.active_jobs||data.queue_size);
-  select.disabled=Boolean(busy||loading||occupied||data.model_switch_locked);
-  $('#model-state').textContent=loading?'Loading '+(loading==='smart'?'Deep':'Fast')+'…':
+  modelTrigger.disabled=Boolean(busy||loading||occupied||data.model_switch_locked);
+  if(modelTrigger.disabled)closeModelMenu();
+  const state=loading?label:
    data.model_error|| (data.model_switch_locked?'Model switching is managed by the administrator.':
    occupied?'Switch when the shared server is idle.':'');
+  $('#model-state').textContent=state;
+  modelTrigger.title=state||'Choose a model for the shared server';
  }
- $('#model-preset').addEventListener('change',async event=>{
-  const data=modelState(), model=event.target.value, connection=settings, endpoint=base();
-  if(!data||busy||switchRequest||data.model_loading||model===data.model_id||!['fast','smart'].includes(model)){
-   renderModelControls();return;
-  }
+ async function switchModel(model){
+  const data=modelState(), connection=settings, endpoint=base();
+  if(!data||modelTrigger.disabled||switchRequest||model===data.model_id)return;
   switchRequest={model,connection};renderModelControls();updateComposer();
   try{
    const response=await request(endpoint+'/models/switch',{method:'POST',headers:headers(),
@@ -367,7 +385,28 @@
    if(settings===connection&&result.status==='loading')modelHealth={...data,model_loading:model,model_ready:false,model_error:''};
   }catch(error){if(settings===connection)toast(error.message);}
   finally{switchRequest=null;renderModelControls();updateComposer();checkHealth();}
+ }
+ modelTrigger.addEventListener('click',()=>modelMenu.hidden?openModelMenu():closeModelMenu(true));
+ modelPicker.addEventListener('focusout',event=>{if(!modelPicker.contains(event.relatedTarget))closeModelMenu();});
+ document.addEventListener('pointerdown',event=>{if(!modelPicker.contains(event.target))closeModelMenu();});
+ modelPicker.addEventListener('keydown',event=>{
+  const {key}=event;
+  if(key==='Escape'&&!modelMenu.hidden){event.preventDefault();event.stopPropagation();closeModelMenu(true);return;}
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(key))return;
+  if(event.target===modelTrigger&&modelMenu.hidden){
+   if(key==='ArrowDown'||key==='ArrowUp'){event.preventDefault();openModelMenu(key==='ArrowUp'?'last':'first');}
+   return;
+  }
+  if(modelMenu.hidden)return;
+  const options=modelOptions.filter(option=>!option.disabled);
+  if(!options.length)return;
+  event.preventDefault();
+  const index=options.indexOf(document.activeElement);
+  const next=key==='Home'?0:key==='End'?options.length-1:
+   (index+(key==='ArrowDown'?1:options.length-1))%options.length;
+  options[next].focus();
  });
+ for(const option of modelOptions)option.addEventListener('click',()=>{closeModelMenu(true);switchModel(option.dataset.model);});
  async function checkHealth(initial=false){
   if(!discoveryReady||checkingHealth)return;
   checkingHealth=true;clearTimeout(healthTimer);

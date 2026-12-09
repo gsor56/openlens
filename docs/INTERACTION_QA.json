@@ -20,7 +20,7 @@
     "status: bundled history fallback and JSON download",
     "chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints",
     "chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap",
-    "chat: idle shared model switch, warming state, and mobile layout"
+    "chat: composer model menu, keyboard and dismissal, shared model switching, and mobile layout"
   ],
   "stop_center_error_px": [
     0,

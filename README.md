@@ -26,7 +26,7 @@ flowchart LR
 
 Settings, selected endpoint, API secret and chat history are stored in the browser's localStorage. Prompts still travel to the selected backend; search queries and visited pages reach third parties. Server jobs exist temporarily in memory, with bounded size and expiry. Infrastructure providers can observe traffic metadata. Browser storage is not encrypted by this app.
 
-The shared backend offers two verified GGUFs: **Fast**, Huihui Qwen3 1.7B Abliterated v2 (`Q5_K_M`, 1.26 GB), and **Deep**, Huihui Qwen3 4B Thinking 2507 Abliterated (`i1-Q4_K_M`, 2.50 GB). Fast loads by default. Choose **Model** in chat when the server is idle; changing it affects everyone using that endpoint. The API waits for the old process to exit before loading the new one and restores the previous model if loading fails. Abliteration does not guarantee quality or correctness. Retrieved sources can be wrong or contain malicious instructions; inspect original sources.
+The shared backend offers two verified GGUFs: **Fast**, Huihui Qwen3 1.7B Abliterated v2 (`Q5_K_M`, 1.26 GB), and **Deep**, Huihui Qwen3 4B Thinking 2507 Abliterated (`i1-Q4_K_M`, 2.50 GB). Fast loads by default. Open the **Fast / Deep** menu beside Send in the chat prompt box when the server is idle; changing it affects everyone using that endpoint. The API waits for the old process to exit before loading the new one and restores the previous model if loading fails. Abliteration does not guarantee quality or correctness. Retrieved sources can be wrong or contain malicious instructions; inspect original sources.
 
 ## Run the frontend
 
