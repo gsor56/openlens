@@ -182,13 +182,14 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         second = "https://docs.example.org/second"
         opening = asyncio.Event()
         continue_read = asyncio.Event()
+        self.tokens = ["The selected capacity is 4096 MB. [Source 2]"]
 
         async def browse_page(url, *args, **kwargs):
             if url == first:
                 opening.set()
                 await continue_read.wait()
-                return research.Page(first, "First", "First excerpt", [])
-            return research.Page(second, "Second", "Evidence", [])
+                return research.Page(first, "First", "First excerpt. " * 70, [])
+            return research.Page(second, "Second", "Second excerpt. " * 40 + "The selected capacity is 4096 MB.", [])
 
         with patch.object(research, "browse_page", AsyncMock(side_effect=browse_page)) as browse:
             ticket = await self.enqueue(f"Inspect {first} or {second}")
@@ -207,7 +208,12 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([frame["state"] for frame in frames if frame["type"] == "control"],
                          ["running", "paused", "reading", "paused", "closed"])
         self.assertFalse(any(frame["type"] == "thinking" for frame in frames))
-        self.assertIn("Focus on the capacity numbers", self.answers[0]["messages"][-2]["content"])
+        context = self.answers[0]["messages"][-2]["content"]
+        self.assertIn("Focus on the capacity numbers", context)
+        self.assertIn("selected capacity is 4096 MB", context)
+        self.assertIn(2, next(frame["sources_used"] for frame in frames if frame.get("phase") == "context_prepare"))
+        cited = next(frame["sources"] for frame in frames if frame["type"] == "sources")
+        self.assertEqual([source["url"] for source in cited], [second])
 
     async def test_cancel_stops_active_tool_and_skips_synthesis(self):
         self.decisions = [decision("browse_url", target="T1")]

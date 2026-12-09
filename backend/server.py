@@ -65,6 +65,7 @@ AGENT_STEER_SEC = 3.0
 AGENT_PLAN_PROMPT = 410
 AGENT_ANSWER_PROMPT = 590
 AGENT_ANSWER_OUTPUT = 112
+AGENT_EVIDENCE_CHARS = 1100
 AGENT_TARGET_LIMIT = 32
 AGENT_URL = re.compile(r"https?://[^\s<>\[\]{}\"`]+", re.I)
 GREETING = re.compile(r"(hi|hello|hey|thanks|thank you|good morning|good afternoon|good evening|bye|ok|okay|"
@@ -179,6 +180,7 @@ class AgentRun:
     waiting: bool = False
     finish: bool = False
     selected: str = ""
+    preferred_target: str = ""
     direction: str = ""
     planner: asyncio.Task | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -576,6 +578,7 @@ async def manual_choice(job: Job, run: AgentRun, step: int) -> AgentDecision | N
         return None
     await emit(job, "control", state="reading" if selected else "running", web_closed=run.web_closed)
     if selected:
+        run.preferred_target = selected
         tool = "read_file" if run.targets[selected].kind == "file" else "browse_url"
         return AgentDecision(action=tool, args=AgentArgs(target=selected), thought="")
     return None
@@ -669,7 +672,7 @@ async def agent_tool(job: Job, run: AgentRun, manager: "QueueManager", decision:
         duplicate = any(source.get("path") == target.location and source.get("start_line") == first for source in run.evidence)
     if result["text"].strip() and not duplicate:
         result["index"] = len(run.evidence) + 1
-        run.evidence.append(result)
+        run.evidence.append({**result, "target_key": target.key})
     outcome = "Read an excerpt." if result["text"].strip() else "No readable excerpt; not evidence."
     run.notes.append(f"{target.key}: {outcome}")
     await workspace_event(job, run, kind=kind, targets=targets, opened=(target.key if kind == "page" else ""), **result)
@@ -900,8 +903,11 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         if retrieval_attempted:
             context += "Search returned no evidence. Say what could not be verified."
     history = [message.model_dump() for message in job.payload.messages[-(1 if agent else 8):]]
-    compact = 1100 // len(sources) if agent else 0
-    blocks = [evidence_block(source, compact_chars=compact) for source in sources]
+    preferred = job.agent.preferred_target if agent and job.agent else ""
+    ordered = sorted(sources, key=lambda source: source.get("target_key") != preferred) if preferred else sources
+    compact = AGENT_EVIDENCE_CHARS // len(sources) if agent else 0
+    blocks = [evidence_block(source, compact_chars=(AGENT_EVIDENCE_CHARS
+                            if preferred and source.get("target_key") == preferred else compact)) for source in ordered]
     if agent and job.agent and job.agent.direction:
         blocks.insert(0, PromptBlock("User steering: " + quoted_data(job.agent.direction)))
     phase_start = time.monotonic()
@@ -921,7 +927,8 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
                 await emit(job, "sources", sources=[source_metadata(source) for source in sources])
             await emit(job, "status", message="Writing answer…" if agent else "Generating an answer…",
                        phase="context_prepare", duration_ms=round((time.monotonic() - phase_start) * 1000),
-                       excerpt_chars=sum(len(source["text"]) for source in sources))
+                       excerpt_chars=sum(len(source["text"]) for source in sources),
+                       sources_used=[source["index"] for source in sources])
             generation_began = time.monotonic()
             async with contextlib.aclosing(llama_tokens(client, job, messages, agent=agent)) as tokens:
                 async for token in tokens:
