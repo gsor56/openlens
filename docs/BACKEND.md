@@ -9,14 +9,15 @@ Run `uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-ac
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LLAMA_URL` | `http://127.0.0.1:8080` | Trusted, operator-controlled llama.cpp endpoint. |
-| `API_SECRET` | empty | Optional shared bearer secret, required on enqueue, stream and cancel when set. `OPENLENS_API_SECRET` is a fallback alias. |
+| `API_SECRET` | empty | Optional shared bearer secret for ticket creation, event delivery, steering and cancellation. `OPENLENS_API_SECRET` is a fallback alias. |
 | `ALLOWED_ORIGINS` | `https://gsor56.github.io,http://127.0.0.1:8765,http://localhost:8765` | Comma-separated browser origins. An origin has no path. CORS is not authentication. |
 | `MAX_JOBS` | `100` | Maximum retained jobs, hard capped at 100. Includes completed tickets not yet streamed. |
 | `JOB_TTL` | `300` | Seconds before unclaimed or completed tickets expire, constrained to 15–300. A connected queued subscriber may wait longer. |
 | `TRUST_CLOUDFLARE_HEADERS` | `0` | Set `1` only when bound to loopback and reached through the operator's own cloudflared. See IP accounting below. |
 | `BROWSER_AVAILABLE` | unknown | Set by the watchdog from its verified browser-ready marker: `1` enables browser reads, `0` skips them and reports snippet mode. |
 | `QUERY_REWRITE` | `0` | Optional extra model inference to rewrite long search queries; off by default to avoid adding CPU work and delay. |
-| `SEARCH_BUDGET_SEC` | `12` | Total search/result URL validation budget, constrained to 1–12 seconds. DuckDuckGo gets at most the first three seconds; fallback uses the remainder. |
+| `MAX_CONVERSATION_MESSAGES` | `20` | User and assistant messages per conversation; configurable from 2 to 105. Advertised in health. |
+| `SEARCH_BUDGET_SEC` | `5` | Total search/result URL validation budget, constrained to 1–5 seconds. DuckDuckGo gets at most 2.5 seconds; fallback uses the remainder. |
 
 The primary model identity is `Qwen2.5-3B-Instruct-abliterated`; actual model weights and license are selected and verified by the installer. The backend does not claim a model is ready based only on its configured name.
 
@@ -25,7 +26,7 @@ The primary model identity is `Qwen2.5-3B-Instruct-abliterated`; actual model we
 `GET /health` is public and returns HTTP 200 with readiness in the JSON body:
 
 ```json
-{"status":"ok","model_ready":true,"queue_size":0,"active_jobs":0,"heavy_load":false,"mode":"full_browser","estimated_job_sec":45,"model":"Qwen2.5-3B-Instruct-abliterated"}
+{"status":"ok","model_ready":true,"queue_size":0,"active_jobs":0,"heavy_load":false,"mode":"full_browser","estimated_job_sec":45,"model":"Qwen2.5-3B-Instruct-abliterated","agent_mode":true,"event_polling":true,"max_conversation_messages":20}
 ```
 
 `status` is `degraded` and `model_ready` is false if llama.cpp `/health` does not return 200 within two seconds. `browser_available` is true/false when the watchdog exports its verified readiness flag, or null when unknown. `mode` is `fast_search` if the queue exceeds five or browser readiness is explicitly false; otherwise it is `full_browser`, meaning the policy permits attempting a browser read. A missing browser degrades requests to snippets and emits a truthful status event. The initial 45-second estimate is a heuristic; successful generation durations update an exponential moving average. It is not a measured benchmark.
@@ -33,18 +34,18 @@ The primary model identity is `Qwen2.5-3B-Instruct-abliterated`; actual model we
 `POST /enqueue`, with `Content-Type: application/json` and optional `Authorization: Bearer ...`:
 
 ```json
-{"messages":[{"role":"user","content":"What does this project do?"}],"use_browser":true,"deep_read":true,"temperature":0.2,"client_id":"browser-uuid"}
+{"messages":[{"role":"user","content":"What does this project do?"}],"conversation_messages":1,"use_browser":true,"deep_read":true,"agent_mode":true,"temperature":0.2,"client_id":"browser-uuid"}
 ```
 
 ```json
-{"job_id":"unguessable-random-ticket","status":"queued","position":1,"estimated_wait_sec":0,"heavy_load":false}
+{"job_id":"unguessable-random-ticket","status":"queued","position":1,"estimated_wait_sec":0,"heavy_load":false,"agent_mode":true,"event_polling":true}
 ```
 
-Roles are user/assistant only; the last message must be a user message. Temperature must be 0–0.2. Maximums: 32 messages, 4,000 characters per message, 12,000 aggregate UTF-8 content bytes, 128 characters in client ID, and 24,000 bytes in the complete request body (including chunked bodies). The server rejects malformed/oversized input with 422/413, invalid secrets with 401, and duplicate/full/network-limited queues with 429.
+Roles are user/assistant only; the last message must be a user message. Clients that trim history should send `conversation_messages` including the latest user message, leaving room for the assistant response under the conversation cap. This is a client-reported count, not a persistent server-side identity or quota. Temperature must be 0–0.2. Maximums: 4,000 characters per message, 12,000 aggregate UTF-8 content bytes, 128 characters in client ID, and 24,000 bytes in the complete request body (including chunked bodies). The server rejects malformed/oversized input with 422/413, invalid secrets with 401, and duplicate/full/network-limited queues with 429.
 
 A ticket may be accepted while the model is loading. If the dependency remains unavailable when processing begins, the stream ends with an explicit error and no invented response tokens. Clients should consult readiness before enqueueing and offer a retry. Enqueue does not perform a model request, so acceptance latency does not depend on model latency; no live sub-50 ms guarantee has been measured.
 
-`GET /stream/{job_id}` uses fetch-based SSE with the same Authorization header as enqueue. Native EventSource cannot supply this header. Each frame is `data: <JSON>\n\n`:
+`GET /stream/{job_id}` uses fetch-based SSE with the same Authorization header as enqueue. Native EventSource cannot supply this header. The response disables caching and proxy transformation, requests no buffering and a persistent connection, and opens with a padded SSE comment. Event frames are `data: <JSON>\n\n`:
 
 ```json
 {"type":"queue","position":3,"eta_sec":135,"heavy_load":true}
@@ -56,6 +57,10 @@ A ticket may be accepted while the model is loading. If the dependency remains u
 ```
 
 Queue heartbeats occur after three seconds without another event, including during a long search/model call. Position 0 means the job is active. `done` and `error` are terminal alternatives. Each ticket supports exactly one stream; a second subscriber gets 409, and expired/unknown tickets get 404. Disconnecting cancels queued/active work and removes the in-memory job. Completed work is removed immediately after its terminal frame is consumed. Streams cannot reconnect/replay after being claimed.
+
+`GET /events/{job_id}` is the Quick Tunnel fallback. It consumes the same frames in JSON `{"events":[...],"closed":false}` windows of up to 24 events; a window can wait up to three seconds for its first event. Request them sequentially from the same ticket, not concurrently or alongside SSE. A terminal window closes the ticket. A disconnect during an active poll or absence of a poll for about eight seconds cancels unfinished work.
+
+`POST /jobs/{job_id}/control` lets an active Research job `pause`, `read` a registered `target`, `steer` with a short `instruction`, `resume`, or `finish`. Reads and steering require a paused boundary. Research may send `thinking`, `workspace`, and `control` events in addition to the regular stream events.
 
 `DELETE /jobs/{job_id}` cancels work and returns `{"status":"cancelled"}`, including for an unknown ticket. A ticket contains 192 bits of randomness and is an access capability. There are no user accounts: whoever holds a ticket and the configured shared secret can stream/cancel that ticket. Never publish job IDs. This is intentionally not per-account authorization.
 
@@ -69,7 +74,7 @@ When the pending queue exceeds five, full Chromium reads are skipped in favor of
 
 ## Grounding, context and model constraints
 
-Search-query preparation normally uses the user's first 24 words, capped at 200 characters, without another model inference. The old long-question rewriter is available only through `QUERY_REWRITE=1`, uses temperature 0.1, and times out after eight seconds. DDGS (`ddgs` package) tries DuckDuckGo for at most three seconds, then the explicit `yahoo,wikipedia` fallback. Search and concurrent source-URL DNS checks share a maximum 12-second budget. A status event discloses the switch. At most two deduplicated public results retain provider relevance ordering, with titles capped at 120 and snippets at 450 characters each. Opaque relative redirect URLs are discarded. Search ranking is not evidence quality or a guarantee of publisher reliability.
+Search-query preparation normally uses the user's first 24 words, capped at 200 characters, without another model inference. The optional long-question rewriter (`QUERY_REWRITE=1`) times out after eight seconds. DuckDuckGo and the explicit `yahoo,wikipedia` fallback, including source-URL validation, share a five-second async deadline. Direct chat retains up to two public results and Research up to four leads. Clear requests for the latest stable Python version instead read the current official Python.org release page and verify its version and date directly. Freshness prompts carry the UTC date and no-evidence version replies do not guess.
 
 `deep_read` now defaults to **false**: live search uses compact real search excerpts without launching Chromium. Explicit `deep_read:true` remains available. Under normal load it reads one source with serialized, short-lived Chromium/Trafilatura, a 6.5-second navigation timeout, 500 KB HTML processing cap, 1,200-character article cap, and a 12-second total attempt deadline. Failure/no extracted article is disclosed, and real snippets remain available. Browser cleanup can add a small amount beyond the attempt deadline; timeouts do not promise exact wall-clock scheduling. The DDGS package runs blocking operations in bounded-time worker threads; cancelling an async wait cannot forcibly terminate an already-running library thread. If all retrieval fails, the stream and model policy explicitly say evidence is unavailable.
 
@@ -77,11 +82,13 @@ With Research off, live-search routing skips clear greetings, acknowledgments, s
 
 Status SSE events now optionally carry `phase`, `duration_ms` and phase-specific counts. Phases are `query_prepare`, `search`, `browser_read` (opt-in), `context_prepare`, `first_token`; first-token events also include `elapsed_ms`. Source items optionally carry `read_mode: search_excerpt|article` to distinguish a real article extraction from a snippet. These are measured durations and do not contain prompts or article text. Existing clients can ignore the additive fields.
 
+Research requires `use_browser`, `deep_read` and `agent_mode`. It opens a supplied URL first, otherwise searches then opens the top lead. It makes at most one optional follow-up model decision (64 output tokens) and one synthesis call (590 prompt tokens including evidence; up to 112 output tokens). The 32-second gather deadline keeps completed reads; the 60-second synthesis deadline returns partial text or labelled excerpts. The date, excerpts and steering are dynamic context, not changes to the system prefix. Chromium and server file reads remain opt-in and are disabled on the public deployment.
+
 Chromium has a semaphore of one and is closed in `finally`. Images/media/fonts and other unnecessary request types, service workers and WebSockets are blocked. Public URL checks reject private/reserved IPs, credential-bearing URLs, non-HTTP schemes and nonstandard ports, including document redirects and allowed subrequests. **DNS rebinding/TOCTOU is not eliminated by application checks**: enforce network egress restrictions on the host/container before treating hostile source pages as strongly isolated. Full untrusted browser isolation is not proven by these tests.
 
 At most eight recent conversation messages are considered. The first system message is identical across chat, Research decisions and synthesis; evidence, notes, and source-absence notices go in a separate context message before the latest user question. The backend packs whole excerpts and notes, then recent history, using about 3.5 characters per token. It verifies the assembled prompt with llama.cpp `/apply-template` and `/tokenize`. An overflow gets one conservative UTF-8-budget retry without touching the system message; a second overflow aborts before generation. Prompt budget is 3,400 tokens, with at most 512 answer tokens inside the required 4,096-token context. `repeat_penalty` is 1.12. Retrieved text is marked as untrusted data; this does not eliminate model errors.
 
-Do not silently replace exact token counting with a characters-per-token assumption. The installed llama.cpp must provide `/apply-template` and `/tokenize`. The pinned build supports `--cache-prompt` and shifting via `--cache-reuse N`; OpenLens explicitly enables only common-prefix caching, including `cache_prompt` on completion requests. Use a single llama slot for the 4,096-token context: `--parallel 2 -c 4096` can partition context between slots and contradict this budget. The backend processes only one inference at a time, so a second slot provides no queue throughput benefit here. Keep q8 KV caches, one inference and batch thread, `cpu_limit.py`, `--load-mode none` (the current equivalent of `--no-mmap`), and temperature at most 0.2. Do not claim cache hits, speedups, or RAM safety until measured on the actual host.
+The installed llama.cpp must provide `/apply-template` and `/tokenize`. The pinned build enables `--cache-prompt` for common-prefix caching; `--cache-reuse` shifting is off. Keep one 4,096-token slot, `q8_0` KV caches, one inference and batch thread, `cpu_limit.py`, `--load-mode none` (the current equivalent of `--no-mmap`), and temperature at most 0.2. The `-b 16 -ub 16` prefill batches shorten the interval between native cancellation checks. Measure slot release separately from API cancellation and FIFO availability.
 
 ## Verified tests
 

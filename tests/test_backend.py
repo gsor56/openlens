@@ -6,12 +6,13 @@ import asyncio
 import json
 import time
 import unittest
+from datetime import date
 from unittest.mock import AsyncMock, patch
 
 import httpx
 from starlette.requests import Request
 
-from backend import server
+from backend import research, server
 
 
 class QueueIntegration(unittest.IsolatedAsyncioTestCase):
@@ -28,6 +29,8 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.templates = []
         self.token_counts = []
         self.force_token_overflow = False
+        self.stall_stream = False
+        self.model_stream_closed = asyncio.Event()
 
         async def llama(request):
             body = json.loads(request.content) if request.content else {}
@@ -50,6 +53,18 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                 query = body["messages"][-1]["content"]
                 self.generated.append(query)
                 self.started.set()
+                if self.stall_stream:
+                    closed = self.model_stream_closed
+
+                    class ModelStream(httpx.AsyncByteStream):
+                        async def __aiter__(self):
+                            yield b'data: {"choices":[{"delta":{"content":"First token"}}]}\n\n'
+                            await asyncio.Event().wait()
+
+                        async def aclose(self):
+                            closed.set()
+
+                    return httpx.Response(200, stream=ModelStream())
                 await self.gate.wait()
                 self.active -= 1
                 event = {"choices": [{"delta": {"content": "Answer for " + query}}]}
@@ -430,6 +445,95 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             query = await server.rewrite_query(client, "Search the web for NASA Artemis. Include sources.")
             self.assertEqual(query, "NASA Artemis.")
         client.post.assert_not_awaited()
+
+    async def open_live_sse(self, job_id):
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        incoming.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+        path = f"/stream/{job_id}"
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "http_version": "1.1", "method": "GET", "scheme": "http", "path": path,
+                 "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": [],
+                 "client": ("127.0.0.1", 100), "server": ("test", 80)}
+        task = asyncio.create_task(server.app(scope, incoming.get, outgoing.put))
+        self.addAsyncCleanup(self.close_live_sse, incoming, task)
+        return incoming, outgoing, task
+
+    async def close_live_sse(self, incoming, task):
+        if not task.done():
+            incoming.put_nowait({"type": "http.disconnect"})
+        await asyncio.wait_for(task, 2)
+
+    async def test_sse_flushes_keepalive_and_live_token_then_disconnect_closes_llama(self):
+        self.stall_stream = True
+        ticket = (await self.client.post("/enqueue", json=self.payload(1))).json()
+        incoming, outgoing, response = await self.open_live_sse(ticket["job_id"])
+        async with asyncio.timeout(2):
+            headers = dict((await outgoing.get())["headers"])
+            self.assertEqual(headers[b"cache-control"], b"no-cache, no-transform")
+            self.assertEqual(headers[b"x-accel-buffering"], b"no")
+            self.assertEqual(headers[b"connection"], b"keep-alive")
+            self.assertTrue((await outgoing.get())["body"].startswith(b": openlens "))
+            while b"First token" not in (await outgoing.get()).get("body", b""):
+                pass
+            self.assertFalse(self.model_stream_closed.is_set())
+            self.assertFalse(response.done())
+            await self.close_live_sse(incoming, response)
+            await self.model_stream_closed.wait()
+        self.assertIsNone(server.manager.active_id)
+
+    async def test_poll_windows_arrive_while_generation_is_active_and_delete_closes_llama(self):
+        self.stall_stream = True
+        ticket = (await self.client.post("/enqueue", json=self.payload(2))).json()
+        path = "/events/" + ticket["job_id"]
+        async with asyncio.timeout(2):
+            while True:
+                packet = (await self.client.get(path)).json()
+                self.assertFalse(packet["closed"])
+                if any(event.get("content") == "First token" for event in packet["events"]):
+                    break
+            self.assertEqual((await self.client.get("/stream/" + ticket["job_id"])).status_code, 409)
+            self.assertEqual((await self.client.delete("/jobs/" + ticket["job_id"])).status_code, 200)
+            self.assertTrue(self.model_stream_closed.is_set())
+            self.assertEqual((await self.client.get(path)).status_code, 404)
+
+    async def test_browser_conversation_count_preserves_limit_with_trimmed_history(self):
+        with patch.object(server, "MAX_CONVERSATION_MESSAGES", 4):
+            self.assertEqual((await self.client.get("/health")).json()["max_conversation_messages"], 4)
+            rejected = await self.client.post("/enqueue", json={**self.payload(1), "conversation_messages": 5})
+            self.assertEqual(rejected.status_code, 422)
+            self.assertIn("Start a new conversation", rejected.text)
+            accepted = await self.client.post("/enqueue", json={**self.payload(1), "conversation_messages": 3})
+            self.assertEqual(accepted.status_code, 200)
+
+    async def test_latest_python_is_quoted_from_official_release_without_model_or_ddgs(self):
+        release_page = '<h1 class="page-title">Python 3.15.3</h1><p><strong>Release date:</strong> Dec. 8, 2026</p>'
+        address = httpx.URL("https://www.python.org/downloads/release/python-3153/")
+        release = research.parse_python_release(address, release_page, date(2026, 12, 9))
+        self.assertIsNotNone(release)
+        self.assertIsNone(research.parse_python_release(address, release_page, date(2026, 12, 7)))
+        self.assertIsNone(research.parse_python_release(address.copy_with(host="example.org"), release_page, date(2026, 12, 9)))
+        payload = self.payload(1)
+        payload.update(messages=[{"role": "user", "content": "What is the latest stable Python release?"}], use_browser=True)
+        with patch.object(research, "python_latest_release", AsyncMock(return_value=[release])) as official, \
+             patch.object(server, "search_providers", AsyncMock()) as ddgs, \
+             patch.object(server, "utc_date", return_value=date(2026, 12, 9)):
+            ticket = (await self.client.post("/enqueue", json=payload)).json()
+            result = await self.client.get("/stream/" + ticket["job_id"])
+        official.assert_awaited_once_with(date(2026, 12, 9))
+        ddgs.assert_not_awaited()
+        self.assertIn("3.15.3, released on 2026-12-08. [Source 1]", result.text)
+        self.assertIn(str(address), result.text)
+        self.assertEqual(self.generated, [])
+
+    async def test_latest_version_with_zero_sources_does_not_invoke_model(self):
+        payload = self.payload(1)
+        payload.update(messages=[{"role": "user", "content": "What is the latest stable Django release?"}], use_browser=True)
+        with patch.object(server, "search_web", AsyncMock(return_value=[])):
+            ticket = (await self.client.post("/enqueue", json=payload)).json()
+            result = await self.client.get("/stream/" + ticket["job_id"])
+        self.assertIn("couldn't verify the latest version", result.text)
+        self.assertNotIn("[Source", result.text)
+        self.assertEqual(self.generated, [])
 
 
 if __name__ == "__main__":

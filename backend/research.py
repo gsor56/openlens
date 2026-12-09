@@ -8,6 +8,7 @@ import re
 import socket
 import stat
 from dataclasses import dataclass
+from datetime import date, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urljoin
@@ -22,6 +23,7 @@ FILE_EXTENSIONS = set(".md .txt .rst .py .js .ts .tsx .jsx .html .css .json .tom
 SKIP_DIRS = {"node_modules", "__pycache__", "runtime", "models", "vendor", "build", "dist"}
 WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
 STOP_WORDS = set("the and for that how what which from this with into about are you can does not have will show its please".split())
+PYTHON_LATEST = "https://www.python.org/downloads/latest/"
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,56 @@ def excerpts(text: str, question: str) -> str:
     return "\n\n".join(item[2] for item in selected)[:EXCERPT_CHARS]
 
 
+def section_excerpts(tree, question: str) -> str:
+    wanted = keywords(question)
+    ranked = []
+    for index, section in enumerate(tree.xpath("//main//section[@id] | //article//section[@id]")[:40]):
+        if section.xpath(".//section[@id]"):
+            continue
+        heading = section.xpath("string((.//h2 | .//h3 | .//h4)[1])")
+        matches = wanted & keywords(section.get("id").replace("-", " ") + " " + heading)
+        if matches:
+            nodes = section.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::nav)]")
+            text = " ".join(" ".join(nodes).split())
+            lead = " ".join(section.xpath("string((.//p)[1])").split())
+            if len(matches) > 1 and 80 <= len(lead) <= 350 and re.search(r"\b\d[\d,.]*\s*(?:[KMGT]i?B\b|%|cores?\b)", lead):
+                text = f"{heading} {lead}".strip()
+            ranked.append((len(matches), index, text))
+    chosen = sorted(sorted(ranked, key=lambda item: (-item[0], item[1]))[:2], key=lambda item: item[1])
+    return "\n\n".join(
+        text if len(text) <= 540 else text[:540].rsplit(" ", 1)[0] + "…" for _, _, text in chosen
+    )
+
+
+def parse_python_release(url: httpx.URL, page: str, today: date) -> dict | None:
+    if url.scheme != "https" or url.host not in {"www.python.org", "python.org"}:
+        return None
+    release = re.fullmatch(r"/downloads/release/python-([0-9]+)/", url.path)
+    heading = re.search(r"<h1\b[^>]*>\s*Python\s+([0-9]+\.[0-9]+\.[0-9]+)\s*</h1>", page, re.I)
+    dated = re.search(r"Release\s+date:\s*(?:</strong>\s*)?([A-Za-z]+)\.?\s+(\d{1,2}),\s+(\d{4})", page, re.I)
+    if not (release and heading and dated and release[1] == heading[1].replace(".", "")):
+        return None
+    try:
+        released = datetime.strptime(f"{dated[1][:3]} {dated[2]} {dated[3]}", "%b %d %Y").date()
+    except ValueError:
+        return None
+    if released > today:
+        return None
+    version = heading[1]
+    return {"index": 1, "title": f"Python {version} release | Python.org", "url": str(url),
+            "text": f"Python {version}; release date {released.isoformat()}.",
+            "read_mode": "official_release", "version": version, "release_date": released.isoformat()}
+
+
+async def python_latest_release(today: date) -> list[dict]:
+    async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
+        url, mime, body, encoding = await fetch_public(client, web_target(PYTHON_LATEST), limit=160 * 1024)
+    if mime != "text/html":
+        return []
+    source = parse_python_release(url, body.decode(encoding, errors="replace"), today)
+    return [source] if source else []
+
+
 def page_links(tree, url: httpx.URL, question: str) -> list[tuple[str, str]]:
     wanted = keywords(question)
     candidates = {}
@@ -171,7 +223,7 @@ def parse_page(url: httpx.URL, content_type: str, body: bytes, encoding: str, qu
     article = trafilatura.extract(tree, include_comments=False, include_tables=True, favor_precision=True)
     if article and len(article) < 400 and re.search(r"(?:enable|requires?) javascript|javascript is required", article, re.I):
         article = ""
-    return Page(str(url), title, excerpts(article or "", question), links)
+    return Page(str(url), title, section_excerpts(tree, question) or excerpts(article or "", question), links)
 
 
 def chromium_has_headroom() -> bool:
@@ -238,11 +290,13 @@ async def chromium_html(client, url: httpx.URL, document: bytes, browser_lock) -
                 await browser.close()
 
 
-async def browse_page(url: str, question: str, *, browser_lock, allow_chromium) -> Page:
+async def browse_page(url: str, question: str, *, browser_lock, allow_chromium, on_scan=None) -> Page:
     selected = github_raw(web_target(url))
     async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(3, connect=2),
                                  limits=httpx.Limits(max_keepalive_connections=0, max_connections=1)) as client:
         target, content_type, body, encoding = await fetch_public(client, selected)
+        if on_scan is not None:
+            await on_scan()
         page = await asyncio.to_thread(parse_page, target, content_type, body, encoding, question)
         if not page.text and body and content_type == "text/html" and allow_chromium():
             try:

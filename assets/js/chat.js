@@ -8,6 +8,12 @@
  let settings=read('settings', {provider:'openlens',endpoint:'',apiKey:'',model:''}), chats=read('chats',[]), activeId=read('active',null), busy=false, controller=null, discovery=[], healthTimer, pendingTicket=null, stopRequested=false, cancelResult=null;
  let activeRequest=null, researchView=null;
  let discoveryReady=false, checkingHealth=false;
+ const DEFAULT_CONVERSATION_MESSAGES=20;
+ let conversationLimit=DEFAULT_CONVERSATION_MESSAGES, stopPromise=null;
+ const conversationNotice=document.createElement('p'), limitLabel=document.createElement('span'), freshChat=document.createElement('button');
+ conversationNotice.className='conversation-limit';conversationNotice.hidden=true;conversationNotice.setAttribute('role','status');
+ freshChat.type='button';freshChat.textContent='Start a new conversation';freshChat.addEventListener('click',newChat);
+ conversationNotice.append(limitLabel,freshChat);$('#composer').before(conversationNotice);
  const decisionNotes=new WeakMap();
  if(!Array.isArray(chats))chats=[];if(settings.endpointOverride===undefined){settings.endpointOverride=settings.provider==='openai'||Boolean(settings.endpoint&&!/\.trycloudflare\.com(?:[/:]|$)/i.test(settings.endpoint));}
  let clientId=read('client',null); if(!clientId){clientId=id();write('client',clientId);}
@@ -73,9 +79,9 @@
  function setBusy(value){busy=value;$('.chat-main').classList.toggle('is-writing',value);$('#prompt').required=!value;$('#send-button').innerHTML=value?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';$('#send-button').setAttribute('aria-label',value?'Stop response':'Send message');$('#new-chat').disabled=value;$('#settings-button').disabled=value;$('#header-settings').disabled=value;updateToggles();updateComposer();}
  function queue(position,eta,heavy=true){$('#queue-banner').hidden=false;$('#queue-text').textContent=(heavy?'Server under heavy load — ':'Waiting for your turn — ')+'you are #'+position+' in queue (~'+Math.max(0,Math.round(eta||0))+'s wait)';}
  function status(text){$('#queue-banner').hidden=false;$('#queue-text').textContent=text;}
- function headers(){return {'Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})};}
+ function headers(){return settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{};}
  function base(){return settings.endpoint.replace(/\/+$/,'');}
- async function request(url, options={}){const res=await fetch(url,{...options,headers:{...headers(),...options.headers}});if(!res.ok){let detail;try{const data=await res.json();detail=typeof data.detail==='string'?data.detail:data.message;}catch{}throw new Error(detail||'Server returned HTTP '+res.status+'.');}return res;}
+ async function request(url, options={}){const res=await fetch(url,{...options,headers:{...(options.body!=null?{'Content-Type':'application/json'}:{}),...options.headers}});if(!res.ok){let detail;try{const data=await res.json();detail=typeof data.detail==='string'?data.detail:Array.isArray(data.detail)?data.detail[0]?.msg:data.message;}catch{}throw new Error(detail||'Server returned HTTP '+res.status+'.');}return res;}
  function showResearch(show){
   const visible=Boolean(show&&researchView);
   $('#workspace').classList.toggle('has-research',visible);$('#research-pane').hidden=!visible;
@@ -84,15 +90,18 @@
  function clearResearch(){researchView=null;showResearch(false);}
  function startResearch(answer){
   researchView={answer,previews:[],index:-1,targets:new Map(),opened:new Set(),state:'starting',revision:0,pending:false,webClosed:false};
+  $('#research-step').hidden=true;$('#research-think').hidden=true;$('#research-think-text').textContent='';$('#research-instruction').value='';
   $('#research-activity').replaceChildren();renderPreview();renderResearchControls();showResearch(true);
  }
- function logResearch(message){
+ function logResearch(message,step){
   if(!researchView||typeof message!=='string')return;
+  if(Number.isInteger(step)&&step>0){const badge=$('#research-step');badge.textContent='Step '+step;badge.hidden=false;}
   const list=$('#research-activity'), item=document.createElement('li');item.textContent=message.slice(0,400);
   if(list.childElementCount>=32)list.firstChild.remove();list.append(item);list.scrollTop=list.scrollHeight;
  }
  function addDecision(answer,event){
   if(typeof event.summary!=='string'||!event.summary.trim())return;
+  $('#research-think-text').textContent=event.summary.slice(0,120);$('#research-think').hidden=false;
   let notes=decisionNotes.get(answer);
   if(!notes){
    const panel=document.createElement('details');panel.className='research-notes';
@@ -136,6 +145,7 @@
   const view=researchView;if(!view)return;
   const state=view.state, active=busy&&!stopRequested&&!view.pending;
   const paused=state==='paused', pausePending=state==='pausing';
+  $('#research-pane').dataset.state=state;
   const targets=[...view.targets.values()].filter(target=>target.kind==='file'||(!view.webClosed&&!view.opened.has(target.key)));
   const control=$('#research-target'), selected=control.value;
   control.replaceChildren(...targets.map(target=>new Option(target.label||target.location,target.key)));
@@ -150,15 +160,21 @@
   $('#research-finish').disabled=!active||!['running','pausing','paused','reading'].includes(state);
   $('#research-choose').hidden=!paused;control.disabled=!active||!paused||!targets.length;
   $('#research-read').disabled=control.disabled;
+  $('#research-steer-row').hidden=!paused;$('#research-instruction').disabled=!active||!paused;
+  $('#research-steer').disabled=!active||!paused||!$('#research-instruction').value.trim();
  }
  async function researchCommand(action){
   const view=researchView, connection=activeRequest;if(!view||!connection||!pendingTicket||view.pending)return;
   const revision=view.revision, target=action==='read'?$('#research-target').value:'';
+  const instruction=view.state==='paused'&&['steer','resume','finish'].includes(action)?$('#research-instruction').value.trim():'';
+  if(action==='steer'&&!instruction)return;
   view.pending=true;view.error='';renderResearchControls();
   try{
    await request(connection.base+'/jobs/'+encodeURIComponent(pendingTicket)+'/control',{
-    method:'POST',headers:connection.headers,signal:AbortSignal.timeout(5000),body:JSON.stringify({action,target})});
-   if(busy&&revision===view.revision)view.state={pause:'pausing',resume:'running',read:'reading',finish:'finishing'}[action];
+    method:'POST',headers:connection.headers,signal:AbortSignal.timeout(5000),body:JSON.stringify({action,target,instruction})});
+   if(instruction)$('#research-instruction').value='';
+   if(action==='steer')toast('Steering saved for the next action.');
+   else if(busy&&revision===view.revision)view.state={pause:'pausing',resume:'running',read:'reading',finish:'finishing'}[action];
   }catch(error){if(busy)view.error=error.message;}
   finally{view.pending=false;if(view===researchView)renderResearchControls();}
  }
@@ -168,17 +184,23 @@
  $('#research-pane').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeResearch();}});
  $('#research-prev').addEventListener('click',()=>{researchView.index--;renderPreview();});
  $('#research-next').addEventListener('click',()=>{researchView.index++;renderPreview();});
- for(const action of ['pause','resume','read','finish'])$('#research-'+action).addEventListener('click',()=>researchCommand(action));
+ for(const action of ['pause','resume','read','finish','steer'])$('#research-'+action).addEventListener('click',()=>researchCommand(action));
+ $('#research-instruction').addEventListener('input',renderResearchControls);
+ $('#research-instruction').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();researchCommand('steer');}});
  async function consumeSSE(response,handler){if(!response.body)throw new Error('This browser does not support streamed responses.');const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';while(true){const {done,value}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done}).replace(/\r\n/g,'\n');let end;while((end=buffer.indexOf('\n\n'))!==-1){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);const payload=frame.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');if(!payload)continue;if(payload==='[DONE]'){handler({type:'done'});continue;}try{handler(JSON.parse(payload));}catch(e){if(!(e instanceof SyntaxError))throw e;}}if(done)break;}}
  async function cancelTicket(connection,ticket){
   await request(connection.base+'/jobs/'+encodeURIComponent(ticket),{method:'DELETE',headers:connection.headers,signal:AbortSignal.timeout(5500)});
  }
- async function stopTicket(){
+ function stopTicket(){
+  if(stopPromise)return stopPromise;
   const connection=activeRequest, abort=controller;
-  let result;
-  try{await cancelTicket(connection,pendingTicket);result='Request cancelled on the server.';}
-  catch(error){result='Could not verify server cancellation: '+error.message;}
-  if(activeRequest===connection){cancelResult=result;abort.abort();}
+  stopPromise=(async()=>{
+   let result;
+   try{await cancelTicket(connection,pendingTicket);result='Request cancelled on the server.';}
+   catch(error){result='Could not verify server cancellation: '+error.message;}
+   if(activeRequest===connection){cancelResult=result;abort.abort();}
+  })();
+  return stopPromise;
  }
  async function stopResponse(){
   if(!busy||stopRequested)return;
@@ -190,6 +212,7 @@
  async function send(text){
   if(busy||!text.trim())return;
   const question=text.trim();
+  if(atConversationLimit())return toast('Conversation limit reached. Start a new conversation.');
   if(Array.from(question).length>4000||new TextEncoder().encode(question).length>12000)return toast('Please shorten your message to 4,000 characters and 12,000 UTF-8 bytes or fewer.');
   if(!localStorage.getItem(CONSENT)){$('#terms-modal').showModal();return;}
   const connection={base:base(),provider:settings.provider,model:settings.model,headers:headers()};
@@ -208,11 +231,11 @@
   }
   const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);
   $('#prompt').value='';$('#prompt').style.height='auto';setBusy(true);save();render(true);
-  activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;
+  activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;stopPromise=null;
   let gotDone=false;status('Connecting to your server…');
   const update=event=>{
    if(event.type==='queue'&&event.position>0)queue(event.position,event.eta_sec,event.heavy_load);
-   if(event.type==='status'){status(event.message);if(event.phase==='agent')logResearch(event.message);}
+   if(event.type==='status'){status(event.message);if(event.phase==='agent')logResearch(event.message,event.step);}
    if(event.type==='control'&&researchView){
     researchView.state=event.state;researchView.revision++;researchView.webClosed=Boolean(event.web_closed);researchView.error='';renderResearchControls();
    }
@@ -240,7 +263,7 @@
      if(event.choices?.[0]?.finish_reason)gotDone=true;if(event.error)throw new Error(event.error.message||'Provider error');
     });
    }else{
-    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,temperature:.2,client_id:clientId})});
+    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,temperature:.2,client_id:clientId})});
     const ticket=await response.json();if(!ticket.job_id)throw new Error('Backend did not return a job ID.');pendingTicket=ticket.job_id;
     if(stopRequested){await stopTicket();throw new DOMException('Stopped','AbortError');}
     if(agentMode&&typeof ticket.agent_mode!=='boolean'){
@@ -249,15 +272,30 @@
     }
     if(ticket.agent_mode===true)startResearch(answer);
     if(ticket.position>0)queue(ticket.position,ticket.estimated_wait_sec,ticket.heavy_load);
-    const stream=await request(connection.base+'/stream/'+encodeURIComponent(ticket.job_id),{signal:controller.signal,headers:{...connection.headers,Accept:'text/event-stream'}});
-    await consumeSSE(stream,update);
+    const ticketPath=encodeURIComponent(ticket.job_id);
+    if(ticket.event_polling&&new URL(connection.base).hostname.endsWith('.trycloudflare.com')){
+     while(!gotDone&&!stopRequested){
+      const response=await request(connection.base+'/events/'+ticketPath,{signal:controller.signal,headers:connection.headers,cache:'no-store'});
+      const window=await response.json();
+      for(const event of window.events)update(event);
+      if(window.closed)break;
+     }
+    }else{
+     const stream=await request(connection.base+'/stream/'+ticketPath,{signal:controller.signal,headers:{...connection.headers,Accept:'text/event-stream'}});
+     await consumeSSE(stream,update);
+    }
    }
+   if(stopRequested)throw new DOMException('Stopped','AbortError');
    if(!gotDone)throw new Error('Connection ended before the response completed.');
    if(!answer.content)answer.error='The model completed without returning text.';
-  }catch(error){answer.error=stopRequested?(cancelResult||'Stopped receiving. Server cancellation was not verified.'):error.message;}
+  }catch(error){
+   if(stopRequested&&stopPromise)await stopPromise;
+   else if(!stopRequested&&pendingTicket&&connection.provider==='openlens')cancelTicket(connection,pendingTicket).catch(()=>{});
+   answer.error=stopRequested?(cancelResult||'Stopped receiving. Server cancellation was not verified.'):error.message;
+  }
   finally{
    if(researchView){researchView.state=answer.error?(stopRequested?'stopped':'failed'):'complete';researchView.error='';if(answer.error)logResearch(answer.error);}
-   setBusy(false);$('#queue-banner').hidden=true;controller=null;pendingTicket=null;activeRequest=null;
+   setBusy(false);$('#queue-banner').hidden=true;controller=null;pendingTicket=null;activeRequest=null;stopPromise=null;
    renderResearchControls();save();render(true);checkHealth();
   }
  }
@@ -301,6 +339,9 @@
     }
    }
    if(settings!==connection)return;
+   const cap=data?.max_conversation_messages;
+   const nextCap=Number.isInteger(cap)&&cap>=2&&cap<=105?cap:DEFAULT_CONVERSATION_MESSAGES;
+   if(nextCap!==conversationLimit){conversationLimit=nextCap;updateComposer();}
    if(shared&&!busy&&endpoint!==connection.endpoint){connection.endpoint=endpoint;write('settings',connection);}
    const status=$('#connection-status'), online=data?.status==='ok';
    const label=!endpoint?'No server connected':connection.provider==='openai'?'Custom provider':online
@@ -312,11 +353,23 @@
   }
  }
  window.addEventListener('focus',()=>{if(!busy)checkHealth();});
+ window.addEventListener('pagehide',()=>{
+  if(pendingTicket&&activeRequest?.provider==='openlens'&&!stopRequested){
+   fetch(activeRequest.base+'/jobs/'+encodeURIComponent(pendingTicket),{method:'DELETE',headers:activeRequest.headers,keepalive:true}).catch(()=>{});
+  }
+ });
  function openSettings(){ $('#provider').value=settings.provider;$('#endpoint').value=settings.endpointOverride?settings.endpoint:'';$('#endpoint').placeholder=settings.endpointOverride?'https://your-backend.example.com':(settings.endpoint?'Shared default: '+settings.endpoint:'Leave empty for the shared server');$('#api-key').value=settings.apiKey||'';$('#model-id').value=settings.model||'';$('#model-field').hidden=settings.provider!=='openai';$('#settings-feedback').textContent='';$('#settings-modal').showModal();}
  $('#settings-button').addEventListener('click',openSettings);$('#header-settings').addEventListener('click',openSettings);document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>document.getElementById(b.dataset.close).close()));$('#provider').addEventListener('change',()=>$('#model-field').hidden=$('#provider').value!=='openai');
  $('#settings-form').addEventListener('submit',e=>{e.preventDefault();const endpoint=$('#endpoint').value.trim().replace(/\/+$/,'');if(endpoint&&!safeUrl(endpoint))return $('#settings-feedback').textContent='Enter a valid HTTP or HTTPS server URL.';if(location.protocol==='https:'&&endpoint.startsWith('http:')&&!/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(endpoint))return $('#settings-feedback').textContent='Use HTTPS for connections from this secure site.';if($('#provider').value==='openai'&&!$('#model-id').value.trim())return $('#settings-feedback').textContent='Enter the model ID for your provider.';settings={provider:$('#provider').value,endpoint,apiKey:$('#api-key').value.trim(),model:$('#model-id').value.trim(),endpointOverride:Boolean(endpoint)||$('#provider').value==='openai'};write('settings',settings);updateToggles();$('#settings-modal').close();checkHealth();toast('Connection settings saved in this browser.');});
  $('#test-connection').addEventListener('click',async()=>{const endpoint=($('#endpoint').value.trim()||($('#provider').value==='openlens'?settings.endpoint:'')).replace(/\/+$/,'');const feedback=$('#settings-feedback');if(!safeUrl(endpoint)){feedback.textContent='Enter a server URL first.';return;}feedback.textContent='Testing…';try{const provider=$('#provider').value,key=$('#api-key').value.trim();const r=await fetch(endpoint+(provider==='openai'?'/models':'/health'),{headers:key?{Authorization:'Bearer '+key}:{},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('HTTP '+r.status);await r.json();feedback.textContent='Connection verified. Save to use this server.';}catch(e){feedback.textContent='Unable to verify: '+(e.name==='TimeoutError'?'request timed out':e.message)+'. Check the URL, key, and server CORS settings.';}});
- function updateComposer(){const prompt=$('#prompt');prompt.style.height='auto';prompt.style.height=Math.min(prompt.scrollHeight,160)+'px';$('#composer').classList.toggle('has-content',Boolean(prompt.value.trim()));}
+ function atConversationLimit(){return (current()?.messages.length||0)+2>conversationLimit;}
+ function updateComposer(){
+  const prompt=$('#prompt'), capped=!busy&&atConversationLimit();
+  prompt.style.height='auto';prompt.style.height=Math.min(prompt.scrollHeight,160)+'px';
+  $('#composer').classList.toggle('has-content',Boolean(prompt.value.trim()));
+  $('#send-button').disabled=capped;conversationNotice.hidden=!capped;
+  if(capped)limitLabel.textContent=`This conversation has reached its ${conversationLimit}-message limit. `;
+ }
  $('#web-toggle').addEventListener('change',updateToggles);$('#deep-toggle').addEventListener('change',updateToggles);
  $('#save-chat').addEventListener('click',()=>{const chat=current();if(!chat?.messages.length)return toast('Start a conversation first.');const blob=new Blob([JSON.stringify({application:'OpenLens',exportedAt:new Date().toISOString(),conversation:chat},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='openlens-chat-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);});
  $('#composer').addEventListener('submit',e=>{e.preventDefault();if(busy){if(e.submitter===$('#send-button'))stopResponse();return;}send($('#prompt').value);});$('#prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy)send($('#prompt').value);}});$('#prompt').addEventListener('input',()=>{updateComposer();});document.querySelectorAll('[data-prompt]').forEach(b=>b.addEventListener('click',()=>{$('#prompt').value=b.dataset.prompt;updateComposer();$('#prompt').focus();}));$('#new-chat').addEventListener('click',newChat);$('#mobile-menu').addEventListener('click',()=>{const open=$('#workspace').classList.toggle('sidebar-open');$('#mobile-menu').setAttribute('aria-expanded',String(open));});$('.messages-scroll').addEventListener('click',()=>$('#workspace').classList.remove('sidebar-open'));

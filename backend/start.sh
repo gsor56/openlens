@@ -44,7 +44,7 @@ watch() {
 # One inference slot maximizes the per-request context and leaves browser memory.
 # Never exceed 2 slots or remove --no-mmap under the 4 GB memory ceiling.
 watch llama .venv/bin/python backend/cpu_limit.py --percent "${MODEL_CPU_PERCENT:-85}" -- llama.cpp/build/bin/llama-server -m models/model.gguf \
-  --host 127.0.0.1 --port 8080 -t 1 -tb 1 -c 4096 --parallel 1 \
+  --host 127.0.0.1 --port 8080 -t 1 -tb 1 -c 4096 --parallel 1 -b 16 -ub 16 \
   --cache-type-k q8_0 --cache-type-v q8_0 --cache-prompt -fa on --load-mode none & PIDS+=("$!")
 watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers & PIDS+=("$!")
 watch status .venv/bin/python backend/status.py & PIDS+=("$!")

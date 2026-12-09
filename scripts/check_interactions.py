@@ -134,6 +134,87 @@ async def check_chat_discovery(browser, origin):
         await context.close()
 
 
+async def check_research_controls(browser, origin):
+    endpoint = 'https://research-fixture.trycloudflare.com'
+    commands = []
+    captured = []
+    events = asyncio.Queue()
+    target = {'key': 'T2', 'kind': 'page', 'label': 'Resource budget', 'location': 'https://example.org/resources'}
+    context = await browser.new_context(viewport={'width': 390, 'height': 844})
+    await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa')")
+    page = await context.new_page()
+
+    async def api(route):
+        path = route.request.url.removeprefix(endpoint)
+        cors = {'Access-Control-Allow-Origin': origin}
+        if path == '/health':
+            payload = {'status': 'ok', 'max_conversation_messages': 2}
+        elif path == '/enqueue':
+            captured.append(route.request.post_data_json)
+            for event in [{'type': 'control', 'state': 'running'},
+                          {'type': 'status', 'phase': 'agent', 'step': 1, 'message': 'Opening resource docs…'},
+                          {'type': 'workspace', 'kind': 'links', 'title': 'Discovered', 'targets': [target]},
+                          {'type': 'thinking', 'action': 'browse_url', 'summary': 'Check the published resource figures.'}]:
+                events.put_nowait(event)
+            payload = {'job_id': 'research-qa', 'agent_mode': True, 'event_polling': True}
+        elif path == '/events/research-qa':
+            event = await events.get()
+            payload = {'events': [event], 'closed': event['type'] == 'done'}
+        elif path == '/jobs/research-qa/control':
+            command = route.request.post_data_json
+            commands.append(command)
+            if command['action'] == 'pause':
+                events.put_nowait({'type': 'control', 'state': 'paused'})
+            elif command['action'] == 'read':
+                events.put_nowait({'type': 'workspace', 'kind': 'page', 'title': 'Resource budget',
+                                   'url': target['location'], 'text': '4 GB RAM', 'opened': 'T2'})
+                events.put_nowait({'type': 'control', 'state': 'paused'})
+            elif command['action'] == 'resume':
+                events.put_nowait({'type': 'control', 'state': 'running'})
+            elif command['action'] == 'finish':
+                events.put_nowait({'type': 'token', 'content': 'The host has 4 GB RAM [Source 1].'})
+                events.put_nowait({'type': 'sources', 'sources': [{'url': target['location'], 'index': 1, 'title': 'Resource budget'}]})
+                events.put_nowait({'type': 'done'})
+            payload = {'accepted': True}
+        else:
+            await route.fulfill(status=404, headers=cors)
+            return
+        await route.fulfill(json=payload, headers=cors)
+
+    try:
+        await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
+        await page.route(endpoint + '/**', api)
+        await page.goto(origin + '/chat.html')
+        await page.wait_for_function("url => JSON.parse(localStorage.getItem('openlens.settings'))?.endpoint === url", arg=endpoint)
+        await expect(page.locator('#connection-status')).to_be_hidden()
+        await page.locator('#deep-toggle').check()
+        await page.locator('#research-toggle').check()
+        await page.locator('#prompt').fill('Check the system resource budget')
+        await page.locator('#send-button').click()
+        await expect(page.get_by_role('heading', name='Agent Activity')).to_be_visible()
+        await expect(page.locator('#research-think-text')).to_have_text('Check the published resource figures.')
+        await page.locator('#research-pause').click()
+        await page.locator('#research-instruction').fill('Prioritize the RAM limit.')
+        await page.locator('#research-steer').click()
+        await page.locator('#research-target').select_option('T2')
+        await page.locator('#research-read').click()
+        await expect(page.locator('#research-preview-text')).to_have_text('4 GB RAM')
+        await page.locator('#research-resume').click()
+        await expect(page.locator('#research-feedback')).to_have_text('The agent is researching.')
+        await page.locator('#research-finish').click()
+        await expect(page.locator('.source-chip')).to_have_attribute('href', target['location'])
+        await expect(page.locator('.conversation-limit')).to_contain_text('2-message limit')
+        await expect(page.locator('#send-button')).to_be_disabled()
+        assert [command['action'] for command in commands] == ['pause', 'steer', 'read', 'resume', 'finish'], commands
+        assert commands[1]['instruction'] == 'Prioritize the RAM limit.' and captured[0]['conversation_messages'] == 1
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.locator('#research-close').click()
+        await page.get_by_role('button', name='Start a new conversation').click()
+        await expect(page.locator('.conversation-limit')).to_be_hidden()
+    finally:
+        await context.close()
+
+
 async def main(origin):
  async with async_playwright() as p:
   browser=await p.chromium.launch()
@@ -209,6 +290,8 @@ async def main(origin):
   checks+=['status: live fixture state stays separate from recorded history; fits 390px','status: refresh handles degraded, unavailable and unexpected health payloads','status: observed timer survives reload and discards stale observations','status: bundled history fallback and JSON download']
   await check_chat_discovery(browser, origin)
   checks.append('chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints')
+  await check_research_controls(browser, origin)
+  checks.append('chat: Quick Tunnel event windows, early pause, live notes, selected read, steering, and conversation cap')
   assert not errors,errors
   (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))

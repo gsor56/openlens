@@ -86,6 +86,7 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 | `LLAMA_URL` | Backend inference URL, default loopback 8080 |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |
 | `MAX_JOBS`, `JOB_TTL` | Bounded queue capacity (max100), job expiry (max300s) |
+| `MAX_CONVERSATION_MESSAGES` | Defaults to 20 messages (10 turns); configurable from 2 to 105. Start a new chat when the limit is reached. |
 | `AGENT_WORKSPACE_DIR` | Optional curated, read-only server folder for Research file tools. Requires a dedicated runtime API secret. |
 | `AGENT_CHROMIUM` | Set to `1` to permit a sandboxed, memory-gated Research fallback. Off by default. |
 
@@ -93,10 +94,10 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 
 ## Research mode (Phase 1)
 
-In the chat composer, turn on **Search** and **Read pages**, then check **Research**. Normal chat and simple greetings keep the direct path. The right-side **Research workspace** shows actual research events, excerpts, and discovered links. **Decision notes** contains short summaries returned by the model, not a private scratchpad. The preview is a read-only evidence viewer, not a mirrored desktop or interactive browser.
+In the chat composer, turn on **Search** and **Read pages**, then check **Research**. Normal chat and simple greetings keep the direct path. The **Agent Activity** panel shows live tool activity, excerpts, and discovered links. **Decision notes** are short summaries from an optional model decision, not a private scratchpad. The preview is a read-only evidence viewer, not a mirrored desktop or interactive browser.
 
-- **Take over** pauses at the next safe boundary. Pick a discovered page or file and choose **Read selected**, **Resume agent**, or **Write answer**. Manual reads consume a step, and time spent paused counts toward the deadline. The composer **Stop** cancels the whole job.
-- The existing single FIFO worker gives Research up to four decisions/actions, 45 seconds of exploration, six seconds per tool, and up to 75 more seconds for final synthesis. A decision gets at most 16 seconds and a bounded, schema-constrained JSON response. Unusable decisions are reported, not converted into fake notes. Both decision and answer prompts fit the existing 3,400-token prompt budget. Normal requests can still wait behind a Research job.
+- **Take over** pauses at the next safe boundary. Pick a discovered page or file and choose **Read selected**, enter a steering instruction (up to 240 characters), or choose **Resume agent** or **Write answer**. Manual reads and time spent paused count toward the gather budget. **Stop** cancels the job and closes any active model stream.
+- The single FIFO worker opens a pasted URL directly over HTTP. Without a URL, it searches (at most five seconds) and opens the first result. It can ask the model for one follow-up decision (schema-constrained, up to 64 output tokens and 13 seconds). Gather has a 32-second limit; page tools get at most six seconds. Synthesis uses a compact prompt and has up to 60 seconds. Deadline handling keeps partial answer tokens or shows labelled excerpts if nothing streamed. Normal requests can still wait behind Research.
 - The page reader tries bounded HTTP first, extracts article text and tables, and ranks relevant excerpts (up to 1,500 characters). It collects up to ten internal links and resolves GitHub blob URLs to their raw file counterparts. Search hits are **leads**, not citations. Final source chips list the pages or file ranges read and cited; this does not verify that each claim is supported.
 - Research checks and pins public destinations on each HTTP hop without passing user cookies or credentials. Chromium is off by default. If opted in, an otherwise unreadable HTML page can get one sandboxed attempt per job, only with at least 1 GiB of measured cgroup headroom under the 4 GiB cap and outside heavy load. It does not bypass access restrictions. Keep network egress controls in place on an exposed backend.
 - File tools are off unless both `AGENT_WORKSPACE_DIR` and `API_SECRET` (or `OPENLENS_API_SECRET`) are configured. Use a separate directory with only shareable text files; do not point at a home directory, deployment tree, or secrets. Paths stay relative, no symlinks or writes, and a read returns at most 120 lines within the excerpt cap. Once file discovery or reading starts, that job cannot send further web searches or reads.
@@ -107,13 +108,13 @@ The pre-deploy performance pass keeps one fixed system message across chat and R
 
 The chat page loads discovery configuration once at startup. It refreshes that list only when it cannot verify the shared endpoint or has no endpoint to probe. A reachable backend with a warming model does not trigger rediscovery; a custom endpoint is never switched. CORS preflight responses advertise `Access-Control-Max-Age: 86400`; the origin policy is unchanged.
 
-**Rollout:** Phase 1 is deployed. Fast-path chat and Stop work on the shared deployment, but the Quick Tunnel batches events and the live Research run hit the synthesis deadline. Treat live browser Take over as experimental. See [live test results and known limitations](docs/STATUS.md#research-phase-1-live-2026-12-09).
+Cloudflare Quick Tunnels do not support native SSE reliably. The shared chat uses short JSON event windows on Quick Tunnels when the backend advertises them; SSE remains available on a compatible proxy or direct connection. See [deployment results and known limits](docs/STATUS.md).
 
 ## API contract
 
-Optional `Authorization: Bearer <API_SECRET>` applies to enqueue, stream, research control and cancellation. Health is public. See [backend reference](docs/BACKEND.md) for full implementation details.
+Optional `Authorization: Bearer <API_SECRET>` applies to enqueue, both event transports, research control and cancellation. Health is public. See [backend reference](docs/BACKEND.md) for full implementation details.
 
-`GET /health` returns JSON with `status` (`ok` or `degraded`), `queue_size`, `active_jobs`, `heavy_load`, `mode` (`full_browser` or `fast_search`), `agent_mode` (whether the backend supports Research), and additional model readiness/ETA information. It must not be read as a guarantee of future completion.
+`GET /health` returns readiness, queue information, and capability fields `agent_mode`, `event_polling`, and `max_conversation_messages`. It must not be read as a guarantee of future completion.
 
 `POST /enqueue`:
 
@@ -138,9 +139,9 @@ Response:
 {"type":"error","message":"A useful failure description"}
 ```
 
-Queue/status heartbeat frames are sent every three seconds. They reduce idle timeouts; no network can guarantee zero disconnects. `DELETE /jobs/{job_id}` cancels work. Errors are explicit; there is no fabricated model-answer fallback. Requests are bounded, client duplicates rejected and completed jobs cleaned up. Capacity is not a promise that 100 simultaneous people can obtain fast responses on one CPU.
+The stream opens with a keepalive comment; queue/status heartbeat frames continue every three seconds when idle. With `event_polling` in the ticket, clients can instead request successive `GET /events/{job_id}` JSON windows until `closed` is true. Use only one transport per ticket. `DELETE /jobs/{job_id}` cancels work. Errors are explicit; there is no fabricated model-answer fallback. Requests are bounded, client duplicates rejected and completed jobs cleaned up. Capacity is not a promise that 100 simultaneous people can obtain fast responses on one CPU.
 
-Research adds `status` frames with `phase: "agent"`, `thinking` frames with a short `summary`, `workspace` frames with excerpts and discovered targets, and `control` frames for takeover state. `agent_mode` defaults to `false`; the enqueue response reports whether Research will actually run for that job. `POST /jobs/{job_id}/control` accepts `{"action":"pause"}`, `{"action":"read","target":"T2"}`, `{"action":"resume"}`, or `{"action":"finish"}` for an active research ticket. A `read` is only accepted at a paused boundary and must use a discovered target ID. Research emits `sources` after the final token stream, with relative `path` and line numbers instead of `url` for file citations.
+Research adds `status` frames with `phase: "agent"`, `thinking` frames with a short `summary`, `workspace` frames with excerpts and discovered targets, and `control` frames for takeover state. `agent_mode` defaults to `false`; the enqueue response reports whether Research runs for that job. `POST /jobs/{job_id}/control` accepts `pause`, `read` (with a discovered `target`), `steer` (with `instruction`), `resume`, or `finish` as the `action`. Reads and steering require a paused boundary. Research emits `sources` after the final token stream, with relative `path` and line numbers instead of `url` for file citations.
 
 ## Validation
 
