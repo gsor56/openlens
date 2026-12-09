@@ -449,7 +449,7 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.gate.set()
         payload = self.payload(0)
         payload.update(use_browser=True, deep_read=True)
-        payload["messages"][0]["content"] = "so what is trending right now?"
+        payload["messages"][0]["content"] = "What trending topics are people looking for today?"
         tracker = {"index": 1, "url": "https://example.org/tracker", "title": "Tracker", "text": "A list of trends"}
         ranking = {"index": 2, "url": "https://example.org/ranking", "title": "Ranking", "text": "Top topics"}
 
@@ -472,7 +472,8 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         payload = self.payload(0)
         payload.update(use_browser=True, deep_read=True)
         payload["messages"][0]["content"] = "so what is trending right now?"
-        page = research.Page(research.GOOGLE_TRENDS_US, "Google Trends · United States", "- Lunar garden\n- Sashiko kit",
+        page = research.Page(research.GOOGLE_TRENDS_US, "Google Trends · United States",
+                             "Trending Google searches in the United States\n- Lunar garden\n- Sashiko kit",
                              [], "web_text", has_list_items=True)
         with patch.object(server, "search_web", AsyncMock(return_value=[])), patch.object(
                 research, "google_trend_feed", AsyncMock(side_effect=[None, page])) as fallback:
@@ -484,7 +485,9 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             result_stream = await self.client.get("/stream/" + result["job_id"])
         self.assertEqual(fallback.await_count, 2)
         self.assertIn(research.GOOGLE_TRENDS_US, result_stream.text)
-        self.assertIn("Lunar garden", self.model_messages[-1][-1]["content"])
+        self.assertIn("- Lunar garden\\n- Sashiko kit", result_stream.text)
+        self.assertIn("Trending Google searches in the United States", result_stream.text)
+        self.assertFalse(self.model_messages)
 
     async def test_browser_timeout_closes_attempt_then_streams_real_snippets(self):
         self.gate.set()

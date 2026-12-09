@@ -868,6 +868,25 @@ async def local_answer(job: Job, answer: str, sources: list[dict]):
     await emit(job, "sources", sources=[source_metadata(source) for source in sources])
 
 
+def markdown_literal(text: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]()#<>!~|&])", r"\\\1", text)
+
+
+async def trend_list_answer(job: Job, sources: list[dict]):
+    for source in sources:
+        if not source.get("has_list_items"):
+            continue
+        lines = source["text"].splitlines()
+        items = [line[2:] for line in lines if line.startswith("- ") and not line.endswith("…")][:6]
+        if not items:
+            continue
+        heading = lines[0] if not lines[0].startswith("- ") else source["title"]
+        listing = "\n".join(f"- {markdown_literal(item)}" for item in items)
+        await local_answer(job, f"**{markdown_literal(heading)}**\n\n{listing}\n\n[Source {source['index']}]", [source])
+        return
+    await local_answer(job, f"I couldn't verify current trends from readable sources as of {utc_date()} UTC.", [])
+
+
 async def research_excerpt_answer(job: Job, sources: list[dict], *, after_model: bool = False):
     if not sources:
         await local_answer(job, f"I couldn't verify this from readable sources as of {utc_date()} UTC.", [])
@@ -875,7 +894,7 @@ async def research_excerpt_answer(job: Job, sources: list[dict], *, after_model:
     excerpts = []
     for source in sources:
         text = AgentCitations(set()).filter(source["text"], final=True)
-        literal = re.sub(r"([\\`*_{}\[\]()#<>!~|&])", r"\\\1", text)
+        literal = markdown_literal(text)
         quote = "\n".join("> " + line for line in literal.splitlines())
         excerpts.append(f"{quote}\n\n[Source {source['index']}]")
     heading = ("\n\n**Excerpts from the sources read (not cited by the model)**" if after_model else
@@ -1036,9 +1055,8 @@ async def generate(job: Job, manager: "QueueManager"):
                            article_count=article_count)
             elif sources and payload.deep_read:
                 await emit(job, "status", message="Heavy load: using search excerpts to keep the queue moving.")
-        if research.TREND_LIST.search(question) and (not sources or (broad_trends and payload.deep_read and
-                not manager.heavy_load and not any(source.get("has_list_items") for source in sources))):
-            await local_answer(job, f"I couldn't verify current trends from readable sources as of {utc_date()} UTC.", [])
+        if (broad_trends and payload.deep_read) or (research.TREND_LIST.search(question) and not sources):
+            await trend_list_answer(job, sources)
             return
         await stream_answer(job, client, sources, retrieval_attempted, began)
 
