@@ -445,6 +445,28 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(cancelled.is_set())
         self.assertLess(time.monotonic() - began, 2)
 
+    async def test_current_trends_synthesizes_ranked_items_instead_of_tracker_copy(self):
+        self.gate.set()
+        payload = self.payload(0)
+        payload.update(use_browser=True, deep_read=True)
+        payload["messages"][0]["content"] = "so what is trending right now?"
+        tracker = {"index": 1, "url": "https://example.org/tracker", "title": "Tracker", "text": "A list of trends"}
+        ranking = {"index": 2, "url": "https://example.org/ranking", "title": "Ranking", "text": "Top topics"}
+
+        async def browse(url, question, **kwargs):
+            if url == tracker["url"]:
+                return research.Page(url, "Tracker", "Filter by region", [])
+            return research.Page(url, "Ranking", "- Lunar garden\n- Portable sashiko kit", [], has_list_items=True)
+
+        with patch.object(server, "search_web", AsyncMock(return_value=[tracker, ranking])), patch.object(research, "browse_page", browse):
+            ticket = (await self.client.post("/enqueue", json=payload)).json()
+            result = await self.client.get("/stream/" + ticket["job_id"])
+        events = [json.loads(line[6:]) for line in result.text.splitlines() if line.startswith("data: ")]
+        self.assertEqual(next(event for event in events if event.get("phase") == "browser_read")["article_count"], 2)
+        self.assertEqual([item["index"] for item in next(event for event in events if event["type"] == "sources")["sources"]], [2])
+        self.assertIn("Lunar garden", self.model_messages[-1][-1]["content"])
+        self.assertNotIn("Filter by region", self.model_messages[-1][-1]["content"])
+
     async def test_browser_timeout_closes_attempt_then_streams_real_snippets(self):
         self.gate.set()
         payload = self.payload(0)

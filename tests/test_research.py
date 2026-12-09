@@ -345,9 +345,18 @@ class EvidenceTools(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(extract.call_args.kwargs["favor_recall"])
         self.assertTrue(extract.call_args.kwargs["include_tables"])
         self.assertTrue(extract.call_args.kwargs["include_formatting"])
+        self.assertTrue(page.has_list_items)
         self.assertIn("- 1 | Lunar garden | 35,000", page.text)
         self.assertIn("- 2 | Portable sashiko kit | 24,000", page.text)
         self.assertNotIn("Careers", page.text)
+
+    def test_trend_tracker_guide_is_not_a_current_ranking(self):
+        document = b'''<main><p>This tool helps you find trending hashtags and topics.</p>
+        <h2>How to find trending hashtags</h2><ul><li>Look at social signals</li><li>Filter by region</li></ul></main>'''
+        page = research.parse_page(research.web_target("https://example.org/tracker"), "text/html", document,
+                                   "utf-8", "so what is trending right now?")
+        self.assertTrue(page.text)
+        self.assertFalse(page.has_list_items)
 
     async def test_one_shot_reads_two_thin_hits_over_http(self):
         sources = [{"url": f"https://example.org/{number}", "text": "A listicle description", "index": number} for number in range(1, 4)]

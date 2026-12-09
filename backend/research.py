@@ -25,6 +25,10 @@ WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
 STOP_WORDS = set("the and for that how what which from this with into about are you can does not have will show its please research inspect summarize".split())
 ARTICLE_NOISE = re.compile(r"[ \t]*\[\s*(?:edit|citation\s+needed|\d+(?:\s*[,–-]\s*\d+)*)\s*\]", re.I)
 LIST_REQUEST = re.compile(r"\b(?:trend(?:s|ing)?|top \d+|most popular|list (?:of|the|all|me)|which items)\b", re.I)
+TREND_LIST = re.compile(r"\b(?:what(?:'s| is| are) (?:currently )?trending|current trends|trends (?:right )?(?:now|today)|"
+                        r"trending (?:topics|items|hashtags|searches|products|videos|songs))\b", re.I)
+RANKING_HEADING = re.compile(r"\b(?:trending|top|most (?:searched|popular)|rising|viral)\b", re.I)
+GUIDE_HEADING = re.compile(r"^(?:how|why|where|what (?:is|are)|ways to|steps?|tips?)\b", re.I)
 PAGE_CHROME = "not(ancestor::nav or ancestor::footer or ancestor::header or ancestor::aside or ancestor::noscript)"
 PYTHON_LATEST = "https://www.python.org/downloads/latest/"
 
@@ -36,6 +40,7 @@ class Page:
     text: str
     links: list[tuple[str, str]]
     mode: str = "article"
+    has_list_items: bool = False
 
 
 def web_target(value: str) -> httpx.URL:
@@ -119,23 +124,26 @@ def node_text(node) -> str:
 
 def structured_items(root, question: str) -> str:
     wanted = keywords(question)
+    trend_list = TREND_LIST.search(question)
     choices = []
     for index, group in enumerate(root.xpath(f".//*[self::ol or self::ul or self::table][{PAGE_CHROME}]")[:36]):
         heading_nodes = group.xpath("preceding::*[self::h2 or self::h3][1]")
         heading = node_text(heading_nodes[0]) if heading_nodes else ""
+        if trend_list and (not RANKING_HEADING.search(heading) or GUIDE_HEADING.search(heading)):
+            continue
         if group.tag == "table":
-            rows = group.xpath("./tr | ./tbody/tr")[:8]
+            rows = group.xpath("./tr | ./tbody/tr")[:9]
             items = [" | ".join(node_text(cell) for cell in row.xpath("./td")) for row in rows if len(row.xpath("./td")) >= 2]
         else:
             items = [node_text(item) for item in group.xpath("./li")[:8]]
-        items = list(dict.fromkeys(item for item in items if len(item) >= 4 and any(char.isalpha() for char in item)))
+        items = list(dict.fromkeys(item for item in items if len(item) >= 4 and any(char.isalpha() for char in item)))[:8]
         if len(items) >= 2:
-            score = (len(wanted & keywords(heading)), group.tag != "ul", len(items), -index)
+            score = (len(wanted & keywords(heading)), {"ul": 0, "ol": 1, "table": 2}[group.tag], len(items), -index)
             choices.append((score, heading, items))
     headings = [node_text(node) for node in root.xpath(f".//*[self::h2 or self::h3][{PAGE_CHROME}]")[:40]]
     numbered = [heading for heading in headings if re.match(r"^#?\d{1,3}[.): -]+\S", heading)][:8]
     if len(numbered) >= 3:
-        choices.append(((len(wanted & keywords(" ".join(headings[:4]))), True, len(numbered), 0), "", numbered))
+        choices.append(((len(wanted & keywords(" ".join(headings[:4]))), 1, len(numbered), 0), "", numbered))
     if not choices:
         return ""
     _, heading, items = max(choices)
@@ -322,10 +330,11 @@ def parse_page(url: httpx.URL, content_type: str, body: bytes, encoding: str, qu
         if len(fallback) > len(cleaned):
             cleaned = fallback
     text = article_excerpts(tree, cleaned, question)
-    if list_question and (items := structured_items(root, question)):
-        lead = trim_paragraph(text.split("\n\n", 1)[0], 270)
+    items = structured_items(root, question) if list_question else ""
+    if items:
+        lead = "" if TREND_LIST.search(question) else trim_paragraph(text.split("\n\n", 1)[0], 270)
         text = "\n\n".join(part for part in (lead, items) if part)[:EXCERPT_CHARS]
-    return Page(str(url), title, text, links)
+    return Page(str(url), title, text, links, has_list_items=bool(items))
 
 
 def chromium_has_headroom() -> bool:
@@ -406,7 +415,7 @@ async def browse_page(url: str, question: str, *, browser_lock, allow_chromium, 
                 if document:
                     rendered = await asyncio.to_thread(parse_page, target, content_type, document.encode(), "utf-8", question)
                     if rendered.text or rendered.links:
-                        return Page(rendered.url, rendered.title, rendered.text, rendered.links, "rendered_article")
+                        return Page(rendered.url, rendered.title, rendered.text, rendered.links, "rendered_article", rendered.has_list_items)
             except Exception:
                 pass
         return page

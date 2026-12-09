@@ -365,7 +365,8 @@ async def read_pages(sources: list[dict], question: str, *, chromium: bool = Fal
             page = await research.browse_page(source["url"], question, browser_lock=browser_lock,
                                              allow_chromium=allow_chromium)
             if page.text.strip():
-                source.update(title=page.title, url=page.url, text=page.text, read_mode=page.mode)
+                source.update(title=page.title, url=page.url, text=page.text, read_mode=page.mode,
+                              has_list_items=page.has_list_items)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL):
             return
 
@@ -885,6 +886,9 @@ async def research_excerpt_answer(job: Job, sources: list[dict], *, after_model:
 async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict],
                         retrieval_attempted: bool, began: float, *, agent: bool = False):
     question = job.payload.messages[-1].content
+    rankings = [source for source in sources if source.get("has_list_items")] if not agent and research.TREND_LIST.search(question) else []
+    if rankings:
+        sources = rankings
     if agent and not sources and (retrieval_attempted or AGENT_URL.search(question) or FRESH_VERSION.search(question)):
         await research_excerpt_answer(job, sources)
         return
@@ -892,7 +896,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     if sources:
         context = f"Current UTC date: {utc_date()}. Preserve exact numbers and say what could not be verified."
         if research.LIST_REQUEST.search(question):
-            context += " Give actual named items, not descriptions of lists or trackers. If no items are verified, say so once."
+            context += " Give named items, not tracker descriptions. Preserve their scope. If none are verified, say so once."
         if agent:
             context += " In one or two concise paragraphs, cover each requested part with exact names and units."
         if FRESH_VERSION.search(" ".join(question.split())):
@@ -909,7 +913,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         history[-1]["content"] += "\n\nPlease apply my steering instruction above."
     thought_budget = (ANSWER_THINK_TOKENS if agent else CHAT_THINK_TOKENS if complex_question(question) else
                       8 if job.model.thinking_only and simple else 24 if job.model.thinking_only else 0)
-    answer_budget = (144 if agent and job.model.thinking_only else AGENT_ANSWER_OUTPUT if agent else
+    answer_budget = (144 if rankings or (agent and job.model.thinking_only) else AGENT_ANSWER_OUTPUT if agent else
                      48 if simple else MAX_OUTPUT)
     output_budget = thought_budget + answer_budget
     prompt_budget = AGENT_ANSWER_PROMPT if agent else min(PROMPT_BUDGET, CONTEXT_TOKENS - output_budget - 64)
@@ -1017,7 +1021,7 @@ async def generate(job: Job, manager: "QueueManager"):
                     await asyncio.wait_for(read_pages(sources, question, chromium=chromium), timeout=BROWSER_BUDGET_SEC)
                 except (TimeoutError, ValueError, OSError, httpx.HTTPError):
                     await emit(job, "status", message="Page reading is unavailable; using search excerpts.")
-                article_count = sum(s.get("read_mode") in {"article", "web_text", "rendered"} for s in sources)
+                article_count = sum(s.get("read_mode") in {"article", "web_text", "rendered_article"} for s in sources)
                 await emit(job, "status", phase="browser_read",
                            message="Article read complete." if article_count else "Page read did not yield an article; using search excerpts.",
                            duration_ms=round((time.monotonic() - phase_start) * 1000),
