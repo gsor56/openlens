@@ -225,7 +225,7 @@ async def check_model_switcher(browser, origin):
     endpoint = 'https://model-fixture.invalid'
     headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
                'Access-Control-Allow-Headers': 'content-type'}
-    active, target = 'fast', None
+    active, target, occupied = 'fast', None, True
     transitions = []
 
     async def mock(route):
@@ -234,7 +234,7 @@ async def check_model_switcher(browser, origin):
             return await route.fulfill(status=204, headers=headers)
         if route.request.url.endswith('/health'):
             payload = {'status': 'degraded' if target else 'ok', 'model_id': active, 'model_loading': target,
-                       'model_ready': not target, 'model_switch_available': True,
+                       'model_ready': not target, 'model_switch_available': True, 'active_jobs': int(occupied),
                        'models': [{'id': name, 'installed': True} for name in ('fast', 'smart')]}
             return await route.fulfill(json=payload, headers=headers)
         if route.request.url.endswith('/models/switch'):
@@ -252,7 +252,9 @@ async def check_model_switcher(browser, origin):
         everyday = menu.get_by_role('menuitemradio', name='Everyday help', exact=False)
         deeper = menu.get_by_role('menuitemradio', name='Deeper analysis', exact=False)
         await expect(model).to_have_text('Fast')
-        await expect(model).to_be_enabled()
+        await expect(model).to_be_disabled()
+        occupied = False
+        await expect(model).to_be_enabled(timeout=7000)
         await model.press('ArrowDown')
         await expect(everyday).to_be_focused()
         await expect(everyday).to_have_attribute('aria-checked', 'true')

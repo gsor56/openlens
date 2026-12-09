@@ -436,7 +436,10 @@
    status.classList.toggle('online',online);$('#connection-label').textContent=label;status.hidden=online&&!label;
   }finally{
    checkingHealth=false;
-   if(settings!==connection)checkHealth();else healthTimer=setTimeout(checkHealth,modelState()?.model_loading||switchRequest?1500:30000);
+   const data=modelState();
+   const waitingForIdle=!busy&&!data?.model_switch_locked&&(data?.active_jobs||data?.queue_size);
+   if(settings!==connection)checkHealth();
+   else healthTimer=setTimeout(checkHealth,data?.model_loading||switchRequest?1500:waitingForIdle?4000:30000);
   }
  }
  window.addEventListener('focus',()=>{if(!busy)checkHealth();});
