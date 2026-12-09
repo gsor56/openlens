@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://modelling-based-consistency-warrant.trycloudflare.com",
+  "endpoint": "https://sword-notifications-heads-stood.trycloudflare.com",
   "endpoints": [
-    "https://modelling-based-consistency-warrant.trycloudflare.com"
+    "https://sword-notifications-heads-stood.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",
