@@ -905,7 +905,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     history = [message.model_dump() for message in job.payload.messages[-(1 if agent or simple else 8):]]
     preferred = job.agent.preferred_target if agent and job.agent else ""
     ordered = sorted(sources, key=lambda source: source.get("target_key") != preferred) if preferred else sources
-    compact = AGENT_EVIDENCE_CHARS // len(sources) if agent else 0
+    compact = AGENT_EVIDENCE_CHARS // len(sources) if sources and (agent or rankings) else 0
     blocks = [evidence_block(source, compact_chars=(AGENT_EVIDENCE_CHARS
                             if preferred and source.get("target_key") == preferred else compact)) for source in ordered]
     if agent and job.agent and job.agent.direction:

@@ -337,7 +337,8 @@ class EvidenceTools(unittest.IsolatedAsyncioTestCase):
     def test_thin_article_retains_real_ranked_items_not_navigation(self):
         document = b'''<html><body><nav><ul><li>Login</li><li>Careers</li></ul></nav><main>
         <p>This ranking summarizes the most searched topics in the current measurement period.</p>
-        <h2>Trending topics</h2><table><tbody><tr><td>1</td><td>Lunar garden</td><td>35,000</td></tr>
+        <h2>Trending topics</h2><table><tbody><tr><td>#</td><td>Topic</td><td>Volume</td></tr>
+        <tr><td>1</td><td>Lunar garden</td><td>35,000</td></tr>
         <tr><td>2</td><td>Portable sashiko kit</td><td>24,000</td></tr></tbody></table></main></body></html>'''
         url = research.web_target("https://example.org/trends")
         with patch("trafilatura.extract", return_value="A tracker has a list of current trends.") as extract:
@@ -348,6 +349,7 @@ class EvidenceTools(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(page.has_list_items)
         self.assertIn("- 1 | Lunar garden | 35,000", page.text)
         self.assertIn("- 2 | Portable sashiko kit | 24,000", page.text)
+        self.assertNotIn("# | Topic | Volume", page.text)
         self.assertNotIn("Careers", page.text)
 
     def test_trend_tracker_guide_is_not_a_current_ranking(self):

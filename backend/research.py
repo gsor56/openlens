@@ -132,8 +132,8 @@ def structured_items(root, question: str) -> str:
         if trend_list and (not RANKING_HEADING.search(heading) or GUIDE_HEADING.search(heading)):
             continue
         if group.tag == "table":
-            rows = group.xpath("./tr | ./tbody/tr")[:9]
-            items = [" | ".join(node_text(cell) for cell in row.xpath("./td")) for row in rows if len(row.xpath("./td")) >= 2]
+            rows = [[node_text(cell) for cell in row.xpath("./td")] for row in group.xpath("./tr | ./tbody/tr")[:9]]
+            items = [" | ".join(cells) for cells in rows if len(cells) >= 2 and cells[0].casefold() not in {"#", "rank", "position"}]
         else:
             items = [node_text(item) for item in group.xpath("./li")[:8]]
         items = list(dict.fromkeys(item for item in items if len(item) >= 4 and any(char.isalpha() for char in item)))[:8]
