@@ -160,4 +160,6 @@ Open the hamburger menu and search the 25 guide topics, or use the **Topics** bu
 
 The **Server status** page checks the public `/health` endpoint every 30 seconds while visible. GitHub Actions records shared observations on changes to endpoint discovery or the monitor, and on a schedule targeting five minutes between checks. Scheduled runs can be delayed. The observed duration and history are not exact process uptime or outage boundaries, and a failed browser request does not prove the backend is down.
 
+Refreshing the same tab keeps its observed timer if the next check confirms the same state less than 65 seconds after the last one. A changed state or a longer gap starts a new observation.
+
 Live search defaults to compact excerpts; Read pages is opt-in. Query rewriting no longer runs a second inference by default. See docs/BACKEND.md for budgets and phase timings, and docs/STATUS.md for the latest deployment availability. Individual conversation deletion removes that chat only from this browser after confirmation.

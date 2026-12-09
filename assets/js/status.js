@@ -2,13 +2,26 @@
 (() => {
  const find = selector => document.querySelector(selector);
  const root = new URL('../../', document.currentScript.src);
- let samples = [], since = 0, lastCheck = 0, state = '', busy = false;
+ const observationKey = 'openlens.status.observation.v1';
+ const observationTimeout = 65000;
+ let samples = [], observation = readObservation(), checked = false, busy = false;
  const date = value => new Date(value).toLocaleString();
+ function readObservation() {
+  try {
+   const saved = JSON.parse(sessionStorage.getItem(observationKey));
+   if (['up', 'degraded', 'unknown'].includes(saved?.state) && Number.isSafeInteger(saved.since) && Number.isSafeInteger(saved.lastCheck) && saved.since > 0 && saved.since <= saved.lastCheck) return saved;
+  } catch {}
+  return null;
+ }
+ function isFresh(now) {
+  return observation && observation.lastCheck <= now && now - observation.lastCheck < observationTimeout;
+ }
  function tick() {
-  const fresh = since && Date.now() - lastCheck < 65000;
-  const seconds = fresh ? Math.floor((Date.now() - since) / 1000) : 0;
+  const now = Date.now();
+  const fresh = checked && isFresh(now);
+  const seconds = fresh ? Math.floor((now - observation.since) / 1000) : 0;
   find('#state-duration').textContent = fresh ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m ${seconds % 60}s` : '—';
-  find('#state-since').textContent = fresh ? 'Observed since ' + date(since) : 'Waiting for a fresh observation.';
+  find('#state-since').textContent = fresh ? 'Observed since ' + date(observation.since) : 'Waiting for a fresh observation.';
  }
  async function history() {
   for (const url of ['https://raw.githubusercontent.com/gsor56/openlens/status-data/history.json', new URL('status/history.json', root)]) {
@@ -64,12 +77,14 @@
    else if (responses.length) next = 'degraded';
   } catch {}
   const now = Date.now();
-  if (next !== state || now-lastCheck>65000) since = now;
-  state = next; lastCheck = now;
-  find('.status-overview').dataset.state = state;
-  find('#health-title').textContent = {up:'Server is up', degraded:'Service is limited', unknown:'Unable to verify'}[state];
-  find('#health-detail').textContent = {up:'The API and model passed their health check.', degraded:'The API is reachable, but the model is not ready.', unknown:'This browser could not reach the health endpoint. Network or CORS failures do not prove the server is down.'}[state];
-  find('#duration-label').textContent = {up:'Observed up for', degraded:'Observed degraded for', unknown:'Unable to verify for'}[state];
+  const since = observation?.state === next && isFresh(now) ? observation.since : now;
+  observation = {state:next, since, lastCheck:now};
+  checked = true;
+  try { sessionStorage.setItem(observationKey, JSON.stringify(observation)); } catch {}
+  find('.status-overview').dataset.state = next;
+  find('#health-title').textContent = {up:'Server is up', degraded:'Service is limited', unknown:'Unable to verify'}[next];
+  find('#health-detail').textContent = {up:'The API and model passed their health check.', degraded:'The API is reachable, but the model is not ready.', unknown:'This browser could not reach the health endpoint. Network or CORS failures do not prove the server is down.'}[next];
+  find('#duration-label').textContent = {up:'Observed up for', degraded:'Observed degraded for', unknown:'Unable to verify for'}[next];
   find('#live-checked').textContent = 'Checked ' + date(now);
   tick(); busy = false; find('#check-status').disabled = false;
  }

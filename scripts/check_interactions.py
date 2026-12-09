@@ -43,6 +43,24 @@ async def check_status(page, origin):
     await page.set_viewport_size({'width': 1440, 'height': 900})
     await page.screenshot(path=str(ROOT/'docs/screenshots/status-desktop.png'), animations='disabled')
 
+    observed_since = page.locator('#state-since')
+    original = await observed_since.inner_text()
+    await expect(page.locator('#state-duration')).not_to_have_text('0h 0m 0s')
+    await page.reload()
+    await expect(heading).to_have_text('Server is up')
+    await expect(observed_since).to_have_text(original)
+
+    stale = await page.evaluate('''() => {
+        const now = Date.now();
+        const since = now - 120000;
+        sessionStorage.setItem('openlens.status.observation.v1', JSON.stringify({state: 'up', since, lastCheck: now - 70000}));
+        return 'Observed since ' + new Date(since).toLocaleString();
+    }''')
+    await page.reload()
+    await expect(heading).to_have_text('Server is up')
+    await expect(observed_since).to_contain_text('Observed since ')
+    await expect(observed_since).not_to_have_text(stale)
+
     payload = {'status': 'degraded', 'model_ready': False}
     await refresh.click()
     await expect(heading).to_have_text('Service is limited')
@@ -128,7 +146,7 @@ async def main(origin):
   await page.keyboard.press('Escape')
   checks.append('footer Topics button opens the shared menu')
   await check_status(page, origin)
-  checks+=['status: live fixture state stays separate from recorded history; fits 390px','status: refresh handles degraded, unavailable and unexpected health payloads','status: bundled history fallback and JSON download']
+  checks+=['status: live fixture state stays separate from recorded history; fits 390px','status: refresh handles degraded, unavailable and unexpected health payloads','status: observed timer survives reload and discards stale observations','status: bundled history fallback and JSON download']
   assert not errors,errors
   (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))
