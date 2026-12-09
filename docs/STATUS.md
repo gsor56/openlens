@@ -12,6 +12,8 @@ Phase 2 adds idle-switchable Qwen3 presets, up to three model-chosen Research ac
 
 **Transport and checks.** The public Quick Tunnel sent SSE headers but no frames before the test client's 18-second read timeout. Pages delivered live activity over JSON event windows. The 56 Python tests, 20 Playwright interaction checks, and nine mock capture checks passed; they do not measure real model speed. The tested native SSE, Research accuracy, and Deep latency are not release passes.
 
+**Live control retest after `8425d0a`.** In Pages on Fast, Take over paused the planner at 1.828 s, the manually selected architecture preview arrived with port 8000 at 3.094 s, and Resume worked. A second pause followed by Write answer returned HTTP 200 and started synthesis at 4.328 s. Stop during that synthesis returned HTTP 200 in 0.344 s; FastAPI reported idle at 0.500 s from the click. The next `hi` reached its first visible token at 1.844 s and completed at 4.844 s without search or browser errors. This retest did not measure native slot release separately or wait for the steered synthesis to complete.
+
 Updated 2026-12-09. The faster, steerable Research release is deployed on Altare and GitHub Pages. Native SSE is still buffered by the temporary Quick Tunnel; browser activity uses event windows instead.
 
 ## Steerable Research live verification, 2026-12-09
