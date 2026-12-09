@@ -912,7 +912,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         blocks.insert(0, PromptBlock("User steering: " + quoted_data(job.agent.direction)))
         history[-1]["content"] += "\n\nPlease apply my steering instruction above."
     thought_budget = (ANSWER_THINK_TOKENS if agent else CHAT_THINK_TOKENS if complex_question(question) else
-                      8 if job.model.thinking_only and simple else 24 if job.model.thinking_only else 0)
+                      8 if job.model.thinking_only and (simple or rankings) else 24 if job.model.thinking_only else 0)
     answer_budget = (144 if rankings or (agent and job.model.thinking_only) else AGENT_ANSWER_OUTPUT if agent else
                      48 if simple else MAX_OUTPUT)
     output_budget = thought_budget + answer_budget
@@ -977,6 +977,7 @@ async def generate(job: Job, manager: "QueueManager"):
     question = payload.messages[-1].content
     retrieval_attempted = payload.use_browser and needs_search(question)
     verify_python = bool(PYTHON_RELEASE_QUESTION.fullmatch(question.strip()))
+    broad_trends = bool(research.BROAD_TRENDS.fullmatch(" ".join(question.split())))
     async with httpx.AsyncClient(trust_env=False) as client:
         if payload.research_enabled:
             sources = await run_research(job, manager, client)
@@ -1013,12 +1014,19 @@ async def generate(job: Job, manager: "QueueManager"):
                 await local_answer(job, f"I couldn't verify the latest version from available sources as of {utc_date()} UTC.", [])
                 return
             browser_disabled = os.getenv("BROWSER_AVAILABLE", "unknown") == "0"
-            if sources and payload.deep_read and not manager.heavy_load:
+            if (sources or broad_trends) and payload.deep_read and not manager.heavy_load:
                 phase_start = time.monotonic()
                 await emit(job, "status", message="Reading the most relevant web pages…")
                 chromium = not job.model.thinking_only and not browser_disabled and os.getenv("AGENT_CHROMIUM") == "1"
                 try:
-                    await asyncio.wait_for(read_pages(sources, question, chromium=chromium), timeout=BROWSER_BUDGET_SEC)
+                    async with asyncio.timeout(BROWSER_BUDGET_SEC):
+                        if sources:
+                            await read_pages(sources, question, chromium=chromium)
+                        if broad_trends and not any(source.get("has_list_items") for source in sources):
+                            await emit(job, "status", message="Checking the Google Trends feed for the United States…")
+                            if page := await research.google_trend_feed(datetime.now(timezone.utc)):
+                                sources.append({"index": len(sources) + 1, "title": page.title, "url": page.url,
+                                                "text": page.text, "read_mode": page.mode, "has_list_items": True})
                 except (TimeoutError, ValueError, OSError, httpx.HTTPError):
                     await emit(job, "status", message="Page reading is unavailable; using search excerpts.")
                 article_count = sum(s.get("read_mode") in {"article", "web_text", "rendered_article"} for s in sources)
@@ -1028,6 +1036,10 @@ async def generate(job: Job, manager: "QueueManager"):
                            article_count=article_count)
             elif sources and payload.deep_read:
                 await emit(job, "status", message="Heavy load: using search excerpts to keep the queue moving.")
+        if research.TREND_LIST.search(question) and (not sources or (broad_trends and payload.deep_read and
+                not manager.heavy_load and not any(source.get("has_list_items") for source in sources))):
+            await local_answer(job, f"I couldn't verify current trends from readable sources as of {utc_date()} UTC.", [])
+            return
         await stream_answer(job, client, sources, retrieval_attempted, began)
 
 

@@ -1,5 +1,6 @@
 """Research integration against the real queue, mock llama, and bounded reader fixtures."""
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 import socket
@@ -334,6 +335,15 @@ class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
 
 
 class EvidenceTools(unittest.IsolatedAsyncioTestCase):
+    def test_trend_feed_keeps_only_recent_deduplicated_items(self):
+        body = b'''<rss><channel><item><title>Lunar garden</title><pubDate>Wed, 9 Dec 2026 06:50:00 -0800</pubDate></item>
+        <item><title>lunar garden</title><pubDate>Wed, 9 Dec 2026 15:00:00 +0000</pubDate></item>
+        <item><title>Sashiko kit</title><pubDate>Wed, 9 Dec 2026 15:00:00 +0000</pubDate></item>
+        <item><title>Outdated trend</title><pubDate>Mon, 7 Dec 2026 15:00:00 +0000</pubDate></item>
+        <item><title>Unverified date</title></item></channel></rss>'''
+        self.assertEqual(research.trend_feed_items(body, datetime(2026, 12, 9, 15, 15, tzinfo=timezone.utc)),
+                         ["Lunar garden", "Sashiko kit"])
+
     def test_thin_article_retains_real_ranked_items_not_navigation(self):
         document = b'''<html><body><nav><ul><li>Login</li><li>Careers</li></ul></nav><main>
         <p>This ranking summarizes the most searched topics in the current measurement period.</p>

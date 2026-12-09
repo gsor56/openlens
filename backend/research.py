@@ -8,7 +8,8 @@ import re
 import socket
 import stat
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urljoin
@@ -27,10 +28,12 @@ ARTICLE_NOISE = re.compile(r"[ \t]*\[\s*(?:edit|citation\s+needed|\d+(?:\s*[,–
 LIST_REQUEST = re.compile(r"\b(?:trend(?:s|ing)?|top \d+|most popular|list (?:of|the|all|me)|which items)\b", re.I)
 TREND_LIST = re.compile(r"\b(?:what(?:'s| is| are) (?:currently )?trending|current trends|trends (?:right )?(?:now|today)|"
                         r"trending (?:topics|items|hashtags|searches|products|videos|songs))\b", re.I)
+BROAD_TRENDS = re.compile(r"(?:so[,:]? )?what(?:'s| is| are) (?:currently )?trending(?: right now| now| today)?[?.! ]*", re.I)
 RANKING_HEADING = re.compile(r"\b(?:trending|top|most (?:searched|popular)|rising|viral)\b", re.I)
 GUIDE_HEADING = re.compile(r"^(?:how|why|where|what (?:is|are)|ways to|steps?|tips?)\b", re.I)
 PAGE_CHROME = "not(ancestor::nav or ancestor::footer or ancestor::header or ancestor::aside or ancestor::noscript)"
 PYTHON_LATEST = "https://www.python.org/downloads/latest/"
+GOOGLE_TRENDS_US = "https://trends.google.com/trending/rss?geo=US"
 
 
 @dataclass(frozen=True)
@@ -264,6 +267,38 @@ async def python_latest_release(today: date) -> list[dict]:
         return []
     source = parse_python_release(url, body.decode(encoding, errors="replace"), today)
     return [source] if source else []
+
+
+def trend_feed_items(body: bytes, now: datetime) -> list[str]:
+    from lxml import etree
+
+    try:
+        root = etree.fromstring(body, parser=etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False))
+    except etree.XMLSyntaxError:
+        return []
+    seen = {}
+    for item in root.findall("./channel/item")[:20]:
+        try:
+            published = parsedate_to_datetime(item.findtext("pubDate", ""))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if published.tzinfo is None or not now - timedelta(days=1) <= published <= now + timedelta(minutes=10):
+            continue
+        title = " ".join(item.findtext("title", "").split())
+        if 1 < len(title) <= 120:
+            seen.setdefault(title.casefold(), title)
+    return list(seen.values())[:6]
+
+
+async def google_trend_feed(now: datetime) -> Page | None:
+    async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(3, connect=2)) as client:
+        target, _, body, _ = await fetch_public(client, web_target(GOOGLE_TRENDS_US), limit=96 * 1024)
+    items = await asyncio.to_thread(trend_feed_items, body, now.astimezone(timezone.utc))
+    if len(items) < 2:
+        return None
+    heading = "Trending Google searches in the United States"
+    return Page(str(target), "Google Trends · United States", "\n".join([heading, *(f"- {item}" for item in items)]),
+                [], "web_text", has_list_items=True)
 
 
 def page_links(tree, url: httpx.URL, question: str) -> list[tuple[str, str]]:

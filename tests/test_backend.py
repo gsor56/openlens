@@ -467,6 +467,25 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Lunar garden", self.model_messages[-1][-1]["content"])
         self.assertNotIn("Filter by region", self.model_messages[-1][-1]["content"])
 
+    async def test_current_trends_falls_back_to_the_feed_or_reports_no_verification(self):
+        self.gate.set()
+        payload = self.payload(0)
+        payload.update(use_browser=True, deep_read=True)
+        payload["messages"][0]["content"] = "so what is trending right now?"
+        page = research.Page(research.GOOGLE_TRENDS_US, "Google Trends · United States", "- Lunar garden\n- Sashiko kit",
+                             [], "web_text", has_list_items=True)
+        with patch.object(server, "search_web", AsyncMock(return_value=[])), patch.object(
+                research, "google_trend_feed", AsyncMock(side_effect=[None, page])) as fallback:
+            empty = (await self.client.post("/enqueue", json=payload)).json()
+            empty_stream = await self.client.get("/stream/" + empty["job_id"])
+            self.assertIn("couldn't verify current trends", empty_stream.text)
+            self.assertFalse(self.model_messages)
+            result = (await self.client.post("/enqueue", json=payload)).json()
+            result_stream = await self.client.get("/stream/" + result["job_id"])
+        self.assertEqual(fallback.await_count, 2)
+        self.assertIn(research.GOOGLE_TRENDS_US, result_stream.text)
+        self.assertIn("Lunar garden", self.model_messages[-1][-1]["content"])
+
     async def test_browser_timeout_closes_attempt_then_streams_real_snippets(self):
         self.gate.set()
         payload = self.payload(0)
