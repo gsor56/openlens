@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://munich-garcia-roles-bestsellers.trycloudflare.com",
+  "endpoint": "https://roads-energy-agent-sparc.trycloudflare.com",
   "endpoints": [
-    "https://munich-garcia-roles-bestsellers.trycloudflare.com"
+    "https://roads-energy-agent-sparc.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",
