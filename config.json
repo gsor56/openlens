@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://smtp-collectors-throw-eos.trycloudflare.com",
+  "endpoint": "https://updates-scheduled-nature-got.trycloudflare.com",
   "endpoints": [
-    "https://smtp-collectors-throw-eos.trycloudflare.com"
+    "https://updates-scheduled-nature-got.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",

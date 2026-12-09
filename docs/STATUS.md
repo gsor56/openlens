@@ -73,3 +73,7 @@ Release QA covered the menu-only directory and 25 individual guides, the redesig
 All 24 backend, CPU-budget, and monitor tests passed in a standalone run. The existing cancellation test hit its two-second limit during concurrent browser QA, but passed in the full standalone rerun. JavaScript, Python, and shell syntax checks passed. The monitor tests cover creating history, appending samples, and keeping the retention file compact enough for the GitHub Contents API. Production verification is separate from these test fixtures.
 
 The status timer now preserves a recent observation across refreshes in the same tab. It resumes only when a fresh check confirms the same state less than 65 seconds after the previous check. Playwright kept the original timestamp across an actual reload against the live API in the local preview; 17 fixture interaction checks passed, including ignoring a stale saved observation.
+
+## Shared endpoint rotation, 2026-12-09
+
+The tunnel log recorded a new Quick Tunnel at 09:42:11 UTC. The previous published hostname returned HTTP 530, while `https://updates-scheduled-nature-got.trycloudflare.com/health` returned HTTP 200 with `model_ready: true` and allowed the Pages origin. Playwright reproduced the error with the old address and connected when only discovery was replaced. The release updates both discovery fields without a server restart or runtime flag changes. This is still a temporary URL; deploy a named tunnel on a stable hostname to avoid republishing after rotations.
