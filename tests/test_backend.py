@@ -24,6 +24,10 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.peak = 0
         self.model_ready = True
         self.model_messages = []
+        self.prompt_caching = []
+        self.templates = []
+        self.token_counts = []
+        self.force_token_overflow = False
 
         async def llama(request):
             body = json.loads(request.content) if request.content else {}
@@ -32,11 +36,15 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             if request.url.path == "/apply-template":
                 if not self.model_ready:
                     return httpx.Response(503, json={"error": "model loading"})
+                self.templates.append(body["messages"])
                 return httpx.Response(200, json={"prompt": json.dumps(body["messages"])})
             if request.url.path == "/tokenize":
-                return httpx.Response(200, json={"tokens": list(range(len(body["content"]) // 3))})
+                count = server.PROMPT_BUDGET + 1 if self.force_token_overflow else len(body["content"]) // 3
+                self.token_counts.append(count)
+                return httpx.Response(200, json={"tokens": [0] * count})
             if request.url.path == "/v1/chat/completions":
                 self.model_messages.append(body["messages"])
+                self.prompt_caching.append(body.get("cache_prompt"))
                 self.active += 1
                 self.peak = max(self.peak, self.active)
                 query = body["messages"][-1]["content"]
@@ -154,14 +162,66 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(server.manager.jobs), 0)
 
     async def test_context_is_trimmed_using_actual_token_endpoint(self):
+        history = [{"role": "user", "content": "old history " * 1000},
+                   {"role": "assistant", "content": "old answer " * 1000},
+                   {"role": "user", "content": "recent question"},
+                   {"role": "assistant", "content": "recent answer"},
+                   {"role": "user", "content": "new query"}]
+        context = "OpenLens context (chat answer). Use only supplied evidence."
+        keep = server.PromptBlock("[Source 2] useful excerpt", {"index": 2})
+        drop = server.PromptBlock("excess evidence " * 1000, {"index": 1})
         async with server.httpx.AsyncClient() as client:
-            messages = [{"role": "system", "content": "Safety and grounding policy. " * 400},
-                        {"role": "user", "content": "old history " * 400},
-                        {"role": "assistant", "content": "old answer " * 400},
-                        {"role": "user", "content": "new query " * 400}]
-            trimmed = await server.fit_context(client, messages)
-        self.assertLessEqual(len(json.dumps(trimmed)) // 3, server.PROMPT_BUDGET)
-        self.assertEqual(trimmed[-1]["role"], "user")
+            trimmed, sources = await server.fit_context(client, history, context, (drop, keep))
+        self.assertEqual(self.templates, [trimmed])
+        self.assertEqual(len(self.token_counts), 1)
+        self.assertLessEqual(self.token_counts[0], server.PROMPT_BUDGET)
+        self.assertEqual(trimmed[0], {"role": "system", "content": server.system_policy()})
+        self.assertEqual(trimmed[1:3], history[2:4])
+        self.assertEqual(trimmed[-2], {"role": "user", "content": context + "\n" + keep.text})
+        self.assertEqual(trimmed[-1], history[-1])
+        self.assertEqual(sources, [{"index": 2}])
+
+    async def test_dense_context_retries_once_without_truncating_system_or_breaking_evidence(self):
+        question = "高密度文字" * 800
+        context = "OpenLens context (research answer). Use only supplied evidence."
+        block = server.PromptBlock("[Source 1] useful excerpt", {"index": 1})
+        async with server.httpx.AsyncClient() as client:
+            trimmed, sources = await server.fit_context(client, [{"role": "user", "content": question}], context, (block,))
+        self.assertEqual(len(self.templates), 2)
+        self.assertEqual(len(self.token_counts), 2)
+        self.assertGreater(self.token_counts[0], server.PROMPT_BUDGET)
+        self.assertLessEqual(self.token_counts[1], server.PROMPT_BUDGET)
+        self.assertEqual(self.templates[0][0], trimmed[0])
+        self.assertEqual(trimmed[-2]["content"], context + "\n" + block.text)
+        self.assertTrue(trimmed[-1]["content"] and question.startswith(trimmed[-1]["content"]))
+        self.assertEqual(sources, [{"index": 1}])
+
+    async def test_second_token_overflow_never_starts_generation(self):
+        self.force_token_overflow = True
+        self.gate.set()
+        ticket = (await self.client.post("/enqueue", json=self.payload(0))).json()
+        response = await self.client.get("/stream/" + ticket["job_id"])
+        self.assertIn('"type": "error"', response.text)
+        self.assertEqual(len(self.templates), 2)
+        self.assertEqual(len(self.token_counts), 2)
+        self.assertEqual(self.generated, [])
+
+    async def test_chat_preflights_advertise_a_day_without_widening_origins(self):
+        if not server.origins:
+            self.skipTest("No CORS origins configured.")
+        origin = "https://gsor56.github.io" if "*" in server.origins else server.origins[0]
+        for path, method in (("/enqueue", "POST"), ("/stream/sample", "GET"), ("/jobs/sample/control", "POST")):
+            with self.subTest(path=path):
+                response = await self.client.options(path, headers={"Origin": origin, "Access-Control-Request-Method": method,
+                                                                     "Access-Control-Request-Headers": "authorization,content-type"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["Access-Control-Max-Age"], "86400")
+                self.assertEqual(response.headers["Access-Control-Allow-Origin"], "*" if "*" in server.origins else origin)
+                self.assertNotIn("Access-Control-Allow-Credentials", response.headers)
+        if "*" not in server.origins:
+            response = await self.client.options("/enqueue", headers={"Origin": "https://denied.example.invalid",
+                                                                      "Access-Control-Request-Method": "POST"})
+            self.assertNotIn("Access-Control-Allow-Origin", response.headers)
 
     async def test_unavailable_model_emits_error_without_invented_tokens(self):
         self.model_ready = False
@@ -338,7 +398,9 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_conversation_identity_and_code_bypass_search_without_fake_citations(self):
         self.gate.set()
         with patch.object(server, "search_web", AsyncMock()) as search:
-            for number, question in enumerate(["hi", "who made you?", "what model are you?", "can you write html?", "do you hallucinate?"]):
+            for number, question in enumerate(["hi", "Got it!", "sounds good", "who made you?", "what model are you?",
+                                               "can you write html?", "do you hallucinate?", "What is 2 + 2?", "7 − 4",
+                                               "Calculate 40 percent of 12", "Write source code for a Python sorting function."]):
                 payload = self.payload(number)
                 payload.update(messages=[{"role": "user", "content": question}], use_browser=True)
                 ticket = (await self.client.post("/enqueue", json=payload)).json()
@@ -348,11 +410,16 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Alibaba Cloud", policy)
                 self.assertIn("gsor56", policy)
                 self.assertIn("You can make mistakes", policy)
-                self.assertNotIn("cite [Source N]", policy)
+                self.assertNotIn("No sources", policy)
+                self.assertIn("No sources are supplied", self.model_messages[-1][-2]["content"])
+                self.assertEqual(self.model_messages[-1][-1]["content"], question)
+                self.assertIs(self.prompt_caching[-1], True)
             search.assert_not_awaited()
 
     async def test_explicit_current_or_source_requests_override_skip_route(self):
-        for question in ["What model are you? Search sources.", "Write Python using the latest library release", "hi, what is today's weather?", "What is NASA?", "How far is the moon?"]:
+        for question in ["What model are you? Search sources.", "Write Python using the latest library release",
+                         "hi, what is today's weather?", "What is NASA?", "How far is the moon?",
+                         "Calculate 2+2 and cite a source", "Explain the Python code at https://docs.example.org"]:
             self.assertTrue(server.needs_search(question), question)
 
     async def test_search_query_omits_citation_instructions_without_extra_inference(self):

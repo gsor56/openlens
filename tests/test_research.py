@@ -1,0 +1,284 @@
+"""Research integration against the real queue, mock llama, and bounded reader fixtures."""
+import asyncio
+import json
+import os
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from backend import research, server
+
+
+def decision(action, thought="One specific check is useful.", **args):
+    return {"action": action, "args": args, "thought": thought}
+
+
+class ResearchIntegration(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().set_debug(False)
+        self.decisions = []
+        self.plans = []
+        self.answers = []
+        self.paused_plan = None
+        self.started = asyncio.Event()
+        self.tokens = ["Verified [Sou", "rce 1] and unverified [SOURCE ", " 99]."]
+        real_client = httpx.AsyncClient
+
+        async def llama(request):
+            body = json.loads(request.content)
+            if request.url.path == "/apply-template":
+                return httpx.Response(200, json={"prompt": json.dumps(body["messages"])})
+            if request.url.path == "/tokenize":
+                return httpx.Response(200, json={"tokens": [0] * (len(body["content"]) // 4)})
+            if request.url.path != "/v1/chat/completions":
+                return httpx.Response(404)
+            if body["stream"]:
+                self.answers.append(body)
+                frames = [{"choices": [{"delta": {"content": text}}]} for text in self.tokens]
+                return httpx.Response(200, text="".join(f"data: {json.dumps(frame)}\n\n" for frame in frames) + "data: [DONE]\n\n")
+            self.plans.append(body)
+            self.started.set()
+            if self.paused_plan is not None:
+                await self.paused_plan.wait()
+            chosen = self.decisions.pop(0)
+            content = chosen if isinstance(chosen, str) else json.dumps(chosen)
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        model_transport = httpx.MockTransport(llama)
+        self.client = real_client(transport=httpx.ASGITransport(app=server.app), base_url="http://test")
+        self.addAsyncCleanup(self.client.aclose)
+        self.enterContext(patch.object(server.httpx, "AsyncClient", lambda **kwargs: real_client(transport=model_transport, **kwargs)))
+        self.enterContext(patch.object(server, "manager", server.QueueManager()))
+        self.enterContext(patch.object(server, "API_SECRET", ""))
+        self.enterContext(patch.dict(os.environ, {"AGENT_WORKSPACE_DIR": "", "AGENT_CHROMIUM": "0"}))
+        await self.enterAsyncContext(server.lifespan(server.app))
+
+    async def enqueue(self, question, *, client_id="research", **options):
+        payload = {"messages": [{"role": "user", "content": question}], "client_id": client_id,
+                   "agent_mode": True, "use_browser": True, "deep_read": True}
+        response = await self.client.post("/enqueue", json={**payload, **options})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    async def collect(self, ticket):
+        response = await asyncio.wait_for(self.client.get("/stream/" + ticket["job_id"]), 3)
+        self.assertEqual(response.status_code, 200)
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    async def command(self, ticket, action, **args):
+        return await self.client.post(f"/jobs/{ticket['job_id']}/control", json={"action": action, **args})
+
+    async def until(self, condition):
+        async with asyncio.timeout(2):
+            while not condition():
+                await asyncio.sleep(.005)
+
+    async def test_multi_page_loop_filters_sources_and_emits_real_events(self):
+        first = "https://docs.example.org/start"
+        second = "https://docs.example.org/guide"
+        self.decisions = [decision("web_search", query="project docs"), decision("browse_url", target="T1"),
+                          decision("browse_url", target="T2"), decision("final")]
+        results = [{"title": "Start", "url": first, "text": "Search-only snippet"}]
+        pages = [research.Page(first, "Start", "First read excerpt", [("Guide", second)]),
+                 research.Page(second, "Guide", "Second read excerpt", [])]
+        with patch.object(server, "search_web", AsyncMock(return_value=results)) as search, \
+             patch.object(research, "browse_page", AsyncMock(side_effect=pages)) as browse:
+            ticket = await self.enqueue("Check the project documentation")
+            self.assertTrue(ticket["agent_mode"])
+            frames = await self.collect(ticket)
+        self.assertEqual(frames[-1]["type"], "done")
+        self.assertEqual(len(self.plans), server.MAX_STEPS)
+        self.assertEqual(len(self.answers), 1)
+        self.assertEqual(self.plans[0]["response_format"], {"type": "json_object", "schema": server.DECISION_SCHEMA})
+        self.assertEqual(search.await_args.kwargs["result_limit"], 4)
+        self.assertEqual([call.args[0] for call in browse.await_args_list], [first, second])
+        self.assertEqual([frame["kind"] for frame in frames if frame["type"] == "workspace"], ["search", "page", "page"])
+        self.assertTrue(any(frame.get("message") == "Following link: Guide" for frame in frames))
+        self.assertEqual(sum(frame["type"] == "thinking" for frame in frames), 4)
+        output = "".join(frame.get("content", "") for frame in frames if frame["type"] == "token")
+        self.assertIn("[Source 1]", output)
+        self.assertNotIn("99", output)
+        self.assertEqual([item["url"] for frame in frames if frame["type"] == "sources" for item in frame["sources"]], [first])
+        for request in [*self.plans, *self.answers]:
+            self.assertEqual(request["messages"][0], {"role": "system", "content": server.system_policy()})
+            self.assertEqual(request["messages"][-1], {"role": "user", "content": "Check the project documentation"})
+            self.assertEqual(request["messages"][-2]["role"], "user")
+            self.assertIs(request["cache_prompt"], True)
+        self.assertIn("Search returned 1 public leads", self.plans[1]["messages"][-2]["content"])
+        context = self.answers[0]["messages"][-2]["content"]
+        self.assertIn("Second read excerpt", context)
+        self.assertNotIn("Search-only snippet", context)
+
+    async def test_missing_toggle_and_greetings_keep_fast_path(self):
+        with patch.object(server, "search_web", AsyncMock()) as search:
+            for options in ({"use_browser": False}, {"deep_read": False}, {"agent_mode": False}):
+                ticket = await self.enqueue("thank  you!", **options)
+                self.assertFalse(ticket["agent_mode"])
+                self.assertEqual((await self.collect(ticket))[-1]["type"], "done")
+            ticket = await self.enqueue("Hi!")
+            self.assertFalse(ticket["agent_mode"])
+            self.assertEqual((await self.collect(ticket))[-1]["type"], "done")
+            search.assert_not_awaited()
+        self.assertEqual(self.plans, [])
+
+    async def test_unregistered_tool_target_is_not_fetched(self):
+        self.decisions = [decision("browse_url", url="https://docs.example.org/not-discovered"), decision("final")]
+        with patch.object(research, "browse_page", AsyncMock()) as browse:
+            frames = await self.collect(await self.enqueue("Check the guide"))
+            browse.assert_not_awaited()
+        self.assertTrue(any(frame.get("message") == "Could not use that tool or target." for frame in frames))
+        self.assertEqual(next(frame["sources"] for frame in frames if frame["type"] == "sources"), [])
+
+    async def test_bad_model_json_reports_fallback_without_fabricated_note(self):
+        self.decisions = ["incomplete JSON", decision("final", thought="")]
+        with patch.object(server, "search_web", AsyncMock(return_value=[])) as search:
+            frames = await self.collect(await self.enqueue("Check the guide"))
+            search.assert_awaited_once()
+        self.assertFalse(any(frame["type"] == "thinking" for frame in frames))
+        self.assertTrue(any("bounded fallback" in frame.get("message", "") for frame in frames))
+
+    async def test_takeover_reads_selected_link_and_can_finish(self):
+        first = "https://docs.example.org/first"
+        second = "https://docs.example.org/second"
+        self.paused_plan = asyncio.Event()
+        self.decisions = [decision("browse_url", target="T1")]
+        with patch.object(research, "browse_page", AsyncMock(return_value=research.Page(second, "Second", "Evidence", []))) as browse:
+            ticket = await self.enqueue(f"Inspect {first} or {second}")
+            await asyncio.wait_for(self.started.wait(), 2)
+            job = server.manager.jobs[ticket["job_id"]]
+            self.assertEqual((await self.command(ticket, "pause")).status_code, 200)
+            self.paused_plan.set()
+            await self.until(lambda: job.agent.waiting)
+            self.assertEqual((await self.command(ticket, "read", target="T99")).status_code, 400)
+            self.assertEqual((await self.command(ticket, "read", target="T2")).status_code, 200)
+            await self.until(lambda: job.agent.waiting and bool(job.agent.evidence))
+            self.assertEqual((await self.command(ticket, "finish")).status_code, 200)
+            frames = await self.collect(ticket)
+            self.assertEqual(browse.await_args.args[0], second)
+        self.assertEqual([frame["state"] for frame in frames if frame["type"] == "control"],
+                         ["running", "paused", "reading", "paused", "closed"])
+        self.assertFalse(any(frame["type"] == "thinking" for frame in frames))
+
+    async def test_cancel_stops_active_tool_and_skips_synthesis(self):
+        self.decisions = [decision("browse_url", target="T1")]
+        tool_started, tool_cancelled = asyncio.Event(), asyncio.Event()
+
+        async def stalled(*args, **kwargs):
+            tool_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                tool_cancelled.set()
+
+        with patch.object(research, "browse_page", stalled):
+            ticket = await self.enqueue("Inspect https://docs.example.org/source")
+            await asyncio.wait_for(tool_started.wait(), 2)
+            self.assertEqual((await self.client.delete("/jobs/" + ticket["job_id"])).status_code, 200)
+            await asyncio.wait_for(tool_cancelled.wait(), 2)
+            await self.until(lambda: server.manager.active_id is None)
+            self.assertEqual(self.answers, [])
+        self.assertEqual((await self.collect(await self.enqueue("Hi", client_id="next")))[-1]["type"], "done")
+
+    async def test_tool_and_overall_deadlines_force_final(self):
+        self.decisions = [decision("browse_url", target="T1")]
+
+        async def stalled(*args, **kwargs):
+            self.paused_plan = asyncio.Event()
+            await asyncio.Event().wait()
+
+        with patch.object(server, "AGENT_BUDGET_SEC", .15), patch.object(server, "AGENT_TOOL_SEC", .03), \
+             patch.object(research, "browse_page", stalled):
+            frames = await self.collect(await self.enqueue("Inspect https://docs.example.org/source"))
+        messages = [frame.get("message") for frame in frames]
+        self.assertIn("Tool time limit reached.", messages)
+        self.assertIn("Research time limit reached.", messages)
+        self.assertEqual(frames[-1]["type"], "done")
+
+    async def test_private_file_reads_close_web_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "notes.txt").write_text("First line\nSecond line\n", encoding="utf-8")
+            self.client.headers["Authorization"] = "Bearer test-secret"
+            self.decisions = [decision("find_files", pattern="*.txt"), decision("read_file", target="T1", start_line=2),
+                              decision("web_search", query="Would disclose local material"), decision("final")]
+            with patch.object(server, "API_SECRET", "test-secret"), patch.dict(os.environ, {"AGENT_WORKSPACE_DIR": folder}), \
+                 patch.object(server, "search_web", AsyncMock()) as search:
+                ticket = await self.enqueue("Inspect workspace notes")
+                frames = await self.collect(ticket)
+                search.assert_not_awaited()
+        files = [frame for frame in frames if frame.get("kind") == "file"]
+        self.assertEqual(files[0]["text"], "Second line")
+        self.assertTrue(files[0]["web_closed"])
+        sources = next(frame["sources"] for frame in frames if frame["type"] == "sources")
+        self.assertEqual(sources[0]["path"], "notes.txt")
+        self.assertEqual(sources[0]["start_line"], 2)
+
+
+class EvidenceTools(unittest.IsolatedAsyncioTestCase):
+    async def test_resolution_rejects_mixed_private_and_public_answers(self):
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (address, 443)) for address in ("8.8.8.8", "127.0.0.1")]
+        with patch.object(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(return_value=records)):
+            with self.assertRaises(ValueError):
+                await research.public_address(research.web_target("https://docs.example.org"))
+
+    async def test_public_fetch_pins_http_and_validates_each_redirect(self):
+        requests = []
+
+        def redirect(request):
+            requests.append(request)
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1/"})
+
+        resolver = AsyncMock(side_effect=["8.8.8.8", ValueError("Not public")])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(redirect)) as client:
+            with patch.object(research, "public_address", resolver), self.assertRaises(ValueError):
+                await research.fetch_public(client, research.web_target("https://docs.example.org/"))
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].url.host, "8.8.8.8")
+        self.assertEqual(requests[0].headers["Host"], "docs.example.org")
+        self.assertEqual(requests[0].extensions["sni_hostname"], "docs.example.org")
+        self.assertEqual(resolver.await_args.args[0].host, "127.0.0.1")
+
+    def test_extraction_ranks_late_evidence_and_returns_internal_links(self):
+        document = ("<html><head><title>Project references</title></head><body><article>" +
+                    ("<p>" + "Generic introductory material that does not explain the feature. " * 25 + "</p>") * 8 +
+                    "<p>Semaphore cancellation protects the queue when a worker receives a shutdown request. "
+                    "This paragraph explains how the semaphore is released during cancellation.</p>"
+                    "<table><tr><th>Limit</th><th>Value</th></tr><tr><td>Duration</td><td>123 seconds</td></tr></table>"
+                    "<a href='/project/docs#anchor'>Semaphore docs</a><a href='https://outside.example.org/'>Offsite</a></article></body></html>")
+        page = research.parse_page(research.web_target("https://docs.example.org/start"), "text/html", document.encode(), "utf-8", "semaphore cancellation Duration")
+        self.assertIn("Semaphore cancellation", page.text)
+        self.assertIn("123 seconds", page.text)
+        self.assertLessEqual(len(page.text), research.EXCERPT_CHARS)
+        self.assertEqual(page.links, [("Semaphore docs", "https://docs.example.org/project/docs")])
+
+    def test_workspace_rejects_traversal_and_symlinks_and_bounds_line_ranges(self):
+        with tempfile.TemporaryDirectory() as parent:
+            base = Path(parent).resolve()
+            root = base / "workspace"
+            root.mkdir()
+            (root / "sample.txt").write_text("abc\n" * 300, encoding="utf-8")
+            (root / ".secrets.txt").write_text("private", encoding="utf-8")
+            (base / "outside.txt").write_text("outside", encoding="utf-8")
+            for path in ("../outside.txt", str(base / "outside.txt"), "sample.txt:stream", ".secrets.txt"):
+                with self.assertRaises((ValueError, OSError)):
+                    research.read_workspace_file(root, path, 1, None)
+            try:
+                (root / "foreign.txt").symlink_to(base / "outside.txt")
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(ValueError):
+                    research.read_workspace_file(root, "foreign.txt", 1, None)
+            self.assertEqual(research.find_workspace_files(root, "**/*.txt"), ["sample.txt"])
+            text, first, last = research.read_workspace_file(root, "sample.txt", 4, 400)
+            self.assertEqual((first, last, len(text.splitlines())), (4, 123, 120))
+            with patch.dict(os.environ, {"AGENT_WORKSPACE_DIR": str(root)}):
+                self.assertIsNone(research.workspace_root(False))
+                self.assertEqual(research.workspace_root(True), root)
+
+    def test_github_blob_maps_to_raw_preserving_ref_and_path(self):
+        url = research.web_target("https://github.com/owner/project/blob/main/docs/site%20notes.md?plain=1#L14")
+        self.assertEqual(str(research.github_raw(url)), "https://raw.githubusercontent.com/owner/project/main/docs/site%20notes.md")

@@ -1,0 +1,354 @@
+"""Bounded, read-only evidence collection for a research job."""
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import os
+import re
+import socket
+import stat
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+from pathlib import Path
+from urllib.parse import urljoin
+
+import httpx
+
+PAGE_BYTES = 448 * 1024
+EXCERPT_CHARS = 1500
+FILE_BYTES = 256 * 1024
+FILE_LINES = 120
+FILE_EXTENSIONS = set(".md .txt .rst .py .js .ts .tsx .jsx .html .css .json .toml .yaml .yml .rs .go .java .c .h .cpp .hpp .sh .sql .rb .php .xml".split())
+SKIP_DIRS = {"node_modules", "__pycache__", "runtime", "models", "vendor", "build", "dist"}
+WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
+STOP_WORDS = set("the and for that how what which from this with into about are you can does not have will show its please".split())
+
+
+@dataclass(frozen=True)
+class Page:
+    url: str
+    title: str
+    text: str
+    links: list[tuple[str, str]]
+    mode: str = "article"
+
+
+def web_target(value: str) -> httpx.URL:
+    if not value or len(value) > 2048 or re.search(r"[\\\x00-\x20\x7f]", value):
+        raise ValueError("Invalid web URL.")
+    url = httpx.URL(value)
+    port = {"http": 80, "https": 443}.get(url.scheme)
+    if not port or not url.host or url.userinfo or url.port not in {None, port} or "%" in url.host:
+        raise ValueError("Only public HTTP(S) destinations without credentials are supported.")
+    return url.copy_with(fragment=None)
+
+
+def github_raw(url: httpx.URL) -> httpx.URL:
+    if url.host.lower() == "github.com":
+        path = url.raw_path.split(b"?", 1)[0].decode("ascii")
+        match = re.fullmatch(r"/([^/]+/[^/]+)/blob/(.+/.+)", path)
+        if match:
+            return web_target(f"https://raw.githubusercontent.com/{match[1]}/{match[2]}")
+    return url
+
+
+async def public_address(url: httpx.URL) -> str:
+    records = await asyncio.get_running_loop().getaddrinfo(
+        url.raw_host.decode("ascii"), url.port or (443 if url.scheme == "https" else 80),
+        type=socket.SOCK_STREAM,
+    )
+    addresses = {ipaddress.ip_address(record[4][0]) for record in records}
+    if not addresses or any(
+        not address.is_global or address.is_multicast or address.is_reserved
+        or (address.version == 6 and (address.ipv4_mapped or address.sixtofour or address.teredo))
+        for address in addresses
+    ):
+        raise ValueError("Destination is not public.")
+    return str(min(addresses, key=lambda address: (address.version, int(address))))
+
+
+async def fetch_public(client: httpx.AsyncClient, url: httpx.URL, *,
+                       redirects: int = 3, limit: int = PAGE_BYTES):
+    for _ in range(redirects + 1):
+        address = await public_address(url)
+        async with client.stream(
+            "GET", url.copy_with(host=address), follow_redirects=False,
+            headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity", "Cookie": "",
+                     "User-Agent": "OpenLens/1.0 (read-only research)"},
+            extensions={"sni_hostname": url.raw_host.decode("ascii")},
+        ) as response:
+            if response.status_code in {301, 302, 303, 307, 308} and response.headers.get("location"):
+                url = web_target(urljoin(str(url), response.headers["location"]))
+                continue
+            response.raise_for_status()
+            if response.headers.get("content-encoding", "identity").lower() not in {"identity", ""}:
+                raise ValueError("Unsupported page encoding.")
+            body = bytearray()
+            async for chunk in response.aiter_raw(chunk_size=16384):
+                body.extend(chunk[:limit - len(body)])
+                if len(body) >= limit:
+                    break
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+            return url, content_type, bytes(body), response.encoding or "utf-8"
+    raise ValueError("Too many redirects.")
+
+
+def keywords(text: str) -> set[str]:
+    return set(WORD.findall(text.lower())) - STOP_WORDS
+
+
+def excerpts(text: str, question: str) -> str:
+    words = list(re.finditer(r"\S+", text[:PAGE_BYTES]))
+    wanted = keywords(question)
+    if len(text.strip()) <= EXCERPT_CHARS:
+        return text.strip()
+    ranked = []
+    for offset in range(0, len(words), 190):
+        windows = []
+        for start in range(offset, min(offset + 190, len(words)), 38):
+            stop = min(start + 63, offset + 190, len(words))
+            left, right = words[start].start(), words[stop - 1].end()
+            sample = text[left:right]
+            hit = next((word for word in WORD.finditer(sample.lower()) if word[0] in wanted), None)
+            if hit:
+                left = max(0, left + hit.start() - 110)
+            clip = text[left:left + 490].strip()
+            windows.append((len(wanted & keywords(clip)), -left, clip))
+        ranked.append(max(windows))
+    selected = sorted(sorted(ranked, reverse=True)[:3], key=lambda item: -item[1])
+    return "\n\n".join(item[2] for item in selected)[:EXCERPT_CHARS]
+
+
+def page_links(tree, url: httpx.URL, question: str) -> list[tuple[str, str]]:
+    wanted = keywords(question)
+    candidates = {}
+    home = url.host.lower()
+    repo = url.path.strip("/").split("/")[:2]
+    same_repo = home == "github.com" and len(repo) == 2
+    for position, anchor in enumerate(tree.iter("a")):
+        if position >= 600:
+            break
+        href = (anchor.get("href") or "").strip()
+        if not href or href.startswith("#"):
+            continue
+        try:
+            target = web_target(urljoin(str(url), href))
+        except (ValueError, httpx.InvalidURL):
+            continue
+        if same_repo and (target.host not in {home, "raw.githubusercontent.com"} or target.path.strip("/").split("/")[:2] != repo):
+            continue
+        if (not same_repo and target.host != home) or target == url or str(target) in candidates:
+            continue
+        if re.search(r"/(?:login|logout|sign[-_]?in|sign[-_]?up|settings|edit|delete)(?:/|$)", target.path, re.I):
+            continue
+        label = " ".join(anchor.text_content().split())[:120]
+        if not label:
+            continue
+        relevant = len(wanted & keywords(label + " " + target.path))
+        useful = bool(re.search(r"/(?:blob|tree|docs?|guide|reference)(?:/|$)", target.path, re.I))
+        candidates[str(target)] = (relevant, useful, -position, label)
+    best = sorted(candidates, key=candidates.get, reverse=True)[:10]
+    return [(candidates[link][3], link) for link in best]
+
+
+def parse_page(url: httpx.URL, content_type: str, body: bytes, encoding: str, question: str) -> Page:
+    title = (url.path.rstrip("/").rsplit("/", 1)[-1] if url.host == "raw.githubusercontent.com" else url.host) or url.host
+    if not body:
+        return Page(str(url), title, "", [])
+    if content_type not in {"text/html", "application/xhtml+xml", ""}:
+        textual = content_type.startswith("text/") or content_type in {"application/json", "application/xml"}
+        text = body.decode(encoding, errors="replace") if textual and b"\0" not in body else ""
+        return Page(str(url), title, excerpts(text, question), [], "web_text")
+    import trafilatura
+    from lxml import etree, html
+
+    try:
+        tree = html.fromstring(body.decode(encoding, errors="replace"), parser=html.HTMLParser(no_network=True))
+    except (ValueError, etree.ParserError):
+        return Page(str(url), title, "", [])
+    title = " ".join(tree.xpath("string(//title)").split())[:120] or title
+    links = page_links(tree, url, question)
+    article = trafilatura.extract(tree, include_comments=False, include_tables=True, favor_precision=True)
+    if article and len(article) < 400 and re.search(r"(?:enable|requires?) javascript|javascript is required", article, re.I):
+        article = ""
+    return Page(str(url), title, excerpts(article or "", question), links)
+
+
+def chromium_has_headroom() -> bool:
+    for usage_file, limit_file in (
+        ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.max"),
+        ("/sys/fs/cgroup/memory/memory.usage_in_bytes", "/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+    ):
+        try:
+            usage = int(Path(usage_file).read_text().strip())
+            limit = int(Path(limit_file).read_text().strip())
+        except (OSError, ValueError):
+            continue
+        return min(limit, 4 * 1024**3) - usage >= 1024**3
+    return False
+
+
+async def chromium_html(client, url: httpx.URL, document: bytes, browser_lock) -> str:
+    from playwright.async_api import async_playwright
+
+    async with browser_lock:
+        if not chromium_has_headroom():
+            return ""
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(
+                headless=True, chromium_sandbox=True, timeout=2500,
+                args=["--disable-dev-shm-usage", "--disable-gpu", "--disable-quic", "--disable-background-networking", "--renderer-process-limit=1",
+                      "--proxy-server=http://127.0.0.1:1", "--proxy-bypass-list=<-loopback>",
+                      "--host-resolver-rules=MAP * ~NOTFOUND", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+            )
+            try:
+                context = await browser.new_context(service_workers="block", accept_downloads=False)
+                page = await context.new_page()
+                remaining = 5
+                served_document = False
+
+                async def serve(route):
+                    nonlocal remaining, served_document
+                    request = route.request
+                    try:
+                        candidate = web_target(request.url)
+                        if request.method == "GET" and candidate == url and request.resource_type == "document" and not served_document:
+                            served_document = True
+                            await route.fulfill(body=document, content_type="text/html")
+                            return
+                        if (request.method == "GET" and request.resource_type == "script" and remaining
+                                and (candidate.scheme, candidate.netloc) == (url.scheme, url.netloc)):
+                            remaining -= 1
+                            _, mime, script, _ = await fetch_public(client, candidate, redirects=0, limit=96 * 1024)
+                            if mime in {"text/javascript", "application/javascript", "application/x-javascript"}:
+                                await route.fulfill(body=script, content_type=mime)
+                                return
+                    except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL):
+                        pass
+                    await route.abort()
+
+                async def block_socket(websocket):
+                    await websocket.close()
+
+                await context.route("**/*", serve)
+                await context.route_web_socket("**/*", block_socket)
+                await page.goto(str(url), wait_until="domcontentloaded", timeout=2500)
+                return await page.evaluate("limit => document.documentElement.outerHTML.slice(0, limit)", PAGE_BYTES)
+            finally:
+                await browser.close()
+
+
+async def browse_page(url: str, question: str, *, browser_lock, allow_chromium) -> Page:
+    selected = github_raw(web_target(url))
+    async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(3, connect=2),
+                                 limits=httpx.Limits(max_keepalive_connections=0, max_connections=1)) as client:
+        target, content_type, body, encoding = await fetch_public(client, selected)
+        page = await asyncio.to_thread(parse_page, target, content_type, body, encoding, question)
+        if not page.text and body and content_type == "text/html" and allow_chromium():
+            try:
+                document = await chromium_html(client, target, body, browser_lock)
+                if document:
+                    rendered = await asyncio.to_thread(parse_page, target, content_type, document.encode(), "utf-8", question)
+                    if rendered.text or rendered.links:
+                        return Page(rendered.url, rendered.title, rendered.text, rendered.links, "rendered_article")
+            except Exception:
+                pass
+        return page
+
+
+def workspace_root(authenticated: bool) -> Path | None:
+    directory = os.getenv("AGENT_WORKSPACE_DIR")
+    if authenticated and directory:
+        try:
+            root = Path(directory).resolve(strict=True)
+            if root.is_dir() and root != root.parent and root != Path.home().resolve():
+                return root
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return None
+
+
+def workspace_parts(path: str) -> list[str]:
+    parts = path.split("/")
+    if (len(path) > 240 or re.search(r'[\\:\x00-\x1f*?"<>|]', path)
+            or any(not part or part.startswith(".") or part.endswith((".", " "))
+                   or part.lower() in SKIP_DIRS for part in parts)):
+        raise ValueError("Path must be a visible file inside the workspace.")
+    leaf = Path(parts[-1])
+    if (leaf.stem.lower() in {"secrets", "credentials", "passwords", "id_rsa", "id_ed25519"}
+            or (leaf.suffix.lower() not in FILE_EXTENSIONS and leaf.name not in {"README", "LICENSE", "Makefile", "Dockerfile"})):
+        raise ValueError("Only workspace text files are supported.")
+    return parts
+
+
+def find_workspace_files(root: Path, pattern: str) -> list[str]:
+    if (not pattern or len(pattern) > 100 or re.search(r"[\\:\x00-\x1f]", pattern)
+            or any(not part or part in {".", ".."} for part in pattern.split("/"))):
+        raise ValueError("Use a relative filename or glob.")
+    remaining = 1500
+    pending = [(root, 0)]
+    results = []
+    while pending and remaining and len(results) < 10:
+        directory, depth = pending.pop()
+        try:
+            if directory.resolve(strict=True) != directory:
+                continue
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if not entry.name.startswith(".") and not entry.is_symlink():
+                        if depth < 6 and entry.name.lower() not in SKIP_DIRS and entry.is_dir(follow_symlinks=False):
+                            pending.append((Path(entry.path), depth + 1))
+                        elif entry.is_file(follow_symlinks=False):
+                            location = Path(entry.path).relative_to(root).as_posix()
+                            if fnmatchcase(location, pattern) or fnmatchcase(location, pattern.removeprefix("**/")) or ("/" not in pattern and fnmatchcase(entry.name, pattern)):
+                                try:
+                                    workspace_parts(location)
+                                    results.append(location)
+                                except ValueError:
+                                    pass
+                    if not remaining or len(results) == 10:
+                        break
+        except OSError:
+            continue
+    return sorted(results)
+
+
+def read_workspace_file(root: Path, path: str, start: int, end: int | None) -> tuple[str, int, int]:
+    parts = workspace_parts(path)
+    end = min(end if end is not None else start + FILE_LINES - 1, start + FILE_LINES - 1)
+    if not 1 <= start <= end <= 10000:
+        raise ValueError("Invalid workspace line range.")
+    filename = root.joinpath(*parts)
+    resolved = filename.resolve(strict=True)
+    if resolved != filename or not resolved.is_relative_to(root) or not stat.S_ISREG(resolved.stat().st_mode):
+        raise ValueError("Only regular, non-symlink workspace files are readable.")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+        directory_flags = flags | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(root, directory_flags)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, directory_flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            descriptor = os.open(parts[-1], flags | os.O_NOFOLLOW, dir_fd=directory)
+        finally:
+            os.close(directory)
+    else:
+        descriptor = os.open(resolved, flags)
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("Only regular workspace files are readable.")
+        content = handle.read(FILE_BYTES + 1)
+    if b"\x00" in content:
+        raise ValueError("Not a text file.")
+    lines = content[:FILE_BYTES].decode("utf-8-sig", errors="replace").splitlines()
+    excerpt = []
+    size = 0
+    for line in lines[start - 1:end]:
+        if size >= EXCERPT_CHARS - 1:
+            break
+        excerpt.append(line[:EXCERPT_CHARS - size])
+        size += len(excerpt[-1]) + 1
+    return "\n".join(excerpt), start, start + len(excerpt) - 1

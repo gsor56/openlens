@@ -86,25 +86,45 @@ The discovered server is a Node.js template, not a native Git-deployed app (`git
 | `LLAMA_URL` | Backend inference URL, default loopback 8080 |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |
 | `MAX_JOBS`, `JOB_TTL` | Bounded queue capacity (max100), job expiry (max300s) |
+| `AGENT_WORKSPACE_DIR` | Optional curated, read-only server folder for Research file tools. Requires a dedicated runtime API secret. |
+| `AGENT_CHROMIUM` | Set to `1` to permit a sandboxed, memory-gated Research fallback. Off by default. |
 
 `.env.example` contains names and placeholders only. The scripts consume runtime environment variables; keep actual local `.env` outside deployment files.
 
+## Research mode (Phase 1)
+
+In the chat composer, turn on **Search** and **Read pages**, then check **Research**. Normal chat and simple greetings keep the direct path. The right-side **Research workspace** shows actual research events, excerpts, and discovered links. **Decision notes** contains short summaries returned by the model, not a private scratchpad. The preview is a read-only evidence viewer, not a mirrored desktop or interactive browser.
+
+- **Take over** pauses at the next safe boundary. Pick a discovered page or file and choose **Read selected**, **Resume agent**, or **Write answer**. Manual reads consume a step, and time spent paused counts toward the deadline. The composer **Stop** cancels the whole job.
+- The existing single FIFO worker gives Research up to four decisions/actions, 45 seconds of exploration, six seconds per tool, and up to 75 more seconds for final synthesis. A decision gets at most 16 seconds and a bounded, schema-constrained JSON response. Unusable decisions are reported, not converted into fake notes. Both decision and answer prompts fit the existing 3,400-token prompt budget. Normal requests can still wait behind a Research job.
+- The page reader tries bounded HTTP first, extracts article text and tables, and ranks relevant excerpts (up to 1,500 characters). It collects up to ten internal links and resolves GitHub blob URLs to their raw file counterparts. Search hits are **leads**, not citations. Final source chips list the pages or file ranges read and cited; this does not verify that each claim is supported.
+- Research checks and pins public destinations on each HTTP hop without passing user cookies or credentials. Chromium is off by default. If opted in, an otherwise unreadable HTML page can get one sandboxed attempt per job, only with at least 1 GiB of measured cgroup headroom under the 4 GiB cap and outside heavy load. It does not bypass access restrictions. Keep network egress controls in place on an exposed backend.
+- File tools are off unless both `AGENT_WORKSPACE_DIR` and `API_SECRET` (or `OPENLENS_API_SECRET`) are configured. Use a separate directory with only shareable text files; do not point at a home directory, deployment tree, or secrets. Paths stay relative, no symlinks or writes, and a read returns at most 120 lines within the excerpt cap. Once file discovery or reading starts, that job cannot send further web searches or reads.
+
+Research working notes and previews are ephemeral. They are not added to `localStorage` or exports. Normal chat history still saves the final answer and citations, which may include quoted file content. Search queries still reach external providers. Persistent memory is not part of Phase 1.
+
+The pre-deploy performance pass keeps one fixed system message across chat and Research decisions, followed by conversation history and a separate context message just before the latest question. It estimates prompt size at 3.5 characters per token, then verifies with the actual tokenizer once or, on overflow, twice. The pinned llama-server explicitly uses `--cache-prompt` for common-prefix reuse; `--cache-reuse` KV shifting is not enabled. The model, single thread/slot, and CPU limiter settings are unchanged.
+
+The chat page loads discovery configuration once at startup. It refreshes that list only when it cannot verify the shared endpoint or has no endpoint to probe. A reachable backend with a warming model does not trigger rediscovery; a custom endpoint is never switched. CORS preflight responses advertise `Access-Control-Max-Age: 86400`; the origin policy is unchanged.
+
+**Rollout:** Deploy `backend/server.py`, `backend/research.py`, and the startup flags together. Verify `/health` returns `status: ok` and `agent_mode: true` before testing the shared deployment. See [deployment and validation status](docs/STATUS.md#research-phase-1-development-2026-12-09).
+
 ## API contract
 
-Optional `Authorization: Bearer <API_SECRET>` applies to enqueue, stream and cancellation. Health is public. See [backend reference](docs/BACKEND.md) for full implementation details.
+Optional `Authorization: Bearer <API_SECRET>` applies to enqueue, stream, research control and cancellation. Health is public. See [backend reference](docs/BACKEND.md) for full implementation details.
 
-`GET /health` returns JSON with `status` (`ok` or `degraded`), `queue_size`, `active_jobs`, `heavy_load`, `mode` (`full_browser` or `fast_search`), and additional model readiness/ETA information. It must not be read as a guarantee of future completion.
+`GET /health` returns JSON with `status` (`ok` or `degraded`), `queue_size`, `active_jobs`, `heavy_load`, `mode` (`full_browser` or `fast_search`), `agent_mode` (whether the backend supports Research), and additional model readiness/ETA information. It must not be read as a guarantee of future completion.
 
 `POST /enqueue`:
 
 ```json
-{"messages":[{"role":"user","content":"Explain this topic"}],"use_browser":true,"deep_read":true,"temperature":0.2,"client_id":"browser-uuid"}
+{"messages":[{"role":"user","content":"Compare the documentation for this topic"}],"use_browser":true,"deep_read":true,"agent_mode":true,"temperature":0.2,"client_id":"browser-uuid"}
 ```
 
 Response:
 
 ```json
-{"job_id":"opaque-ticket","status":"queued","position":1,"estimated_wait_sec":35,"heavy_load":false}
+{"job_id":"opaque-ticket","status":"queued","position":1,"estimated_wait_sec":35,"heavy_load":false,"agent_mode":true}
 ```
 
 `GET /stream/{job_id}` responds as `text/event-stream`, with each frame `data: <JSON>\n\n`:
@@ -120,6 +140,8 @@ Response:
 
 Queue/status heartbeat frames are sent every three seconds. They reduce idle timeouts; no network can guarantee zero disconnects. `DELETE /jobs/{job_id}` cancels work. Errors are explicit; there is no fabricated model-answer fallback. Requests are bounded, client duplicates rejected and completed jobs cleaned up. Capacity is not a promise that 100 simultaneous people can obtain fast responses on one CPU.
 
+Research adds `status` frames with `phase: "agent"`, `thinking` frames with a short `summary`, `workspace` frames with excerpts and discovered targets, and `control` frames for takeover state. `agent_mode` defaults to `false`; the enqueue response reports whether Research will actually run for that job. `POST /jobs/{job_id}/control` accepts `{"action":"pause"}`, `{"action":"read","target":"T2"}`, `{"action":"resume"}`, or `{"action":"finish"}` for an active research ticket. A `read` is only accepted at a paused boundary and must use a discovered target ID. Research emits `sources` after the final token stream, with relative `path` and line numbers instead of `url` for file citations.
+
 ## Validation
 
 ```sh
@@ -127,7 +149,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -r backend/requirements.txt pytest pytest-asyncio
 python -m pytest tests -q
-python -m py_compile backend/server.py
+python -m py_compile backend/server.py backend/research.py
 bash -n backend/install.sh backend/start.sh
 python -m playwright install chromium
 python scripts/capture_screenshots.py

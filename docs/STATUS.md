@@ -2,6 +2,20 @@
 
 Updated 2026-12-08, 23:48 IST. Backend recovered; CPU-limited runtime and revised search verified live. The recovery results below supersede the earlier interruption.
 
+## Research Phase 1 development, 2026-12-09
+
+- The local implementation adds opt-in, bounded, read-only research, a live evidence preview, and pause/read/resume/finish controls. Model, llama-server flags, and the published discovery endpoint were not changed. The existing published `/health` reported model and browser ready but did not advertise Research.
+- All 37 Python tests pass, including 13 Research cases for the ASGI queue, mocked llama decisions, timeouts, cancellation, multiple page reads, citations, redirect re-verification, and workspace scoping. JavaScript, Python, and shell syntax checks pass. A separate public HTTPS smoke read a GitHub raw documentation excerpt through the new HTTP reader. None validates live Qwen planning.
+- Playwright verified the chat with a streamed fixture: Research gating, activity and decision notes, safe page/file previews, manual selection, resume, final citations, and a 390px layout. All 17 existing interaction checks and nine mock UI capture checks also passed. This is not a live Altare inference test.
+- For rollout, upload both Python modules, then verify multi-page research, cancellation, and resources on Altare with the current model. Leave `AGENT_CHROMIUM` and server file reads disabled until their deployment prerequisites have been checked. These development checks do not measure live CPU, memory, accuracy, or latency.
+
+## Phase 1 pre-deploy performance pass, 2026-12-09
+
+- The pinned llama.cpp source at `218c576c89c83293a58d2d6169a93c0ec39c8b1a` supports both `--cache-prompt` and `--cache-reuse N`. The local startup enables common-prefix caching explicitly and leaves KV shifting off. The Qwen weights, 4,096-token single slot, q8 KV cache types, `-t 1 -tb 1`, and 85% model CPU cap are unchanged.
+- The original 37 Python tests and three additional regression tests pass. They verify one or two prompt-token checks at most, no generation after a second overflow, a static prefix across four Research decisions and the answer, local-answer routing, and CORS preflight max age without new origins.
+- Playwright passed 18 interaction checks (including discovery caching, rotation recovery, and custom endpoint isolation), nine capture checks, and a separate streamed Research fixture covering takeover, selected read, resume, citations, mobile layout, and direct chat. All browser inference was mocked.
+- The published `/health` reported `model_ready: true` and did not advertise Research. No deployment, real Qwen Research inference, live cache-hit count, latency, or Altare cgroup CPU/RAM measurement was made for this pass.
+
 ## Verified deployment
 
 - Public repository: https://github.com/gsor56/openlens. Pages: https://gsor56.github.io/openlens/. FindFlower-style implementation published as 2535edd. GitHub Pages build and GitHub Checks both succeeded. Browser confirmed published Inter/16px/near-white styles and current discovery endpoint.

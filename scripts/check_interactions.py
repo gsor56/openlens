@@ -74,6 +74,66 @@ async def check_status(page, origin):
     assert json.loads(path.read_text(encoding='utf-8'))['samples'] == samples
 
 
+async def check_chat_discovery(browser, origin):
+    primary = 'https://shared-chat-qa.invalid'
+    backup = 'https://backup-chat-qa.invalid'
+    rotated = 'https://rotated-chat-qa.invalid'
+    custom = 'https://custom-chat-qa.invalid'
+    endpoints = [backup, primary]
+    health = {primary: (200, {'status': 'ok', 'queue_size': 0}),
+              backup: (200, {'status': 'ok', 'queue_size': 2}),
+              rotated: (200, {'status': 'ok'}), custom: (503, {})}
+    config_requests = []
+    errors = []
+    context = await browser.new_context()
+    try:
+        await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa')")
+        page = await context.new_page()
+        page.on('pageerror', lambda error: errors.append(str(error)))
+
+        async def config(route):
+            config_requests.append(route.request.url)
+            await route.fulfill(json={'endpoints': endpoints})
+
+        async def probe(route):
+            status, payload = health[route.request.url.removesuffix('/health')]
+            await route.fulfill(status=status, json=payload, headers={'Access-Control-Allow-Origin': origin})
+
+        async def focus(endpoint):
+            async with page.expect_response(endpoint + '/health'):
+                await page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+        async def endpoint_is(endpoint):
+            await page.wait_for_function("url => JSON.parse(localStorage.getItem('openlens.settings'))?.endpoint === url", arg=endpoint)
+
+        await page.route(origin + '/config.json', config)
+        for endpoint in health:
+            await page.route(endpoint + '/health', probe)
+        await page.goto(origin + '/chat.html')
+        await endpoint_is(primary)
+        assert len(config_requests) == 1
+        health[primary] = (200, {'status': 'ok', 'heavy_load': True, 'queue_size': 1})
+        await focus(primary)
+        await expect(page.locator('#connection-label')).to_have_text('Busy: 1 queued')
+        health[primary] = (200, {'status': 'degraded'})
+        await focus(primary)
+        await expect(page.locator('#connection-label')).to_have_text('Backend initializing')
+        assert len(config_requests) == 1
+        endpoints[:] = [rotated]
+        health[primary] = (503, {})
+        await focus(primary)
+        await endpoint_is(rotated)
+        assert len(config_requests) == 2
+        await page.locator('#header-settings').click()
+        await page.locator('#endpoint').fill(custom)
+        await page.locator('#settings-form button[type=submit]').click()
+        await expect(page.locator('#connection-label')).to_have_text('Server unavailable')
+        await endpoint_is(custom)
+        assert len(config_requests) == 2 and not errors, (config_requests, errors)
+    finally:
+        await context.close()
+
+
 async def main(origin):
  async with async_playwright() as p:
   browser=await p.chromium.launch()
@@ -147,6 +207,8 @@ async def main(origin):
   checks.append('footer Topics button opens the shared menu')
   await check_status(page, origin)
   checks+=['status: live fixture state stays separate from recorded history; fits 390px','status: refresh handles degraded, unavailable and unexpected health payloads','status: observed timer survives reload and discards stale observations','status: bundled history fallback and JSON download']
+  await check_chat_discovery(browser, origin)
+  checks.append('chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints')
   assert not errors,errors
   (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))
