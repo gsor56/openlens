@@ -463,6 +463,11 @@ async def check_live_and_launch(browser, origin):
         await page.goto(site + '/chat/')
         await expect(page.get_by_role('heading', name='Qwen3 30B is here')).to_be_visible()
         launch = page.locator('#launch-intro')
+        emblem = launch.locator('.launch-emblem')
+        logo = emblem.locator('img')
+        await expect(logo).to_have_js_property('naturalWidth', 256)
+        await expect(emblem).to_have_css('animation-name', 'lens-birth')
+        await expect(logo).to_have_css('animation-name', 'qwen-float')
         assert await launch.evaluate("panel => getComputedStyle(panel).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(panel).borderTopWidth === '0px'")
         center_error = await page.locator('#launch-dismiss').evaluate('''button => {
             const target = button.getBoundingClientRect(), cross = button.querySelector('path').getBoundingClientRect();
@@ -471,7 +476,8 @@ async def check_live_and_launch(browser, origin):
         assert center_error <= .5, center_error
         await page.locator('#prompt').click(trial=True)
         await page.emulate_media(reduced_motion='reduce')
-        assert await page.locator('.launch-emblem').evaluate("element => getComputedStyle(element).animationName") == 'none'
+        await expect(emblem).to_have_css('animation-name', 'none')
+        await expect(logo).to_have_css('animation-name', 'none')
         await page.get_by_role('button', name='Try 30B').click()
         await expect(page.locator('#prompt')).to_have_value('Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.')
         await expect(page.locator('#model-label')).to_have_text('30B GPU')
