@@ -2,13 +2,19 @@
 import asyncio, json
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
+import re
 from threading import Thread
 from playwright.async_api import async_playwright, expect
 ROOT=Path(__file__).resolve().parents[1]
+OUT=Path(os.getenv('OPENLENS_QA_OUT', ROOT/'docs'))
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        return super().translate_path(path.removeprefix('/openlens') if path.startswith('/openlens/') else path)
+
     def log_message(self, *args):
         pass
 
@@ -109,7 +115,7 @@ async def check_chat_discovery(browser, origin):
         await page.route(origin + '/config.json', config)
         for endpoint in health:
             await page.route(endpoint + '/health', probe)
-        await page.goto(origin + '/chat.html')
+        await page.goto(origin + '/chat/')
         await endpoint_is(primary)
         assert len(config_requests) == 1
         health[primary] = (200, {'status': 'ok', 'heavy_load': True, 'queue_size': 1})
@@ -173,7 +179,7 @@ async def check_socket_chat(browser, origin):
         await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
         await page.route(endpoint + '/**', api)
         await page.route_web_socket('wss://chat-socket.trycloudflare.com/ws/socket-qa', socket)
-        await page.goto(origin + '/chat.html')
+        await page.goto(origin + '/chat/')
         await page.wait_for_function("document.querySelector('#connection-status').hidden")
         await page.locator('#prompt').fill('Which item is on the page?')
         await page.get_by_role('button', name='Send message').click()
@@ -196,7 +202,7 @@ async def check_socket_chat(browser, origin):
         await expect(content.locator('table td')).to_have_text(['Speed', '4.7', 'Threads', '1'])
         await expect(content.locator('pre code')).to_contain_text('def square(value):')
         await expect(content.locator('pre code .hljs-keyword').first).to_have_text('def')
-        await expect(page.get_by_role('button', name='Stop response')).to_be_visible()
+        await expect(page.get_by_role('button', name='Stop generating')).to_be_visible()
         assert await heading.evaluate('(element) => element === window.liveHeading')
         ws.send(json.dumps({'type': 'token', 'content': '```\n\n<script>window.unsafeMarkdown = true</script>'}))
         ws.send(json.dumps({'type': 'sources', 'sources': [{'index': 1, 'url': 'https://example.org/trends', 'title': 'Trend rankings'}]}))
@@ -266,7 +272,7 @@ async def check_research_controls(browser, origin):
     try:
         await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
         await page.route(endpoint + '/**', api)
-        await page.goto(origin + '/chat.html')
+        await page.goto(origin + '/chat/')
         await page.wait_for_function("url => JSON.parse(localStorage.getItem('openlens.settings'))?.endpoint === url", arg=endpoint)
         await expect(page.locator('#connection-status')).to_be_hidden()
         await page.locator('#deep-toggle').check()
@@ -275,8 +281,8 @@ async def check_research_controls(browser, origin):
         await page.locator('#send-button').click()
         await expect(page.get_by_role('heading', name='Agent Activity')).to_be_visible()
         await expect(page.locator('#research-think-text')).to_have_text('Check the published resource figures.')
-        await expect(page.locator('.research-notes summary')).to_have_text('Thought process')
-        assert await page.locator('.research-notes').get_attribute('open') is None
+        await expect(page.locator('.research-notes summary')).to_have_text(re.compile(r'^Thinking.*\d+\.\ds$'))
+        assert await page.locator('.research-notes').evaluate('details => details.open')
         await page.locator('#research-pause').click()
         await page.locator('#research-instruction').fill('Prioritize the RAM limit.')
         await page.locator('#research-steer').click()
@@ -306,43 +312,42 @@ async def check_model_switcher(browser, origin):
     endpoint = 'https://model-fixture.invalid'
     headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
                'Access-Control-Allow-Headers': 'content-type'}
-    occupied = True
-    transitions = []
+    requests = []
 
     async def mock(route):
         if route.request.method == 'OPTIONS':
             return await route.fulfill(status=204, headers=headers)
         if route.request.url.endswith('/health'):
-            payload = {'status': 'ok', 'model_id': 'fast', 'model_ready': True,
-                       'model_switch_available': True, 'active_jobs': int(occupied),
-                       'models': [{'id': 'fast', 'enabled': True, 'installed': True},
-                                  {'id': 'smart', 'enabled': False, 'installed': True, 'admin_only': True}]}
+            payload = {'status': 'ok', 'model_id': 'fast', 'model_ready': True, 'active_jobs': 1,
+                       'gpu': {'state': 'waking', 'boot_estimate_sec': 90},
+                       'models': [{'id': 'fast', 'ready': True}, {'id': 'gpu', 'ready': False}]}
             return await route.fulfill(json=payload, headers=headers)
-        if route.request.url.endswith('/models/switch'):
-            transitions.append(route.request.post_data_json['model'])
-            return await route.fulfill(status=403, headers=headers)
+        if route.request.url.endswith('/enqueue'):
+            requests.append(route.request.post_data_json)
+            return await route.fulfill(json={'job_id': 'route-test', 'position': 0}, headers=headers)
+        if route.request.url.endswith('/stream/route-test'):
+            frames = [{'type': 'thinking', 'phase': 'answer', 'content': 'Check 6 × 7.'},
+                      {'type': 'token', 'content': f'Answer from the {requests[-1]["model"]} fixture.'}, {'type': 'done'}]
+            return await route.fulfill(content_type='text/event-stream', headers=headers,
+                body=''.join(f'data: {json.dumps(frame)}\n\n' for frame in frames))
         await route.fulfill(status=404, headers=headers)
 
     try:
         await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
         await page.route(endpoint + '/**', mock)
-        await page.goto(origin + '/chat.html')
+        await page.goto(origin + '/chat/')
+        await expect(page.locator('#gpu-banner')).to_contain_text('30B GPU is waking up')
         model = page.locator('#composer #model-preset')
         menu = page.get_by_role('menu', name='Available models')
-        everyday = menu.get_by_role('menuitemradio', name='Everyday help', exact=False)
-        deeper = menu.get_by_role('menuitemradio', name='Deeper analysis', exact=False)
-        await expect(model).to_have_text('Fast')
-        await expect(model).to_be_disabled()
-        occupied = False
-        await expect(model).to_be_enabled(timeout=7000)
+        everyday = menu.locator('[data-model=fast]')
+        gpu = menu.locator('[data-model=gpu]')
+        await expect(model).to_have_text('30B GPU')
         await model.press('ArrowDown')
-        await expect(everyday).to_be_focused()
-        await expect(everyday).to_have_attribute('aria-checked', 'true')
+        await expect(gpu).to_be_focused()
+        await expect(gpu).to_have_attribute('aria-checked', 'true')
+        await expect(gpu).to_contain_text('Waking')
         await page.keyboard.press('ArrowDown')
         await expect(everyday).to_be_focused()
-        await expect(deeper).to_be_disabled()
-        await expect(deeper).to_contain_text('Disabled by admin')
-        await deeper.evaluate('(button) => button.click()')
         popup, composer = await menu.bounding_box(), await page.locator('#composer').bounding_box()
         assert popup['y'] + popup['height'] <= composer['y']
         await page.keyboard.press('Escape')
@@ -351,14 +356,122 @@ async def check_model_switcher(browser, origin):
         await model.click()
         await page.locator('#prompt').click()
         await expect(menu).to_be_hidden()
-        assert transitions == []
+        await model.click()
+        await everyday.click()
+        await expect(model).to_have_text('Fast CPU')
+        await expect(page.locator('#gpu-banner')).to_be_hidden()
         await expect(page.locator('#send-button')).to_be_enabled()
+        await page.locator('#prompt').fill('Compute the example.')
+        await page.locator('#send-button').click()
+        await expect(page.get_by_text('Answer from the fast fixture.')).to_be_visible()
+        await expect(page.locator('.thinking-pill summary')).to_contain_text('Thought for')
+        assert not await page.locator('.thinking-pill').evaluate('details => details.open')
+        await page.get_by_role('button', name='Edit & resend').click()
+        await expect(page.locator('#prompt')).to_have_value('Compute the example.')
+        await page.locator('#prompt').fill('Second draft.')
+        await page.locator('#prompt').press('Enter')
+        await expect(page.locator('#messages .user-bubble')).to_have_text('Second draft.')
+        await page.get_by_role('button', name='Regenerate').click()
+        await expect(page.get_by_role('button', name='Regenerate')).to_be_visible()
+        assert [request['model'] for request in requests] == ['fast', 'fast', 'fast']
+        assert [request['messages'][-1]['content'] for request in requests] == ['Compute the example.', 'Second draft.', 'Second draft.']
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         await context.close()
 
 
+async def check_live_and_launch(browser, origin):
+    site = origin + '/openlens'
+    endpoint = 'https://presence-fixture.invalid'
+    context = await browser.new_context(viewport={'width': 390, 'height': 844})
+    await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa'); Object.defineProperty(navigator,'webdriver',{get:()=>false});")
+    page = await context.new_page()
+    errors, frames, wakes = [], [], []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    state = {'state': 'sleeping', 'wake_available': True, 'retry_after_sec': 0, 'boot_estimate_sec': 90}
+    active = {'chat': 0, 'docs': 0, 'home': 0, 'live': 0}
+    channel = None
+
+    def snapshot():
+        return {'type': 'presence', 'active_humans': sum(active.values()), 'pages': active, 'gpu': state,
+                'router': {'status': 'ok', 'fallback_ready': True, 'model_ready': True, 'fallback_model': 'Qwen3-1.7B'}}
+
+    def socket(connection):
+        nonlocal channel
+        channel = connection
+
+        def receive(raw):
+            heartbeat = json.loads(raw)
+            frames.append(heartbeat)
+            for key in active:
+                active[key] = int(key == heartbeat['page'] and heartbeat['visible'] and heartbeat['interacted'] and not heartbeat['webdriver'])
+            connection.send(json.dumps({'type': 'pong'}))
+            connection.send(json.dumps(snapshot()))
+
+        connection.on_message(receive)
+
+    async def api(route):
+        headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'content-type'}
+        path = route.request.url.removeprefix(endpoint)
+        if route.request.method == 'OPTIONS':
+            return await route.fulfill(status=204, headers=headers)
+        if path == '/api/gpu/wake':
+            wakes.append(route.request.post_data_json)
+            state.update(state='waking', boot_elapsed_sec=4)
+            channel.send(json.dumps(snapshot()))
+            return await route.fulfill(json={**state, 'started': True}, headers=headers)
+        if path == '/health':
+            return await route.fulfill(json={'status': 'ok', 'model_ready': True, 'gpu': state}, headers=headers)
+        return await route.fulfill(json=snapshot(), headers=headers)
+
+    try:
+        await page.route(site + '/config.json', lambda route: route.fulfill(json={'endpoints': [endpoint]}))
+        await page.route(endpoint + '/**', api)
+        await page.route_web_socket('wss://presence-fixture.invalid/ws/presence', socket)
+        await page.goto(site + '/live/')
+        await expect(page.locator('#live-connection')).to_have_text('Live feed connected')
+        await expect(page.locator('#human-count')).to_have_text('0')
+        await page.evaluate("window.dispatchEvent(new PointerEvent('pointermove'))")
+        assert len(frames) == 1
+        await page.mouse.move(30, 130)
+        await expect(page.locator('#humans-live')).to_have_text('1')
+        await expect(page.locator('#gpu-state')).to_have_text('Sleeping')
+        await page.get_by_role('button', name='Wake GPU Now').click()
+        await expect(page.locator('#gpu-state')).to_have_text('Waking GPU')
+        assert wakes[0]['session_id'] == frames[-1]['session_id']
+        state.update(state='live', active_model='Qwen3-30B-A3B-abliterated', uptime_sec=3)
+        channel.send(json.dumps(snapshot()))
+        await expect(page.locator('#gpu-state')).to_have_text('Live on 2× T4')
+        await page.screenshot(path=str(OUT/'live-mobile.png'))
+        await page.goto(site + '/chat/')
+        await expect(page.get_by_role('heading', name='Qwen3 30B is here')).to_be_visible()
+        await page.locator('#prompt').click(trial=True)
+        await page.emulate_media(reduced_motion='reduce')
+        assert await page.locator('.launch-emblem').evaluate("element => getComputedStyle(element).animationName") == 'none'
+        await page.get_by_role('button', name='Try 30B').click()
+        await expect(page.locator('#prompt')).to_have_value('Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.')
+        await expect(page.locator('#model-label')).to_have_text('30B GPU')
+        await page.screenshot(path=str(OUT/'launch-mobile.png'))
+        await page.get_by_role('button', name="Dismiss what's new").click()
+        await expect(page.locator('#launch-intro')).to_be_hidden()
+        await page.reload()
+        await expect(page.locator('#launch-intro')).to_be_hidden()
+        await page.locator('#mobile-menu').click()
+        await page.locator('#launch-replay').click()
+        await expect(page.locator('#launch-intro')).to_be_visible()
+        await page.goto(site + '/architecture.html?from=bookmark#resources')
+        await page.wait_for_url('**/architecture/?from=bookmark#resources')
+        await expect(page.locator('.guide-card')).to_have_count(25)
+        await page.goto(site + '/topics/coding/')
+        await expect(page.get_by_role('navigation', name='On this page')).to_be_visible()
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
 async def main(origin):
+ OUT.mkdir(parents=True, exist_ok=True)
  async with async_playwright() as p:
   browser=await p.chromium.launch()
   context=await browser.new_context(viewport={'width':1440,'height':900})
@@ -374,9 +487,10 @@ async def main(origin):
    elif '/jobs/' in url: deleted.append(route.request.method);gate.set();await route.fulfill(json={'status':'cancelled'})
    else: await route.fulfill(status=204)
   await context.route('https://ui-qa.invalid/**',mock)
+  await context.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': 'https://ui-qa.invalid'}))
   page=await context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
   checks=[]
-  for route in ['index.html','architecture.html','topics/coding.html','chat.html']:
+  for route in ['','architecture/','topics/coding/','chat.html']:
    await page.goto(origin+'/'+route)
    await page.locator('.nav-toggle').click()
    await page.locator('.menu-topics a').last.wait_for()
@@ -395,7 +509,7 @@ async def main(origin):
   await page.wait_for_function("document.querySelector('#connection-status').hidden")
   await page.locator('#prompt').fill('Fixture only')
   await page.locator('#send-button').click()
-  await page.get_by_role('button',name='Stop response').wait_for()
+  await page.get_by_role('button',name='Stop generating').wait_for()
   center=await page.locator('#send-button').evaluate('''e=>{const a=e.getBoundingClientRect(),b=e.querySelector('rect').getBoundingClientRect();return [Math.abs(a.x+a.width/2-b.x-b.width/2),Math.abs(a.y+a.height/2-b.y-b.height/2)]}''')
   assert max(center)<.1,center
   orbit=page.locator('.assistant-orbit').last
@@ -404,13 +518,13 @@ async def main(origin):
   assert await orbit.evaluate("e=>e.classList.contains('orbit-eclipse')")
   await page.emulate_media(reduced_motion='reduce')
   assert await orbit.locator('.orbit-core').evaluate("e=>getComputedStyle(e).animationName")=='none'
-  await page.get_by_role('button',name='Stop response').click()
+  await page.get_by_role('button',name='Stop generating').click()
   await page.get_by_role('button',name='Send message',exact=True).wait_for()
   assert deleted==['DELETE'],deleted
   checks+=['quiet header and healthy connection hidden','SVG Stop centered within 0.1px','busy assistant pulse and five-tap Easter egg','reduced motion disables heartbeat','explicit Stop sends one cancellation']
   for width in [390,700,1440]:
    await page.set_viewport_size({'width':width,'height':844})
-   for route in ['chat.html','index.html','topics/coding.html']:
+   for route in ['chat.html','','topics/coding/']:
     await page.goto(origin+'/'+route)
     assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,route)
     await page.locator('.nav-toggle').click()
@@ -419,11 +533,11 @@ async def main(origin):
     await page.keyboard.press('Escape')
    checks.append(f'{width}px: chat, footer and topic menu fit viewport')
   await page.set_viewport_size({'width':1440,'height':900})
-  await page.goto(origin+'/index.html')
+  await page.goto(origin+'/')
   await page.locator('.footer').scroll_into_view_if_needed()
-  await page.screenshot(path=str(ROOT/'docs/screenshots/footer-desktop.png'))
+  await page.screenshot(path=str(OUT/'footer-desktop.png'))
   await page.locator('.nav-toggle').click()
-  await page.screenshot(path=str(ROOT/'docs/screenshots/topic-menu.png'))
+  await page.screenshot(path=str(OUT/'topic-menu.png'))
   await page.keyboard.press('Escape')
   await page.locator('.footer').get_by_role('button',name='Topics').click()
   await page.locator('.menu-topics a').last.wait_for()
@@ -438,9 +552,11 @@ async def main(origin):
   await check_research_controls(browser, origin)
   checks.append('chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap')
   await check_model_switcher(browser, origin)
-  checks.append('chat: composer model menu, keyboard and dismissal, Deep admin lock, and mobile layout')
+  checks.append('chat: per-turn model selector, waking fallback, keyboard navigation, thinking collapse, edit and regenerate')
+  await check_live_and_launch(browser, origin)
+  checks += ['live: trusted presence, WebSocket round trip, manual wake and live transition', 'chat: mobile launch CTA, reduced motion, dismissal and replay', 'Pages mount: legacy query/hash redirect and clean Hub/topic assets']
   assert not errors,errors
-  (ROOT/'docs/INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
+  (OUT/'INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))
   await browser.close()
 if __name__ == '__main__':

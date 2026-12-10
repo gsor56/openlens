@@ -10,6 +10,7 @@ import asyncio
 import functools
 import http.server
 import json
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -17,7 +18,8 @@ import threading
 from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "assets" / "screenshots"
+QA_DIR = os.getenv("OPENLENS_QA_OUT")
+OUT = Path(QA_DIR) if QA_DIR else ROOT / "assets" / "screenshots"
 MOCK = "https://openlens-qa.invalid"
 ANSWER = """## Small model. Wider perspective.
 
@@ -77,12 +79,17 @@ async def run():
             else:
                 await route.fulfill(status=404, json={"detail": "Unknown test route"})
 
+        def presence(socket):
+            socket.on_message(lambda message: socket.send(json.dumps({"type": "pong"})))
+
         await context.route(MOCK + "/**", mock)
+        await context.route("**/config.json", lambda route: route.fulfill(json={"endpoint": MOCK}))
+        await context.route_web_socket("wss://openlens-qa.invalid/ws/presence", presence)
         page = await context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
         page.on("requestfailed", lambda request: failures.append({"url": request.url, "failure": request.failure}))
-        await page.goto(origin + "/chat.html?qa=1", wait_until="networkidle")
+        await page.goto(origin + "/chat/?qa=1", wait_until="networkidle")
         await page.locator("#prompt").fill("How does browser grounding help a small language model?")
         await page.locator("#send-button").click()
         await page.wait_for_function("document.querySelector('#send-button').getAttribute('aria-label') === 'Send message' && document.querySelector('.message-content')?.textContent.includes('Interface test preview')")
@@ -111,9 +118,9 @@ async def run():
 
         # Landing needs the chat captures to exist before checking its images.
         await page.set_viewport_size({"width": 1440, "height": 900})
-        await page.goto(origin + "/index.html", wait_until="networkidle")
+        await page.goto(origin + "/", wait_until="networkidle")
         await page.screenshot(animations="disabled", path=str(OUT / "landing-overview.png"))
-        for path in ("index.html", "architecture.html"):
+        for path in ("", "architecture/"):
             await page.goto(origin + "/" + path, wait_until="networkidle")
             await page.locator("img").evaluate_all("images=>Promise.all(images.map(i=>{i.loading='eager';return i.decode().catch(()=>{});}))")
             images = await page.locator("img").evaluate_all("images=>images.map(i=>({src:i.getAttribute('src'),ok:i.complete&&i.naturalWidth>0}))")
@@ -125,8 +132,11 @@ async def run():
 
         # A fresh context must require affirmative consent before sending.
         fresh = await browser.new_context(viewport={"width": 390, "height": 844})
+        await fresh.route(MOCK + "/**", mock)
+        await fresh.route("**/config.json", lambda route: route.fulfill(json={"endpoint": MOCK}))
+        await fresh.route_web_socket("wss://openlens-qa.invalid/ws/presence", presence)
         consent = await fresh.new_page()
-        await consent.goto(origin + "/chat.html", wait_until="networkidle")
+        await consent.goto(origin + "/chat/", wait_until="networkidle")
         await consent.locator("#terms-modal").wait_for(state="visible")
         assert await consent.locator("#continue-chat").is_disabled()
         await consent.locator("#accept-terms").check()
@@ -137,12 +147,13 @@ async def run():
         await browser.close()
 
     server.shutdown()
-    mirror = ROOT / "docs" / "screenshots"
-    mirror.mkdir(parents=True, exist_ok=True)
-    for screenshot in OUT.glob("*.png"):
-        shutil.copy2(screenshot, mirror / screenshot.name)
+    if not QA_DIR:
+        mirror = ROOT / "docs" / "screenshots"
+        mirror.mkdir(parents=True, exist_ok=True)
+        for screenshot in OUT.glob("*.png"):
+            shutil.copy2(screenshot, mirror / screenshot.name)
     report = {"fixture": "mock API, not live model", "checks": checks, "console_errors": errors, "failed_requests": failures, "screenshots": [p.name for p in OUT.glob("*.png")]}
-    (ROOT / "docs" / "UI_QA.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    ((OUT if QA_DIR else ROOT / "docs") / "UI_QA.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
     if errors or failures:
         raise SystemExit("UI QA found console or request errors; inspect docs/UI_QA.json")

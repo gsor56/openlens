@@ -4,32 +4,32 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="OpenLens: an open-source chat workspace with live web search and browser-local history.">
 <title>OpenLens</title><meta name="theme-color" content="#FCFCFC">
-<link rel="stylesheet" href="assets/css/style.css"><script src="assets/js/site.js" defer></script>
+<link rel="stylesheet" href="assets/css/style.css"><script src="assets/js/site.js" defer></script><script src="assets/js/presence.js" defer></script>
 <link rel="icon" type="image/svg+xml" href="favicon.svg"></head>
-<body>
+<body data-page="home">
 <a class="skip" href="#main">Skip to content</a>
 <header class="nav">
- <div class="brand-group"><button class="brand-orbit" id="motion-toggle" aria-label="Switch to dark theme" aria-pressed="false" title="Switch theme">&#9673;</button><a class="brand" href="index.html">OpenLens</a></div>
+ <div class="brand-group"><button class="brand-orbit" id="motion-toggle" aria-label="Switch to dark theme" aria-pressed="false" title="Switch theme">&#9673;</button><a class="brand" href="./">OpenLens</a></div>
  <button class="nav-toggle" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
- <nav aria-label="Main"><a href="chat.html">Chat</a><a href="architecture.html">Docs</a><a href="#self-host">Self-host</a><a href="#faq">FAQ</a><a href="https://github.com/gsor56/openlens">GitHub &#8599;</a></nav>
+ <nav aria-label="Main"><a href="chat/">Chat</a><a href="architecture/">Docs</a><a href="live/">Live</a><a href="#self-host">Self-host</a><a href="#faq">FAQ</a><a href="https://github.com/gsor56/openlens">GitHub &#8599;</a></nav>
 </header>
 <main class="wrap" id="main">
  <section class="intro">
   <span class="eyebrow">OPEN-SOURCE AI</span>
-  <h1>A small model,<br>with the web open.</h1>
+  <h1>A workspace<br>with the web open.</h1>
   <p class="intro-text">Ask questions, read the sources, and keep your conversations in your browser. OpenLens runs on your own server or an endpoint you choose.</p>
-  <div class="actions"><a class="button" href="chat.html">Open chat <span>&#8599;</span></a><a class="text-link" href="architecture.html">Read the docs</a></div>
-  <div class="intro-meta"><span>3B open-weight model</span><span>Live web search</span><span>MIT-licensed code</span></div>
+  <div class="actions"><a class="button" href="chat/">Open chat <span>&#8599;</span></a><a class="text-link" href="architecture/">Read the docs</a></div>
+  <div class="intro-meta"><span>Qwen3 30B with Fast CPU fallback</span><span>Live web search</span><span>MIT-licensed code</span></div>
  </section>
  <section class="preview-section" id="inside">
-  <div class="section-line"><h2>The workspace</h2><a href="chat.html">Try it &#8599;</a></div>
+  <div class="section-line"><h2>The workspace</h2><a href="chat/">Try it &#8599;</a></div>
   <figure class="browser-frame"><div class="browser-bar"><span>OpenLens</span><span>Chat / interface preview</span></div><img src="assets/screenshots/hero-chat-desktop.png" alt="OpenLens chat with sources and a code example" width="1440" height="900" loading="lazy"><figcaption>Interface preview captured with a test backend, not live model output.</figcaption></figure>
  </section>
  <section class="section">
-  <div class="feature-grid"><article class="feature"><span class="step-number">Step 01</span><h3>Read the web.</h3><p>Search for current information. Optionally read pages with Chromium. Open the source links to check an answer.</p></article><article class="feature"><span class="step-number">Step 02</span><h3>Choose your backend.</h3><p>Run the included server or use an OpenAI-compatible provider. Your provider's data policy applies.</p></article><article class="feature"><span class="step-number">Step 03</span><h3>Keep local history.</h3><p>Chats stay in this browser. Your backend receives prompts to process them, but OpenLens has no chat database.</p></article></div>
+  <div class="feature-grid"><article class="feature"><span class="step-number">Step 01</span><h3>Read the web.</h3><p>Search for current information, open full pages, and steer Research towards the sources you need.</p></article><article class="feature"><span class="step-number">Step 02</span><h3>Choose your backend.</h3><p>Use the 30B GPU when it is connected, select Fast CPU, or bring your own endpoint.</p></article><article class="feature"><span class="step-number">Step 03</span><h3>Keep local history.</h3><p>Chats stay in this browser. Your backend receives prompts to process them, but OpenLens has no chat database.</p></article></div>
  </section>
  <section class="section" id="self-host">
-  <div class="section-line"><h2>Self-host</h2><a href="architecture.html#setup">Setup details &#8599;</a></div>
+  <div class="section-line"><h2>Self-host</h2><a href="architecture/#setup">Setup details &#8599;</a></div>
   <p class="section-copy">The interface is served by GitHub Pages. A Linux server handles inference, browsing, and the request queue.</p>
   <div class="terminal"><div class="terminal-title"><span>Install on your Linux host</span><button class="copy-command" aria-label="Copy installation commands">Copy</button></div><pre><code id="install-command">git clone https://github.com/gsor56/openlens.git
 cd openlens
@@ -42,7 +42,7 @@ bash backend/start.sh</code></pre></div>
   <p class="section-copy">The target host has 4 GB RAM and 1.25 CPU cores. Requests run in order; the chat shows queue position and an estimated wait. Under load, lightweight search replaces full page reading.</p>
   <p class="fine-print">Timing depends on the model, prompt length, search latency, and the queue. The original 2&ndash;15 second first-token and 5&ndash;8 minute ten-user figures are planning targets, not measured benchmarks.</p>
  </section>
- <section class="section" id="roadmap"><div class="section-line"><h2>Next steps</h2></div><ul class="plain-list"><li>Measure real model speed and memory use.</li><li>Test multiple backend nodes and CPU acceleration.</li><li>Support larger models on hosts with more memory or a GPU.</li></ul></section>
+ <section class="section" id="roadmap"><div class="section-line"><h2>Deployment checks</h2><a href="live/">See the live dashboard &#8599;</a></div><ul class="plain-list"><li>Check whether the router and CPU fallback are ready.</li><li>See whether the configured GPU is sleeping, waking, or live.</li><li>Use the release runbook to verify capacity and inference on your own host.</li></ul></section>
  <section class="section" id="faq"><div class="section-line"><h2>Questions</h2></div><div class="faq-list">
  <details><summary>What does &quot;uncensored&quot; mean?</summary><p>The included model option has modified refusal behavior. It can produce inaccurate, offensive, or unsafe material. You must accept the usage terms and remain responsible for lawful use.</p></details>
  <details><summary>Is chat history private?</summary><p>History is stored in this browser. Your selected backend receives prompts, and search services may receive derived queries. Infrastructure providers may retain their own logs. Avoid sharing secrets.</p></details>
@@ -50,5 +50,5 @@ bash backend/start.sh</code></pre></div>
  <details><summary>Is the shared server always available?</summary><p>No uptime is guaranteed. Free hosting can be offline or queued, and temporary tunnel addresses can change. You can connect your own endpoint.</p></details>
  </div></section>
 </main>
-<footer class="footer wrap"><div class="footer-about"><a class="brand" href="index.html"><span class="footer-mark" aria-hidden="true">◉</span> OpenLens</a><p>A small AI workspace.<br>Ask, explore, and check the sources.</p></div><nav class="footer-column" aria-label="Product"><h2>Product</h2><a href="chat.html">Start a chat</a><button type="button" class="menu-link" data-open-menu>Topics</button><a href="architecture.html">How it works</a><a href="architecture.html#setup">Self-hosting</a><a href="architecture.html#api">API</a></nav><nav class="footer-column" aria-label="Project"><h2>Project</h2><a href="status/">Server status</a><a href="architecture.html#terms">Usage &amp; privacy</a><a href="topics/accessibility.html">Accessibility</a><a href="https://github.com/gsor56/openlens/blob/main/LICENSE">License</a><a href="https://github.com/gsor56/openlens/issues">Feedback</a><a href="https://github.com/gsor56/openlens">Source on GitHub</a></nav></footer>
+<footer class="footer wrap"><div class="footer-about"><a class="brand" href="./"><span class="footer-mark" aria-hidden="true">◉</span> OpenLens</a><p>A small AI workspace.<br>Ask, explore, and check the sources.</p></div><nav class="footer-column" aria-label="Product"><h2>Product</h2><a href="chat/">Start a chat</a><button type="button" class="menu-link" data-open-menu>Topics</button><a href="architecture/">How it works</a><a href="architecture/#setup">Self-hosting</a><a href="architecture/#api">API</a></nav><nav class="footer-column" aria-label="Project"><h2>Project</h2><a href="live/">Live activity</a><a href="status/">Server status</a><a href="architecture/#terms">Usage &amp; privacy</a><a href="topics/accessibility/">Accessibility</a><a href="https://github.com/gsor56/openlens/blob/main/LICENSE">License</a><a href="https://github.com/gsor56/openlens/issues">Feedback</a><a href="https://github.com/gsor56/openlens">Source on GitHub</a></nav></footer>
 </body></html>

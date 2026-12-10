@@ -1,0 +1,218 @@
+"""In-memory Kaggle wake, tunnel lease, and inference availability."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass, field
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+from .inference import Upstream
+
+GPU_MODEL = "Qwen3-30B-A3B-abliterated"
+ROOT = Path(__file__).resolve().parents[1] / "kaggle_gpu"
+SLUG = re.compile(r"[a-zA-Z0-9_-]{2,64}/[a-zA-Z0-9_-]{2,96}")
+TUNNEL = re.compile(r"https://[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com")
+WAKE_COOLDOWN = 180
+BOOT_DEADLINE = 600
+BOOT_ESTIMATE = 90
+IDLE_TIMEOUT = 900
+
+
+def https_origin(origin: str) -> bool:
+    try:
+        url = urlsplit(origin)
+        return bool(url.scheme == "https" and url.hostname and not url.username and not url.password
+                    and url.port in {None, 443} and not (url.path or url.query or url.fragment))
+    except ValueError:
+        return False
+
+
+@dataclass(frozen=True)
+class KaggleConfig:
+    secret: str = field(repr=False, default="")
+    token: str = field(repr=False, default="")
+    kernel: str = ""
+    dataset: str = ""
+    router: str = ""
+    auto_wake: bool = True
+
+    @classmethod
+    def from_env(cls):
+        return cls(os.getenv("GPU_SHARED_SECRET", ""), os.getenv("KAGGLE_API_TOKEN", ""),
+                   os.getenv("KAGGLE_KERNEL_SLUG", ""), os.getenv("KAGGLE_MODEL_DATASET", ""),
+                   os.getenv("ALTARE_PUBLIC_URL", "").rstrip("/"), os.getenv("KAGGLE_AUTO_WAKE", "1") == "1")
+
+    @property
+    def can_register(self):
+        return bool(re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", self.secret))
+
+    @property
+    def can_wake(self):
+        return bool(self.can_register and self.token and SLUG.fullmatch(self.kernel) and SLUG.fullmatch(self.dataset)
+                    and https_origin(self.router))
+
+    def verify(self, supplied: str):
+        return self.can_register and hmac.compare_digest(supplied.encode(), self.secret.encode())
+
+
+def stage_kernel(config: KaggleConfig, directory: Path) -> None:
+    metadata = json.loads((ROOT / "kernel-metadata.json").read_text(encoding="utf-8"))
+    metadata.update(id=config.kernel, dataset_sources=[config.dataset])
+    source = (ROOT / "kernel.py").read_text(encoding="utf-8")
+    public = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset}
+    if source.count("DEPLOYMENT = {}") != 1:
+        raise ValueError("Kernel deployment marker is missing or ambiguous.")
+    (directory / "kernel.py").write_text(source.replace("DEPLOYMENT = {}", f"DEPLOYMENT = {public!r}", 1), encoding="utf-8")
+    (directory / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
+async def push_kernel(config: KaggleConfig) -> None:
+    executable = shutil.which("kaggle")
+    if not executable:
+        raise RuntimeError("Kaggle CLI is not installed on the router.")
+    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "LD_LIBRARY_PATH", "LANG", "SSL_CERT_FILE")
+           if key in os.environ}
+    with tempfile.TemporaryDirectory(prefix="openlens-kaggle-") as temporary:
+        directory = Path(temporary)
+        await asyncio.to_thread(stage_kernel, config, directory)
+        env.update(KAGGLE_API_TOKEN=config.token, KAGGLE_CONFIG_DIR=temporary, HOME=temporary)
+        process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary,
+            env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            if await asyncio.wait_for(process.wait(), 75):
+                raise RuntimeError("Kaggle rejected the kernel push.")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+
+
+@dataclass(frozen=True)
+class Registration:
+    upstream: Upstream
+    lease: str = field(repr=False)
+    started: float = field(default_factory=time.monotonic)
+
+
+class GPU:
+    def __init__(self, config: KaggleConfig):
+        self.config = config
+        self.lock = asyncio.Lock()
+        self.registered: Registration | None = None
+        self.waking_since: float | None = None
+        self.next_push = 0.0
+        self.push_task: asyncio.Task | None = None
+        self.failure = ""
+        self.last_check = 0.0
+        self.last_inference = 0.0
+        self.inflight = 0
+
+    @property
+    def route(self) -> Upstream | None:
+        return self.registered.upstream if self.registered else None
+
+    def status(self, humans: int = 0, *, now: float | None = None) -> dict:
+        now = time.monotonic() if now is None else now
+        waiting = self.waking_since is not None
+        return {"state": "live" if self.registered else "waking" if waiting else "sleeping",
+                "model": GPU_MODEL, "active_model": GPU_MODEL if self.registered else None,
+                "devices": "2× T4" if self.registered else None, "wake_available": self.config.can_wake,
+                "boot_elapsed_sec": int(now - self.waking_since) if waiting else None,
+                "boot_estimate_sec": BOOT_ESTIMATE,
+                "uptime_sec": max(0, int(now - self.registered.started)) if self.registered else None,
+                "idle_remaining_sec": max(0, min(IDLE_TIMEOUT, int(IDLE_TIMEOUT - (now - self.last_inference))))
+                if self.registered and not humans and not self.inflight else None,
+                "retry_after_sec": max(0, int(self.next_push - now + 0.999)), "notice": self.failure or None}
+
+    async def wake(self, *, automatic=False) -> bool:
+        async with self.lock:
+            now = time.monotonic()
+            if (not self.config.can_wake or (automatic and not self.config.auto_wake) or self.registered
+                    or self.waking_since is not None or now < self.next_push or (self.push_task and not self.push_task.done())):
+                return False
+            self.next_push = now + WAKE_COOLDOWN
+            self.waking_since = now
+            self.failure = ""
+            self.push_task = asyncio.create_task(self.push(now))
+            return True
+
+    async def push(self, attempt: float) -> None:
+        try:
+            await push_kernel(self.config)
+        except (OSError, RuntimeError, ValueError, TimeoutError):
+            async with self.lock:
+                if self.waking_since == attempt:
+                    self.waking_since = None
+                    self.failure = "Kaggle could not start. Check the private kernel, Dataset access and quota."
+
+    async def healthy(self, upstream: Upstream) -> bool:
+        try:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5) as client:
+                headers = {"Authorization": "Bearer " + upstream.api_key}
+                response = await client.get(upstream.base_url + "/models", headers=headers)
+                if not response.is_success or not any(isinstance(item, dict) and item.get("id") == GPU_MODEL
+                                                       for item in response.json().get("data", [])):
+                    return False
+                health = await client.get(upstream.base_url.removesuffix("/v1") + "/health", headers=headers)
+                return health.is_success
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+            return False
+
+    async def register(self, url: str, model: str) -> tuple[str, int]:
+        if not TUNNEL.fullmatch(url) or model != GPU_MODEL:
+            return "", 422
+        upstream = Upstream(url + "/v1", model, self.config.secret, relay=True)
+        async with self.lock:
+            if self.registered:
+                return (self.registered.lease, 200) if self.registered.upstream == upstream else ("", 409)
+            if not await self.healthy(upstream):
+                return "", 503
+            now = time.monotonic()
+            self.registered = Registration(upstream, secrets.token_urlsafe(32), now)
+            self.waking_since = None
+            self.last_inference = self.last_check = now
+            self.failure = ""
+            return self.registered.lease, 200
+
+    async def unregister(self, lease: str) -> None:
+        async with self.lock:
+            if self.registered and hmac.compare_digest(lease.encode(), self.registered.lease.encode()):
+                self.registered = None
+                self.next_push = max(self.next_push, time.monotonic() + WAKE_COOLDOWN)
+
+    def route_failed(self, upstream: Upstream) -> None:
+        if self.route is upstream:
+            self.registered = None
+            self.next_push = max(self.next_push, time.monotonic() + WAKE_COOLDOWN)
+            self.failure = "The GPU connection was lost. Fast CPU remains available when ready."
+
+    async def monitor(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            now = time.monotonic()
+            if self.waking_since is not None and now - self.waking_since >= BOOT_DEADLINE:
+                self.waking_since = None
+                self.failure = "The Kaggle kernel did not register before the boot deadline."
+            upstream = self.route
+            if upstream and now - self.last_check >= 20:
+                self.last_check = now
+                if not await self.healthy(upstream):
+                    self.route_failed(upstream)
+
+    async def close(self) -> None:
+        if self.push_task:
+            self.push_task.cancel()
+            await asyncio.gather(self.push_task, return_exceptions=True)

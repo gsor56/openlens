@@ -28,9 +28,10 @@ bash backend/start.sh
 
 The installer uses a user-local uv executable and a Python 3.11 virtual
 environment. It compiles the pinned llama.cpp commit with native CPU tuning and
-weight repacking, using at most two compiler jobs. It provisions the verified
-Qwen3 1.7B Fast and Qwen3 4B Deep weights, installs cloudflared and Playwright
-Chromium, and smoke-tests Chromium. Models are not committed to GitHub.
+weight repacking, using at most two compiler jobs. It provisions the pinned
+Qwen3 1.7B Fast weight, installs cloudflared and Playwright Chromium, and
+smoke-tests Chromium. The 30B GGUF never belongs on Altare. No weights are
+committed to GitHub or downloaded to the workstation for deployment.
 
 For nonroot containers, Chromium libraries are downloaded from the container's
 distribution repositories and extracted under `runtime/sysroot`; `LD_LIBRARY_PATH`
@@ -49,8 +50,8 @@ cloudflared connection. Do not enable this setting with a publicly bound API.
 
 The validated defaults are one decode thread, two batch threads, disabled
 thread polling, a 105% model CPU budget, a single inference slot, 4,096 tokens
-of context and q8 KV caches. Fast uses `--load-mode none`; Deep uses direct I/O
-and is admin-locked by default. Do not change slots or loading modes without
+of context and q8 KV caches. Fast uses `--load-mode none`. The 4B switch API has
+been removed. Do not change slots or loading modes without
 remeasuring memory and throughput. The server writes CPU flags to
 `runtime/logs/cpu.log`. See `docs/STATUS.md` for the direct and public benchmarks.
 
@@ -112,7 +113,26 @@ These paths, `.venv`, `llama.cpp`, `models`, caches and weights belong on the
 server and must be ignored by Git. No chat database is created. The browser
 keeps conversation history in localStorage; API jobs remain temporarily in RAM.
 If the container is stopped or evicted, the shell watchdog cannot restart it;
-only the hosting control plane can do that.
+only the hosting control plane can do that. Resume checks with a real public
+`/health` and a streamed Fast request, not process IDs alone.
+
+## GPU add-on
+
+Prepare the private Dataset and attach it to the kernel before enabling wake.
+The exact environment contract and staging order are in [the README](../README.md#deploy-on-altare-and-kaggle).
+Use a stable Altare URL: the kernel needs the same router to register and check
+idle presence. Workers receive their secret from Kaggle Secrets, not the
+router’s upload. The existing host’s normal bootstrap installs the optional
+Kaggle CLI only when `KAGGLE_API_TOKEN` is set. Resolve missing kernel, Dataset,
+credentials or quota with manual-only wake first. A synthetic fixture does not
+prove CUDA driver compatibility, real two-T4 allocation, or kernel shutdown.
+
+On the Node template, `scripts/altare_ops.py --env <private-env> upload` uploads
+only the runtime allowlist, including the GPU/presence modules and kernel
+template. Run its `verify` action before requesting a restart. Neither action
+changes startup settings or sends a power signal. For a rotating tunnel,
+publish a replacement `config.json` only after verifying health and a real
+browser-origin connection. Keep the previous working runtime available for rollback.
 
 ## References
 
@@ -120,8 +140,9 @@ only the hosting control plane can do that.
 - [Apps and startup](https://docs.altare.gg/altare-api/apps)
 - [Files API](https://docs.altare.gg/altare-api/files)
 - [Node.js image definition](https://github.com/pelican-eggs/yolks/blob/master/nodejs/20/Dockerfile)
-- [Model repository and upstream license](https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF)
+- [30B model repository and upstream license](https://huggingface.co/mradermacher/Qwen3-30B-A3B-abliterated-GGUF)
+- [Kaggle CLI kernel metadata](https://github.com/Kaggle/kaggle-api/blob/main/docs/kernels_metadata.md)
 
 ## Model CPU budget
 
-The user's latest preference is lower normal-chat CPU use. The default runtime now uses `-t 1 -tb 1`, OMP_NUM_THREADS=1 and `backend/cpu_limit.py --percent 85`. The limiter meters Linux `/proc` process CPU time with a small token bucket and SIGSTOP/SIGCONT on its child group. It is not a container-wide hard quota: the API, search libraries, browser and tunnel remain outside it. It may slow generation, and browser work can still raise total CPU above normal-chat observations. MODEL_CPU_PERCENT is clamped to 10–90. Always resume before terminating a paused child. `runtime/status.json` includes cgroup cpu.stat and per-service CPU seconds for measurement.
+The default runtime uses `-t 1 -tb 2 --poll 0 --poll-batch 0`, `OMP_NUM_THREADS=1` and `backend/cpu_limit.py --percent 105`. The limiter meters Linux `/proc` process CPU time with a small token bucket and SIGSTOP/SIGCONT on its child group. It does not cap API, retrieval, or tunnel CPU. `MODEL_CPU_PERCENT` is clamped to 10–105. Always resume before terminating a paused child. `runtime/status.json` includes cgroup CPU and memory observations; an idle sample is not a peak benchmark.

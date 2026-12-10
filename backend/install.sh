@@ -14,7 +14,13 @@ export PLAYWRIGHT_BROWSERS_PATH="$ROOT/runtime/browsers"
 export UV_CACHE_DIR="$ROOT/runtime/uv-cache"
 export CMAKE_BUILD_PARALLEL_LEVEL=2
 LLAMA_REF="${LLAMA_REF:-218c576c89c83293a58d2d6169a93c0ec39c8b1a}"
+install_kaggle() {
+  if [[ -n "${KAGGLE_API_TOKEN:-}" && ! -x .venv/bin/kaggle ]] && ! uv pip install --python .venv/bin/python 'kaggle==2.2.5'; then
+    echo '[OpenLens] Could not install the optional Kaggle CLI. Fast CPU installation will continue.'
+  fi
+}
 if [[ "${1:-}" == --models-only ]]; then
+  install_kaggle
   exec .venv/bin/python -m backend.model_catalog
 fi
 echo "[OpenLens] install started $(date -u +%FT%TZ)"
@@ -30,8 +36,9 @@ if [[ -f backend/requirements.txt ]]; then
   uv pip install --python .venv/bin/python -r backend/requirements.txt cmake
 else
   # Allows deployment to install infrastructure before application files arrive.
-  uv pip install --python .venv/bin/python fastapi uvicorn httpx pydantic ddgs trafilatura playwright cmake
+  uv pip install --python .venv/bin/python fastapi uvicorn 'websockets>=15,<17' httpx pydantic ddgs trafilatura playwright cmake
 fi
+install_kaggle
 if [[ ! -d llama.cpp/.git ]]; then git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git; fi
 git -C llama.cpp fetch --depth 1 origin "$LLAMA_REF"
 git -C llama.cpp checkout --detach FETCH_HEAD

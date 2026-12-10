@@ -7,8 +7,8 @@
     "queue position displayed",
     "settings dialog opens and closes",
     "390px mobile chat has no horizontal overflow",
-    "index.html image links verified",
-    "architecture.html image links verified",
+    " image links verified",
+    "architecture/ image links verified",
     "fresh-user consent required and persisted"
   ],
   "console_errors": [],

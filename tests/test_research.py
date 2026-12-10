@@ -418,8 +418,9 @@ class EvidenceTools(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(page.text), research.EXCERPT_CHARS)
 
     def test_architecture_evidence_keeps_both_topology_and_budget(self):
-        url = research.web_target("https://gsor56.github.io/openlens/architecture.html")
-        document = Path(__file__).resolve().parents[1].joinpath("architecture.html").read_bytes()
+        url = research.web_target("https://gsor56.github.io/openlens/architecture.html?view=overview#topology")
+        self.assertEqual(str(url), "https://gsor56.github.io/openlens/architecture/?view=overview")
+        document = Path(__file__).resolve().parents[1].joinpath("architecture", "index.html").read_bytes()
         question = f"Inspect {url} and summarize the system topology and resource budget"
         page = research.parse_page(url, "text/html", document, "utf-8", question)
         evidence = server.evidence_block({"index": 1, "text": page.text}, compact_chars=1100).text

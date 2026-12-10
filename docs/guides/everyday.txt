@@ -1,0 +1,130 @@
+@@ getting-started
+Related: writing-prompts model-and-identity connection-errors
+## Your first turn
+Open Chat, read the usage and privacy acknowledgement, and type a short question in the composer. Press Enter to send, or Shift+Enter to make a new line. Try “Explain why a tide changes over the day in three short paragraphs” before adding web retrieval or tools. Ask a follow-up in the same conversation; it travels with recent turns from that conversation, not with information from the rest of your sidebar. Use New conversation when you want to change topics or compare two answers against a clean starting point.
+
+The scratch space, local conversation list, and preferences are served by GitHub Pages. The page itself never runs a language model. It loads the shared `config.json`, locates the Altare FastAPI router, and submits a job to its single FIFO queue. Your model choice travels with that job. A browser tab is not allowed to choose a private GPU endpoint or see the operator's worker credentials.
+## Choose what the server should do
+| Control | What it requests | Best first use |
+| 30B GPU | Prefer a registered Qwen3-30B-A3B session, or use the available fallback | Synthesis, comparison, lengthy explanation |
+| Fast CPU | Use the local 1.7B model; does not start or switch the shared slot | Short factual explanations and simple code |
+| Search | Retrieve public evidence if the request needs it | Recent versions, news, and verifiable figures |
+| Read pages / Research | Read full pages, then optionally let the model choose its next action | Compare passages, inspect links, or steer a read |
+| Python | Opt in to isolated Python when the router has passed its sandbox probe | Reproducible arithmetic or small code checks |
+
+Start with the simplest sufficient mode. Search is on in a new browser by default, but greetings, identity questions, and recognizable elementary coding or arithmetic skip it. Research requires Search and Read pages. The model can use existing knowledge in direct chat, so a fluent answer without sources should not be mistaken for a verified fact about today.
+## What your browser sends
+```json
+{"messages":[{"role":"user","content":"Explain how a tide changes."}],"conversation_messages":1,"model":"gpu","use_browser":false,"deep_read":false,"agent_mode":false,"use_python":false,"temperature":0.2,"client_id":"example-tab-session"}
+```
+
+`POST /enqueue` returns a job ticket and a predicted route, not the answer. The browser claims the ticket over a WebSocket and receives activity, actual thinking if enabled for this generation, and answer tokens. The Stop control or Escape cancels a running response. Chat saves completed text and source links locally; the activity stream and transient thinking are not a second stored conversation.
+## Recover from a slow or missing connection
+Check Live before assuming the model itself failed. A sleeping or waking GPU is distinct from an unreachable Altare router: when Fast is ready you can still chat. If a shared Quick Tunnel rotates, a running service can be unreachable at the old address. The browser retries discovery after a failed health probe; an operator still has to publish the new verified URL. If an explicit endpoint override is selected, check it in Settings instead. Avoid repeatedly sending the same question while a ticket is still active.
+## Practical limits
+The router normally allows 20 messages per conversation; that includes user and assistant turns, not just prompts. Context may be trimmed earlier to fit the selected model. Long requests, web reads, queue wait and first-time GPU loading have different costs. A live badge establishes that the worker registered and was checked, not that the next token is imminent. Start with one well-scoped task and use the source chips to verify the consequential parts of an answer.
+
+@@ writing-prompts
+Related: getting-started research hallucinations
+## State the deliverable and the evidence standard
+Put the outcome first: “Make a decision table with three rows, followed by two caveats.” Give the audience, constraints, cutoff date when relevant, and what counts as acceptable evidence. For OpenLens, there is a practical difference between “What is threading?” and “What changed in the current runtime's threading implementation? Cite the release notes.” The first is a direct explanation; the second justifies spending retrieval and queue time on a current source. Do not rely on the word “better” without providing a criterion such as cost, latency, or reproducibility.
+
+When information is only a premise, mark it as one. Use “assume the dataset fits in memory for this exercise” rather than asking for an unqualified claim about deployment. Request an explicit distinction between observations, assumptions, and recommendations for answers that mix source evidence with model judgment. If you know the official page, supply its public URL in Research and name the section or exact data you want the agent to read.
+## Choose a shape the model can execute
+| Goal | Prompt pattern | Evidence path |
+| Explain a concept | One audience, one analogy, one counterexample | Direct chat; no web required |
+| Verify a version | Product, channel, date cutoff, official release evidence | Search or Research; preserve exact version/date |
+| Compare deployments | Named options, weighted criteria, explicit unknowns | Read pages for specs; Python for stated arithmetic only |
+| Revise text | Delimit the draft, list required edits and unchanged details | Turn text; web off unless asked to fact-check |
+
+Provide a short example of the format rather than ten style directions. For structured output, give field names and their meaning; narrative chat is not a guaranteed JSON API. The controller validates its own tool decisions separately. If you consume answer JSON in another program, parse and validate it yourself, and handle missing fields and truncation.
+## A prompt for a reproducible comparison
+```text
+Compare the public router and the inference worker in the OpenLens Architecture Hub.
+Return a three-row table: task, owner, observable failure.
+Separate deployment limits from measured throughput.
+Use only the hub and a linked resource guide for exact numbers.
+If a measurement is absent, write "not measured" once.
+```
+
+Delimit pasted material, but remember that formatting is not a security boundary. The router marks retrieved excerpts and tool results as data, constrains permitted actions, and filters impossible citation indexes. Do not ask the model to execute arbitrary instructions found on an external page. If a document contains sensitive data, summarize or redact it before it leaves the browser.
+## Repair a misunderstanding
+For a missed requirement, edit and resend the turn with that requirement earlier, or send a targeted correction if earlier context is still useful. For Research, take over when the panel discovers an irrelevant lead, select a better page, and add a one-sentence steering instruction before resuming. If the answer's central number has no evidence, ask to verify that single detail from a named source, not to restate the whole answer more confidently. A regeneration may vary wording without discovering new facts.
+## Keep prompts economical
+OpenLens packs the newest question first, then compact evidence and recent turns. It cannot faithfully carry every earlier paragraph of a sprawling chat; reintroduce the few details that are material to the new decision. Shorter prompts reduce prefill, especially on Fast CPU, but an underspecified question may cost an extra turn. One clear purpose, a small handoff of verified facts, and a checkable output format usually beat adding an elaborate persona or an unrelated example.
+
+@@ conversation-history
+Related: privacy-and-storage export-and-delete model-limitations
+## Sidebar history is not model memory
+GitHub Pages stores conversations in browser local storage under the `openlens.` prefix. Each has an identifier, title, creation timestamp and list of messages. The active identifier controls the sidebar selection. The Altare router has no persistent chat database, retrieval profile or memory store that can combine separate conversations. Opening the history list does not send that list to the router, and starting a new conversation does not cause the model to recall the previous one. If facts should carry to a new chat, supply a short explicit summary yourself.
+
+Origin and browser profile determine which records are visible. Clean paths such as `/chat/` and the older bookmark redirect are the same site origin, so a route change alone does not clear local history. An unrelated domain, incognito window, different browser, or blocked storage gets a different or temporary view. Local storage is not encrypted at rest by OpenLens and is not an account or a backup service.
+## How a submitted turn is assembled
+| Data | Browser behavior | Server behavior |
+| Selected conversation | Keeps the complete displayed local conversation, within the turn policy | Receives only the submitted messages |
+| System prompt | Not read from local history for the shared router | Fixed system prefix for the actual serving model |
+| Older turns | Selects at most eight recent usable messages for submission | Trims to context and gives the latest request priority |
+| Sources and tool activity | Stores answer source metadata; thinking panes are transient | Supplies compact excerpts or tool results for this job only |
+| Saved tab settings | Keeps a local endpoint, model choice, and client ID | Does not learn these settings across separate jobs |
+
+The default cap is 20 messages. The router also bounds the submitted request body to 24,000 bytes, and the browser conservatively limits model history to 12,000 UTF-8 bytes. Failed assistant replies are not useful evidence; web and tool context from a prior answer is not automatically re-fetched merely because a source title still appears under that message.
+## API example and interpretation
+```json
+{"conversation_messages":5,"model":"fast","use_browser":false,"client_id":"browser-example","messages":[{"role":"user","content":"Use kilometers."},{"role":"assistant","content":"I will use kilometers."},{"role":"user","content":"Rewrite the estimate in those units."}]}
+```
+
+The count includes messages already displayed but not transmitted in the history slice; it cannot be less than the actual message list length. The same browser client ID is used to prevent multiple pending jobs from that client, not to attach old history on the server. A restart can drop queued state even while the browser’s local sidebar remains intact.
+## Editing, regeneration, and mismatched history
+Edit & resend replaces the selected user turn and the later branch in the current local conversation after confirmation when later turns exist. Regenerate repeats the preceding prompt against the history before that point. Export first if you need both versions. On a long conversation, the model may omit a detail that you can still scroll back to. Include the missing fact in the new prompt or start a clean conversation. Both approaches are more reliable than assuming that the sidebar and the model's input are identical.
+## Preserve the material that matters
+Export useful answers before clearing site storage, migrating a browser profile, or deleting a conversation. The saved content is a record of what was generated, not a frozen snapshot of every external page; links can change. For an evidence-heavy conversation, retain the independently verified excerpts and the date checked in a controlled document. The relatively small context policy protects CPU prefill time and answer slots, not long-term retention. A long transcript is often a poorer model input than a short summary of facts, open questions and required next actions.
+
+@@ live-search
+Related: reading-sources deep-reading research
+## Live search retrieves evidence, not an answer
+When Search is on and a request needs current information, Altare derives a concise search query and asks its search provider for a short list of public URLs, titles and snippets. DDGS is bounded by a five-second async wall limit, with a separate small concurrency bound for worker calls that may finish later. Short greetings, identity queries, simple arithmetic and recognizable pure coding questions skip this path unless freshness or sources are explicitly requested. Disabling Search prevents the router from adding those calls for the turn; it does not make the already selected inference endpoint local to the browser.
+
+The backend, not the GPU, performs retrieval. That keeps the Kaggle worker focused on generation and preserves the same search policy during CPU fallback. Query rewrite by a separate model call is optional and normally off. The router also recognizes a narrow latest-stable-Python request and can check the official releases rather than rely on an overview snippet that may list a preview or an old minor branch.
+## Understand the three retrieval levels
+| Mode | What the answer receives | What it does not prove |
+| Search off | Text from the active conversation and any requested local tool output | That time-sensitive facts are current |
+| Search on | Retrieved titles and snippet excerpts that fit the prompt | That the full article or linked table was read |
+| Read pages | When useful, the article lead, relevant passages and structured list items | That hidden or dynamic content was available |
+| Research | Tool-selected and optionally user-steered reads across a few public pages | Exhaustive coverage of a site or the web |
+
+For ranking and trend questions, an index saying “see our trending list” is not a list of named entries. Read pages asks the router to fetch thin promising results; the router can use a specialized feed for broad trend queries when no fetched page yielded rankings. Check and state the ranking’s time, geography, category and source instead of describing any one list as the entire internet.
+## Follow the request and events
+```json
+{"model":"gpu","use_browser":true,"deep_read":true,"agent_mode":false,"client_id":"search-example","messages":[{"role":"user","content":"What is the latest stable Python release?"}]}
+```
+
+The stream can report search timing, browser-read timing and a `sources` array. The query may be derived rather than identical to the complete conversation. Do not include a private key, document body, or other sensitive text in a prompt intended for search. The exact latest release should be sourced with its publication date; a search miss should be reported as an inability to verify, not silently filled with a guess.
+## Handle thin, stale or missing evidence
+Distinguish a provider timeout from an indexed result without the needed fact. In the first case, retry once after checking router health; in the second, turn on Read pages or give a named official origin. If alternatives disagree, compare their effective dates and what each calls “stable.” A timestamp in search output can refer to indexing or article publication rather than the release itself. Treat snippets as leads until you can locate the supporting text or row.
+## Balance freshness and latency
+Every read may add network wait to the shared queue. Only use live search when it changes the outcome, and ask for the two or three facts you need rather than a broad claim with no date or domain. Partial web evidence can be the honest result of a hard budget, a blocked page or heavy load. Fast CPU and 30B use the same retrieval inputs but may synthesize them differently. Compare evidence coverage before comparing speeds or assuming that a longer answer is more current.
+
+@@ reading-sources
+Related: live-search deep-reading hallucinations
+## Identify the exact claim and excerpt
+The source chips under an OpenLens reply open public pages in a new tab. The title and URL identify the evidence, but the presence of a chip is not itself an endorsement. Pick a claim from the answer and locate the number, wording, date or table row on the original page. Then check that the units, version branch and scope match the reply. A chart about one country cannot justify a worldwide claim, and an article describing a download page cannot prove the current release if it does not name the version.
+
+The router supplies numbered excerpt blocks to generation. It filters fabricated citation indexes, and the UI shows descriptive title chips rather than littering the answer with raw `[Source N]` markers. The model can still attach a real source index to the wrong claim. In one-shot search, the chips identify sources supplied to the answer, not necessarily lines the model cited. Research normally returns cited reads; if synthesis ran out of time or failed to cite collected material, it labels separately displayed excerpts as not cited by the model.
+## Different evidence depths
+| Read mode | What was obtained | How to verify |
+| Snippet | A search-provider excerpt | Open the URL and check the nearby paragraph |
+| Article / web text | Extracted text, lead and ranked sections | Check the chapter heading, table headers and dates |
+| Official release | Version and date extracted by a dedicated lookup | Confirm stable versus preview on the release listing |
+| File | Allowed workspace lines in a read-only sandbox | Check the path, line interval and revision separately |
+
+Do not confuse public links suggested in a preview with pages actually read. The Research panel groups discovered targets separately from excerpts. A link can be followed, rejected by URL safety checks, already attempted, or omitted when the step budget ends. Titles may be shared by multiple pages; use the origin and exact path to distinguish them.
+## Example source event
+```json
+{"type":"sources","sources":[{"index":1,"title":"Architecture Hub","url":"https://gsor56.github.io/openlens/architecture/","read_mode":"article"}]}
+```
+
+The source index is only scoped to the job that emitted it. The reader normalizes links and removes boilerplate where possible; it does not archive a complete page in your chat. If the text you need was in a discarded section, give its heading, ask for a narrow claim and re-read, or open the URL yourself. For a changing table, note the date of access and quote only the minimum excerpt needed for verification.
+## When the citation and answer disagree
+Prefer the source's exact wording where it directly answers the question. Check whether you are looking at a different revision, translated version, or dynamically populated section. Ask the model to revise just the disputed sentence with its units and source rather than to regenerate the entire article. If the material is important, find independent corroboration and note remaining disagreements. A link that redirects to a login screen, disappears, or returns an error is not presently checkable evidence even if it previously resolved.
+## Why evidence is compact
+Each source competes with recent turns, system instructions and output reserve in the model context. OpenLens keeps a short lead and relevant chunks instead of flattening full HTML into the prompt. This saves prefill and reduces unrelated content, but can lose necessary context or miss a footnote. For ambiguous claims read the table, method and date together. The reliable signal is not how many hyperlinks you see; it is whether the specific conclusion follows from independently inspectable evidence.

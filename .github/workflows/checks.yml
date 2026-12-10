@@ -26,10 +26,13 @@ jobs:
         run: python -m pip install -r backend/requirements.txt
       - name: Compile backend and run mock model integration tests
         run: |
-          python -m py_compile backend/server.py
+          python -m py_compile backend/*.py backend/tools/*.py kaggle_gpu/*.py scripts/*.py
+          python scripts/build_topics.py --check
+          python scripts/check_links.py
           python -m unittest discover -s tests -v
       - name: Check shell syntax
-        run: bash -n backend/install.sh backend/start.sh
+        run: |
+          for script in boot.sh backend/install.sh backend/start.sh; do bash -n "$script"; done
       - name: Check JavaScript syntax
         run: |
           while IFS= read -r -d '' file; do

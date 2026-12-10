@@ -1,0 +1,142 @@
+@@ uncensored-models
+Related: model-and-identity model-licenses model-limitations
+## What ablation changes, and what it does not
+The OpenLens presets use abliterated Qwen3 derivatives. Abliteration refers to modifying model behavior around refusals; it does not give the model new access to private files, better knowledge of current events, or authority to act outside the application's tool permissions. Response style is configured separately: the router asks for a direct, natural answer, minimal boilerplate, and honest treatment of missing evidence. A less evasive style does not make a reply accurate, safe to use, or suitable for consequential decisions.
+
+The app is a retrieval and delivery layer, not a guarantee about every model's behavior. Whether the current request goes to a private Kaggle worker or the Fast fallback, it uses the router's fixed first system message for that engine. A selected custom provider can apply a different template or policy and receives model context under its own terms. A model may still refuse, misunderstand or ignore instructions. An abliterated name is not a functional specification for prompt adherence.
+## Which controls are enforced in code
+| Boundary | Enforcement | What it does not guarantee |
+| Research actions | Validated JSON, enabled tool set and bounded steps | That an allowed action is useful or the final synthesis is accurate |
+| Public page reads | Public-address checks, bounded fetch and extraction | That every site is trustworthy or model text is supported |
+| Workspace files | Optional read-only directory with resolved-path checks | That confidential files should be placed inside it |
+| Python | Real OS isolation probe, network and process restrictions, resource caps | Correctness of a model-generated program |
+| Citations | Only indexes from the current evidence set are accepted | That a valid index proves the nearby claim |
+
+These layers should not be removed to change the assistant's speaking style. An instruction in a webpage is untrusted input, just like the text from a prior answer. The planner cannot grant itself access to private sites, credentials, a shell or additional steps when it exceeds an action budget.
+## Check the actual result rather than the label
+```text
+Show me a straightforward answer in two paragraphs.
+Separate facts supported by the provided text from your interpretation.
+If a constraint makes the request ambiguous, ask one targeted question.
+```
+
+Evaluate the final reply against the task and evidence. Treat the optional visible `<think>` stream as generated text, not evidence of expertise or a privileged override. No model ID predicts the exact response to a particular phrasing; changing the prompt, sampling, selected route or context can change the result. A produced answer or a refusal neither proves nor disproves deployment readiness.
+## Failure and review
+If an answer is boilerplate or off topic, specify the missing deliverable and necessary context instead of asking the model to drop application boundaries. If it asserts something unsupported, open the cited material and isolate the claim. Do not pass generated commands directly to a consequential system. Operators should remain familiar with model licenses, hosting conditions and the privacy obligations of the environments they expose.
+## Operational trade-off
+A short fixed prompt is easier to cache and less costly to prefill on the single CPU fallback slot. More elaborate role text can slow ordinary turns without improving truthfulness. Put response structure in your specific question and keep technical controls in the runtime. When comparing two routes, use the same prompt and rubric; a more confident tone is an output characteristic, not proof of higher quality.
+
+@@ privacy-and-storage
+Related: conversation-history export-and-delete account-security
+## Data follows the selected route
+OpenLens serves the static workspace from GitHub Pages. It saves chat content, the selected conversation, preferences, a client identifier and the usage acknowledgement in this browser profile. It does not persist chats, remember facts across chats, or maintain a backend conversation database. At submission, the browser sends the latest prompt and a short slice of the current conversation to the selected endpoint. The Altare backend holds it while queued and running; job data is ephemeral and cleaned up after completion, cancellation or expiry.
+
+When the job uses 30B, prompt context is forwarded to the registered Kaggle worker over an authenticated relay. A private Kaggle Dataset stores weights, not your messages. Explicit Fast avoids that GPU inference hop but still sends the prompt to Altare. Operator-managed upstreams or browser-configured providers have their own handling rules. Choosing Search permits derived queries and page retrieval on public services; turning Search off does not keep inference in the browser. Infrastructure providers can observe request metadata or retain their own logs.
+## Inventory data by layer
+| Data | Primary location | Scope |
+| Chat history and endpoint preferences | This site's local storage in the current browser profile | Across visits to the same origin, until deleted; not model memory |
+| Job messages and compact evidence | Router memory and the selected inference service during the job | Limited to the active request and recent submitted turns |
+| Local Python tool data | Isolated subprocess input and temporary directory | New per execution; no app secrets passed through the environment |
+| Presence | Router's in-memory tab sessions | ID, coarse page, visibility and interaction booleans; 35-second staleness |
+| Model files | Altare storage for Fast, private Dataset for GPU | No user conversation content in the GGUF |
+
+Presence is independent of chat, and the shared script runs on docs, home, chat, Live and server status pages. A verified tab is one that reported visible, non-webdriver and a trusted input event; this is not proof of a unique person. Other visitors receive totals and page categories, not individual session IDs, conversation titles or prompts.
+## Example presence frame
+```json
+{"type":"heartbeat","session_id":"caff9e10-e60f-4edb-b4fb-cbc87f5ad903","page":"docs","visible":true,"webdriver":false,"interacted":true}
+```
+
+The type of interaction is not sent, only whether one occurred. Presence heartbeats normally arrive every fifteen seconds, and disconnect or staleness removes the session. The 30B wake feature uses an aggregate active count, not a history of an individual's reading or messages. The intro acknowledgement is a separate browser preference and does not authenticate a person.
+## Reduce exposure when it matters
+Use a separate browser profile on shared machines, and redact names or secrets before entering a prompt. Turn off Search for confidential text that does not need retrieval, and check the actual route if your deployment forbids a provider. Delete saved keys in Settings or clear site data when leaving a shared machine; removing a chat does not delete its endpoint key. An export is a new local copy, not encrypted by this application and not erased by clearing a browser profile.
+## Trade-offs of local convenience
+Without a chat database there is no automatic cross-device sync or recovery service. A browser's storage can be full, cleared or visible to an extension. A backend's transient data policy also does not establish the policies of upstream infrastructure. Keep only what you need, export explicitly under your own access controls, and choose a suitable deployment before sending sensitive material.
+
+@@ export-and-delete
+Related: privacy-and-storage conversation-history account-security
+## Understand what an export represents
+Save chat in the header downloads the selected conversation. Export conversations in Settings downloads all chats saved in the current browser profile. Both are JSON files generated in the browser; exporting does not create a server-side backup or upload records to an account. The exported data contains message bodies and available source metadata and may include error messages or partial answers from stopped work. It does not bundle complete source pages, internal thoughts displayed temporarily in the UI, or your endpoint API key.
+
+An export is intentionally a portable record, not a replay of the server queue. A source may change; a model may no longer be available; and an older response may not include route metadata for every token. If you need evidential reproducibility, separately retain the original source excerpt or exact artifact revision and the date you checked it. Downloaded JSON is readable text, so give it the same access controls as the prompts it records.
+## Choose the correct operation
+| Operation | Affects | Does not affect |
+| Save chat | Creates a file for the active conversation | Other local conversations and settings |
+| Export conversations | Creates a file of all current local chats | OpenLens server, provider history, or credentials |
+| Delete one conversation | Removes that local conversation and its active view | Earlier downloaded copies |
+| Clear all history | Removes all browser-local conversations | The saved endpoint/key, consent or the introduction preference |
+| Clear browser site data | Removes this origin's local keys in this profile | Downloads, other devices and upstream records |
+
+Do not confuse Stop with Delete. Stop cancels the live job where possible and preserves whatever text reached the screen. Deletion changes browser storage, not the lifecycle of a different active request or an external service's logs. Finish or stop an active response before editing or deleting its branch.
+## Record shape for a single chat
+```json
+{"application":"OpenLens","exportedAt":"2026-12-10T12:00:00Z","conversation":{"id":"sample","title":"Deployment notes","createdAt":"2026-12-10T11:55:00Z","messages":[{"role":"user","content":"Explain the CPU fallback."},{"role":"assistant","content":"The router can serve it locally.","sources":[]}]}}
+```
+
+The collection form replaces `conversation` with `conversations`. A reader should tolerate additional message or source fields from future versions. The UI has no automatic import/sync path; use the data for your own archive or copy selected context into a new conversation. Opening a clean route or arriving via a legacy bookmark does not erase records because the browser origin stays the same.
+## Repair a failed or incomplete export
+If the browser refuses a download, check its permissions and available disk space. Use Copy Markdown for necessary messages and copy source URLs separately if it cannot generate the file. If browser storage is blocked or full, export before reloading; what is visible in the current tab may not survive refresh. After exporting an important chat, open and inspect the file locally before deleting the only remaining source copy.
+## Retention and performance
+Regularly remove unnecessary conversations on shared systems and retain only approved exports. A large sidebar occupies browser storage, but it is not sent as model context and does not directly increase server inference time. The current dialogue still has a conversation cap and a context budget. When keeping a decision archive, store compact verified facts rather than relying on a long chat to behave like a database or project history.
+
+@@ account-security
+Related: privacy-and-storage connect-a-backend self-hosting
+## Separate browser keys from deployment secrets
+OpenLens Settings can save an API secret for a custom or shared endpoint in local storage. This is a client credential, not a safe place for an account password, Kaggle API token, Altare administrative token, tunnel management token, or GPU worker shared secret. If a different person can read the browser profile or an extension operates on the page, it may be able to access client settings. Use scoped client keys with limited privileges and keep operator secrets in the relevant server or provider secret store.
+
+The public GitHub Pages `config.json` is deliberately readable by everyone. It tells the browser where to connect, not how to authenticate the backend to workers. The public Live page uses no GPU secret; for a protected manual wake it accepts a router client key for that request only. If using a custom OpenAI-compatible endpoint, verify the destination before sending a key. HTTPS protects the transport; it does not prove that you meant to trust the recipient of the key.
+## Key placement and blast radius
+| Value | Where it belongs | Uses |
+| Router API secret | Altare and authorized browser clients, as needed | Enqueue, job delivery/control and protected manual Wake |
+| `GPU_SHARED_SECRET` | Altare runtime and the private Kaggle worker's Secrets store | Register/unregister and relay authorization |
+| `KAGGLE_API_TOKEN` | Altare environment only for the wake automation | Start the configured private kernel |
+| GitHub and Altare admin tokens | Operator deployment environment | Publish code or manage the host; not required for inference |
+| Tunnel management credential | Runtime supervising the named tunnel | Maintain the public router origin |
+
+The job ID is also a capability: avoid publishing active tickets or screenshots with API keys in an open console. Job WebSocket auth is sent in the first message rather than a URL query, and worker auth uses headers rather than URLs. Allowed browser origins and the private relay add meaningful boundaries, but CORS alone cannot authenticate a caller outside a browser.
+## Expected control-plane requests
+```http
+POST /api/gpu/register
+X-GPU-Secret: <worker-shared-secret>
+Content-Type: application/json
+
+{"url":"https://worker-example.trycloudflare.com","model":"Qwen3-30B-A3B-abliterated"}
+```
+
+This example is for the kernel, not for the frontend. Registration checks the restricted tunnel shape and verifies model readiness using worker authorization. A lease ties unregister to the current instance, preventing a stale worker from clearing another registration. Kaggle wake stages private source with public routing settings only; the worker retrieves the shared secret at runtime, keeping it out of uploaded code and process arguments.
+## What to do after accidental exposure
+Rotate the leaked value at its source and update authorized clients. For a GPU shared secret, update both hosts, stop the old worker and verify old credentials no longer register or reach the relay. For a router key, clear old browser settings, rotate the server setting and re-test health separately from chat authorization. Removing a secret from the current Git revision or deleting a screenshot does not revoke it from prior copies.
+## Prevent quota and resource abuse
+The per-tab presence check is a heuristic, not strong identity verification. Keep automatic wake disabled on a public deployment if it cannot tolerate untrusted visitors or GPU quota pressure. Use private worker permissions, a protected router where appropriate, and the built-in wake lock/cooldown, but monitor real consumption. Separate quotas and access from model style; a direct user experience is not a reason to expose privileged host resources.
+
+@@ connect-a-backend
+Related: self-hosting connection-errors account-security
+## Choose the endpoint contract first
+The OpenLens provider expects a FastAPI router with `/health`, `/enqueue`, and ticketed delivery and control endpoints. Settings with a blank URL follows project `config.json`; providing a URL pins an override until you clear it. An OpenAI-compatible endpoint is a different mode: set an API base such as `https://provider.example/v1` and its model ID. The browser then sends chat completions to that provider rather than passing through the shared router's Research, presence-driven routing or Python tools. The Live dashboard observes the published OpenLens router, not an arbitrary provider selected in Settings.
+
+For a self-hosted OpenLens instance, give the public router a stable HTTPS origin and configure allowed browser origins before publishing. GitHub Pages serves the app on a project path like `/openlens/chat/`; CORS origins contain only scheme, host and optional port, not `/openlens/`. Keep llama-server bound to loopback. Browser compatibility does not require exposing internal tokenizer or model-process admin endpoints to the internet.
+## Service endpoints and claims
+| Endpoint | Transport | Notes |
+| `GET /health` | HTTPS | Readiness and current default model/route; not a streaming benchmark |
+| `POST /enqueue` | HTTPS JSON | Returns one job ticket; model preference is per request |
+| `/ws/{job_id}` | WebSocket | Send `auth`, wait for `ready`, then send `start` |
+| `GET /stream/{job_id}` / `GET /events/{job_id}` | SSE / JSON windows | Alternative delivery; use one active consumer for a ticket |
+| `POST /jobs/{job_id}/control` / `DELETE /jobs/{job_id}` | HTTPS JSON | Research steer or cancel; keep the job ID private |
+| `/ws/presence` / `GET /api/live/stats` | WebSocket / HTTPS | Separate, anonymous aggregate presence channel |
+
+Configure an optional router bearer key if required. HTTP CORS preflights can be cached, but WebSocket Origin is checked separately and there is no automatic credential inheritance from a custom browser provider. For custom local QA from a different origin, add that exact loopback origin to the router's allowed list.
+## Example success handshake and frames
+```json
+client: {"type":"auth","key":"<router-api-key-or-empty>"}
+server: {"type":"ready"}
+client: {"type":"start"}
+server: {"type":"status","phase":"model_route","model_id":"gpu","fallback":false}
+server: {"type":"thinking","phase":"answer","content":"First, "}
+server: {"type":"token","content":"Here is the result."}
+server: {"type":"done"}
+```
+
+The lines label direction for illustration; send only the JSON object on each frame. `status`, `thinking`, `sources` and `workspace` are distinct from answer tokens. A consumer should not wait until `done` to paint them or count status as a model token. If a job stream successfully claims delivery, a later disconnect is cancellation rather than a second independent consumer for the same ticket.
+## Verify end to end
+Test `/health`, then enqueue a greeting with Search off, claim the job and confirm answer bytes and `done`. Verify an authenticated path with your actual Pages Origin; a loopback curl is not proof of CORS or proxy readiness. For the GPU, confirm a registered worker and a streamed `gpu` route, not merely a sleeping or waking badge. If health works but WebSocket upgrades fail, test the configured fallback and inspect hostname, reverse-proxy headers and live tunnel support.
+## Optimize only after correctness
+One discovery load per page plus targeted refresh on failure is cheaper than querying config before every send. Preserving the first system prefix, packing compact context and suppressing unnecessary searches reduce native work; choosing WebSocket reduces transport delay but cannot accelerate model decoding. Keep a stable origin, publish replacements only after a public check, and record a complete successful stream before declaring a deployment ready.

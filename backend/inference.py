@@ -13,6 +13,7 @@ ASSISTANT = "<|im_start|>assistant\n"
 THINK_OPEN = "<think>\n"
 THINK_CLOSE = "\n</think>\n\n"
 STOP = ["<|im_end|>", "<|endoftext|>"]
+GPU_SERVER_THINK_BUDGET = 128
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class Upstream:
     base_url: str
     model: str
     api_key: str = field(repr=False, default="")
+    relay: bool = False
 
     @classmethod
     def from_env(cls) -> Upstream | None:
@@ -126,6 +128,43 @@ async def completion(client: httpx.AsyncClient, base_url: str, prompt: str, *, t
             yield kind, delta
 
 
+async def relay_frames(upstream: Upstream, body: dict, headers: dict):
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
+
+    class DirectSocket(connect):
+        def process_redirect(self, exc):
+            return exc
+
+    url = "wss://" + upstream.base_url.removeprefix("https://").removesuffix("/v1") + "/inference"
+    try:
+        async with DirectSocket(url, additional_headers=headers, proxy=None, compression=None, open_timeout=6,
+                                close_timeout=1, max_size=65_536, max_queue=8) as socket:
+            await socket.send(json.dumps(body, ensure_ascii=False, separators=(",", ":")))
+            async for frame in socket:
+                yield frame
+    except (OSError, TimeoutError, WebSocketException):
+        raise httpx.RequestError("GPU relay is unavailable") from None
+
+
+async def upstream_frames(client: httpx.AsyncClient, upstream: Upstream, body: dict, headers: dict):
+    if upstream.relay:
+        async with aclosing(relay_frames(upstream, body, {"Authorization": headers["Authorization"]})) as frames:
+            async for frame in frames:
+                yield frame
+        return
+    for _ in range(2):
+        async with client.stream("POST", f"{upstream.base_url}/chat/completions", json=body, headers=headers,
+                                 follow_redirects=False, timeout=httpx.Timeout(300, connect=5)) as response:
+            if response.status_code in {400, 422} and body.pop("response_format", None) is not None:
+                continue
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if line.startswith("data:"):
+                    yield line[5:].strip()
+        break
+
+
 async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, messages: list[dict], *,
                               thought_tokens: int, answer_tokens: int, temperature: float, schema: dict | None = None):
     options = sampling(thought_tokens, temperature)
@@ -134,46 +173,41 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
         headers["Authorization"] = f"Bearer {upstream.api_key}"
     body = {"model": upstream.model, "messages": messages, "stream": True,
             "max_tokens": thought_tokens + answer_tokens, "temperature": options["temperature"], "top_p": options["top_p"]}
+    if upstream.relay:
+        body.update(options, chat_template_kwargs={"enable_thinking": bool(thought_tokens)},
+                    max_tokens=(GPU_SERVER_THINK_BUDGET if thought_tokens else 0) + answer_tokens, cache_prompt=True)
     if schema is not None:
         latest = dict(messages[-1])
         latest["content"] += "\nReturn exactly one JSON object, with no code fence or other text: " + json.dumps(schema, separators=(",", ":"))
         body["messages"] = [*messages[:-1], latest]
-        body["response_format"] = {"type": "json_object"}
+        body["response_format"] = ({"type": "json_object", "schema": schema} if upstream.relay
+                                   else {"type": "json_object"})
     parser = TaggedThought()
     finished = False
-    for _ in range(2 if schema is not None else 1):
-        async with client.stream("POST", f"{upstream.base_url}/chat/completions", json=body, headers=headers,
-                                 follow_redirects=False, timeout=httpx.Timeout(300, connect=5)) as response:
-            if response.status_code in {400, 422} and body.pop("response_format", None) is not None:
+    async with aclosing(upstream_frames(client, upstream, body, headers)) as frames:
+        async for data in frames:
+            if data == "[DONE]":
+                finished = True
+                break
+            event = json.loads(data)
+            if event.get("error"):
+                raise RuntimeError("Upstream generation failed")
+            choices = event.get("choices") or []
+            if not choices:
                 continue
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    finished = True
-                    break
-                event = json.loads(data)
-                if event.get("error"):
-                    raise RuntimeError("Upstream generation failed")
-                choices = event.get("choices") or []
-                if not choices:
-                    continue
-                choice = choices[0]
-                delta = choice.get("delta") or {}
-                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                if thought_tokens and isinstance(reasoning, str) and reasoning:
-                    yield "thinking", reasoning
-                text = delta.get("content")
-                if isinstance(text, str) and text:
-                    for kind, part in parser.feed(text):
-                        if kind == "content" or thought_tokens:
-                            yield kind, part
-                if choice.get("finish_reason") is not None:
-                    finished = True
-                    break
-        break
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+            if thought_tokens and isinstance(reasoning, str) and reasoning:
+                yield "thinking", reasoning
+            text = delta.get("content")
+            if isinstance(text, str) and text:
+                for kind, part in parser.feed(text):
+                    if kind == "content" or thought_tokens:
+                        yield kind, part
+            if choice.get("finish_reason") is not None:
+                finished = True
+                break
     if not finished:
         raise RuntimeError("Upstream stream ended without completion")
     for kind, part in parser.feed("", final=True):

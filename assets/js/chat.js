@@ -8,29 +8,31 @@
  let settings=read('settings', {provider:'openlens',endpoint:'',apiKey:'',model:''}), chats=read('chats',[]), activeId=read('active',null), busy=false, controller=null, discovery=[], healthTimer, pendingTicket=null, stopRequested=false, cancelResult=null;
  let activeRequest=null, researchView=null;
  let discoveryReady=false, checkingHealth=false;
- let modelHealth=null, modelConnection=null, switchRequest=null;
+ let modelHealth=null, modelConnection=null, presenceState=null, editing=null, stickToBottom=true;
+ let modelChoice=read('model-choice','gpu')==='fast'?'fast':'gpu';
  const modelPicker=$('#model-switcher'), modelTrigger=$('#model-preset'), modelMenu=$('#model-menu');
- const modelOptions=[...modelMenu.querySelectorAll('[data-model]')], modelLabels={fast:'Fast',smart:'Deep'};
+ const modelOptions=[...modelMenu.querySelectorAll('[data-model]')], modelLabels={fast:'Fast CPU',gpu:'30B GPU'};
+ const scrollBox=$('#messages-scroll'), jump=$('#jump-bottom'), introEvent='openlens:chat-state', presence=window.OpenLensPresence;
  const DEFAULT_CONVERSATION_MESSAGES=20;
  let conversationLimit=DEFAULT_CONVERSATION_MESSAGES, stopPromise=null;
  const conversationNotice=document.createElement('p'), limitLabel=document.createElement('span'), freshChat=document.createElement('button');
  conversationNotice.className='conversation-limit';conversationNotice.hidden=true;conversationNotice.setAttribute('role','status');
  freshChat.type='button';freshChat.textContent='Start a new conversation';freshChat.addEventListener('click',newChat);
  conversationNotice.append(limitLabel,freshChat);$('#composer').before(conversationNotice);
- const thoughtPanels=new WeakMap(), liveMarkdown=new WeakMap();
+ const thoughtPanels=new WeakMap(), liveMarkdown=new WeakMap(), activityPanels=new WeakMap();
  if(!Array.isArray(chats))chats=[];if(settings.endpointOverride===undefined){settings.endpointOverride=settings.provider==='openai'||Boolean(settings.endpoint&&!/\.trycloudflare\.com(?:[/:]|$)/i.test(settings.endpoint));}
  let clientId=read('client',null); if(!clientId){clientId=id();write('client',clientId);}
  function toast(text){$('#toast').textContent=text;$('#toast').hidden=false;setTimeout(()=>$('#toast').hidden=true,4000);}
  function current(){return chats.find(c=>c.id===activeId);}
  function save(){write('chats',chats);write('active',activeId);renderHistory();}
- function newChat(){if(busy){toast('Finish or stop the current response first.');return;}activeId=null;clearResearch();save();render();$('#workspace').classList.remove('sidebar-open');$('#prompt').focus();}
+ function newChat(){if(busy){toast('Finish or stop the current response first.');return;}activeId=null;cancelEdit();clearResearch();save();render(true);$('#workspace').classList.remove('sidebar-open');$('#prompt').focus();}
  function deleteChat(chatId){
   if(busy&&chatId===activeId)return toast('Stop the current response before deleting this conversation.');
   const chat=chats.find(c=>c.id===chatId);if(!chat)return;
   if(!confirm('Delete "'+(chat.title||'New conversation')+'" from this browser? This cannot be undone.'))return;
   const deletingActive=chatId===activeId;
   chats=chats.filter(c=>c.id!==chatId);
-  if(deletingActive){activeId=null;clearResearch();}
+  if(deletingActive){activeId=null;cancelEdit();clearResearch();}
   save();if(deletingActive){render();$('#prompt').focus();}
   toast('Conversation deleted.');
  }
@@ -41,7 +43,7 @@
    const row=document.createElement('div');row.className='history-row'+(chat.id===activeId?' active':'');
    const b=document.createElement('button');b.type='button';b.className='history-item'+(chat.id===activeId?' active':'');b.textContent=chat.title||'New conversation';
    if(chat.id===activeId)b.setAttribute('aria-current','true');
-   b.addEventListener('click',()=>{if(busy)return toast('Finish or stop the current response first.');if(activeId!==chat.id)clearResearch();activeId=chat.id;write('active',activeId);render();renderHistory();$('#workspace').classList.remove('sidebar-open');});
+   b.addEventListener('click',()=>{if(busy)return toast('Finish or stop the current response first.');if(activeId!==chat.id){clearResearch();cancelEdit();}activeId=chat.id;write('active',activeId);render(true);renderHistory();$('#workspace').classList.remove('sidebar-open');});
    const remove=document.createElement('button');remove.type='button';remove.className='history-delete';remove.setAttribute('aria-label','Delete conversation: '+(chat.title||'New conversation'));remove.title='Delete conversation';
    remove.innerHTML='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>';
    remove.addEventListener('click',()=>deleteChat(chat.id));row.append(b,remove);list.append(row);
@@ -58,10 +60,12 @@
   const blocks=node.matches?.('pre')?[node]:node.querySelectorAll('pre');
   for(const pre of blocks){
    const code=pre.querySelector('code');
+   const language=[...(code?.classList||[])].find(name=>name.startsWith('language-'))?.slice(9)||'Plain text';
    if(code&&window.hljs){try{hljs.highlightElement(code);}catch{}}
+   const label=document.createElement('span');label.className='code-language';label.textContent=language;
    const button=document.createElement('button');button.type='button';button.className='copy-code';button.textContent='Copy code';
    button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code?.textContent||pre.textContent);button.textContent='Copied ✓';setTimeout(()=>button.textContent='Copy code',1600);}catch{toast('Select the code to copy it.');}});
-   pre.append(button);
+   pre.prepend(label);pre.append(button);
   }
  }
  function richText(node,text,live=false){
@@ -82,11 +86,32 @@
   while(node.childNodes.length>next.length)node.lastChild.remove();
   liveMarkdown.set(node,next);
  }
- function messageElement(message){
+ function messageActions(message,index){
+  const actions=document.createElement('div');actions.className='message-actions';
+  const button=(label,invoke,requiresIdle=false)=>{
+   const control=document.createElement('button');control.type='button';control.textContent=label;
+   control.disabled=requiresIdle&&busy;control.addEventListener('click',()=>invoke(control));actions.append(control);
+  };
+  button('Copy Markdown',async control=>{try{await navigator.clipboard.writeText(message.content);control.textContent='Copied';setTimeout(()=>control.textContent='Copy Markdown',1500);}catch{toast('Clipboard unavailable. Select the message to copy it.');}});
+  if(message.role==='user')button('Edit & resend',()=>beginEdit(index),true);
+  else if(current()?.messages[index-1]?.role==='user')button('Regenerate',()=>{
+   const parent=current()?.messages[index-1];if(!busy&&parent&&confirmReplace(index-1))send(parent.content,index-1);
+  },true);
+  return actions;
+ }
+ function confirmReplace(index){return index>=(current()?.messages.length||0)-2||confirm('Replace this message and all later turns in this conversation?');}
+ function beginEdit(index){
+  if(busy)return;
+  const message=current()?.messages[index];if(message?.role!=='user')return;
+  editing={chat:activeId,index};$('#edit-notice').hidden=false;$('#prompt').value=message.content;updateComposer();$('#prompt').focus();
+ }
+ function cancelEdit(clear=true){if(clear&&editing)$('#prompt').value='';editing=null;$('#edit-notice').hidden=true;}
+ function messageElement(message,index){
   const article=document.createElement('article');article.className='message '+message.role;
-  if(message.role==='user'){const bubble=document.createElement('div');bubble.className='user-bubble';bubble.textContent=message.content;article.append(bubble);return article;}
+  if(message.role==='user'){const bubble=document.createElement('div');bubble.className='user-bubble';bubble.textContent=message.content;article.append(bubble,messageActions(message,index));return article;}
   const label=document.createElement('div');label.className='assistant-label';label.innerHTML='<button type="button" class="brandmark assistant-orbit" aria-label="Pulse OpenLens dot"><span class="orbit-core" aria-hidden="true"></span></button> OpenLens ';article.append(label);
-   const thoughts=thoughtPanels.get(message);if(thoughts)article.append(thoughts.panel);
+  const thoughts=thoughtPanels.get(message);if(thoughts)article.append(thoughts.panel);
+  const activity=activityPanels.get(message);if(activity)article.append(activity.panel);
   const content=document.createElement('div');content.className='message-content';richText(content,answerText(message.content));article.append(content);
   if(message.sources?.length){
    const sources=document.createElement('div');sources.className='sources';
@@ -101,18 +126,25 @@
    if(sources.childElementCount)article.append(sources);
   }
   if(message.error){const error=document.createElement('div');error.className='message-error';error.textContent=message.error;article.append(error);}
+  if(message.content||message.error)article.append(messageActions(message,index));
   return article;
  }
- function render(scroll=false){const chat=current();$('.chat-main').classList.toggle('is-empty',!chat?.messages.length);$('#welcome').hidden=Boolean(chat?.messages.length);const orbit=busy?$('#messages .assistant:last-child .assistant-orbit'):null;$('#messages').replaceChildren(...(chat?.messages||[]).map(messageElement));const nextOrbit=$('#messages .assistant:last-child .assistant-orbit');if(orbit&&nextOrbit)nextOrbit.replaceWith(orbit);if(scroll)$('#messages-scroll').scrollTop=$('#messages-scroll').scrollHeight;updateComposer();}
+ function scrollDown(){stickToBottom=true;scrollBox.scrollTop=scrollBox.scrollHeight;jump.hidden=true;}
+ scrollBox.addEventListener('scroll',()=>{stickToBottom=scrollBox.scrollHeight-scrollBox.scrollTop-scrollBox.clientHeight<55;jump.hidden=stickToBottom||!current()?.messages.length;},{passive:true});
+ scrollBox.addEventListener('wheel',event=>{if(event.deltaY<0&&scrollBox.scrollTop>0){stickToBottom=false;jump.hidden=false;}},{passive:true});
+ jump.addEventListener('click',scrollDown);
+ function render(scroll=false){const chat=current(),empty=!chat?.messages.length;$('.chat-main').classList.toggle('is-empty',empty);$('#welcome').hidden=!empty;const orbit=busy?$('#messages .assistant:last-child .assistant-orbit'):null;$('#messages').replaceChildren(...(chat?.messages||[]).map(messageElement));const nextOrbit=$('#messages .assistant:last-child .assistant-orbit');if(orbit&&nextOrbit)nextOrbit.replaceWith(orbit);if(scroll)scrollDown();if(empty)jump.hidden=true;document.dispatchEvent(new CustomEvent(introEvent,{detail:{empty}}));updateComposer();}
  function researchAvailable(){return settings.provider==='openlens'&&$('#web-toggle').checked&&$('#deep-toggle').checked;}
  function updateToggles(){
   const alternate=settings.provider!=='openlens';
   $('#web-toggle').disabled=busy||alternate;$('#deep-toggle').disabled=busy||alternate||!$('#web-toggle').checked;
   $('#research-option').hidden=!researchAvailable();$('#research-toggle').disabled=busy||!researchAvailable();
+  $('#python-option').hidden=alternate||modelState()?.python_tool!==true;
+  $('#python-toggle').disabled=busy||$('#python-option').hidden;
   if(!researchAvailable())$('#research-toggle').checked=false;
   renderModelControls();
  }
- function setBusy(value){busy=value;$('.chat-main').classList.toggle('is-writing',value);$('#prompt').required=!value;$('#send-button').innerHTML=value?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';$('#send-button').setAttribute('aria-label',value?'Stop response':'Send message');$('#new-chat').disabled=value;$('#settings-button').disabled=value;$('#header-settings').disabled=value;updateToggles();updateComposer();}
+ function setBusy(value){busy=value;$('.chat-main').classList.toggle('is-writing',value);$('#prompt').required=!value;$('#send-button').innerHTML=value?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';$('#send-button').setAttribute('aria-label',value?'Stop generating':'Send message');$('#send-button').title=value?'Stop generating (Esc)':'Send message';$('#new-chat').disabled=value;$('#settings-button').disabled=value;$('#header-settings').disabled=value;$('#launch-replay').disabled=value;updateToggles();updateComposer();}
  function queue(position,eta,heavy=true){$('#queue-banner').hidden=false;$('#queue-text').textContent=(heavy?'Server under heavy load — ':'Waiting for your turn — ')+'you are #'+position+' in queue (~'+Math.max(0,Math.round(eta||0))+'s wait)';}
  function status(text){$('#queue-banner').hidden=false;$('#queue-text').textContent=text;}
  function headers(){return settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{};}
@@ -140,9 +172,11 @@
   const label=event.phase==='planning'&&Number.isInteger(event.step)?'Step '+event.step:'Answer';
   let thoughts=thoughtPanels.get(answer);
   if(!thoughts){
-   const panel=document.createElement('details');panel.className='research-notes';
-   const summary=document.createElement('summary');summary.textContent='Thought process';
-   panel.append(summary);thoughts={panel,sections:new Map()};thoughtPanels.set(answer,thoughts);
+   const panel=document.createElement('details');panel.className='research-notes thinking-pill';panel.open=true;
+   const summary=document.createElement('summary');
+   panel.append(summary);thoughts={panel,summary,sections:new Map(),started:performance.now(),elapsed:null};thoughtPanels.set(answer,thoughts);
+   const tick=()=>summary.textContent=`Thinking… ${((performance.now()-thoughts.started)/1000).toFixed(1)}s`;
+   tick();thoughts.timer=setInterval(tick,160);
    $('#messages .assistant:last-child .assistant-label')?.after(panel);
   }
   const sections=thoughts.sections;
@@ -157,6 +191,25 @@
    $('#research-think-phase').textContent='· '+label;
    const live=$('#research-think-text');live.textContent=text.textContent;live.scrollTop=live.scrollHeight;
    $('#research-think').hidden=false;
+  }
+ }
+ function endThinking(answer){
+  const thoughts=thoughtPanels.get(answer);if(!thoughts||thoughts.elapsed!==null)return;
+  clearInterval(thoughts.timer);thoughts.elapsed=((performance.now()-thoughts.started)/1000).toFixed(1);
+  thoughts.summary.textContent=`Show thinking · Thought for ${thoughts.elapsed}s`;thoughts.panel.open=false;
+ }
+ function recordActivity(answer,label,detail=label){
+  if(!label)return;
+  let activity=activityPanels.get(answer);
+  if(!activity){
+   const panel=document.createElement('details'), summary=document.createElement('summary'), list=document.createElement('ul');
+   panel.className='tool-activity';panel.append(summary,list);activity={panel,summary,list};activityPanels.set(answer,activity);
+   $('#messages .assistant:last-child .message-content')?.before(panel);
+  }
+  activity.summary.textContent=label;
+  if(activity.list.lastElementChild?.textContent!==detail){
+   const item=document.createElement('li');item.textContent=detail.slice(0,2000);activity.list.append(item);
+   if(activity.list.childElementCount>14)activity.list.firstElementChild.remove();
   }
  }
  function recordPreview(event){
@@ -177,8 +230,8 @@
   link.hidden=!url;if(url)link.href=url;else link.removeAttribute('href');
   const lines=$('#research-preview-lines');lines.hidden=preview?.kind!=='file'||!preview?.text;
   lines.textContent=lines.hidden?'':`Lines ${preview.start_line}–${preview.end_line}`;
-  const text=$('#research-preview-text');text.hidden=!preview||!['page','file'].includes(preview.kind);
-  text.textContent=text.hidden?'':preview.text||'No readable excerpt from this result.';text.scrollTop=0;
+  const text=$('#research-preview-text');text.hidden=!preview||!['page','file','python'].includes(preview.kind);
+  text.textContent=text.hidden?'':preview.text||preview.excerpt||'No readable excerpt from this result.';text.scrollTop=0;
   const list=$('#research-preview-targets');list.replaceChildren();
   for(const target of preview?.targets||[]){
    const item=document.createElement('li'), targetUrl=target.kind==='page'&&safeUrl(target.location);
@@ -290,11 +343,11 @@
   else if(pendingTicket)await stopTicket();
   else status('Waiting for a job ticket so the server can cancel it…');
  }
- async function send(text){
+ async function send(text,revision=editing?.chat===activeId?editing.index:null){
   if(busy||!text.trim())return;
    if(modelUnavailable())return toast('The shared model is not ready yet.');
   const question=text.trim();
-  if(atConversationLimit())return toast('Conversation limit reached. Start a new conversation.');
+  if(atConversationLimit(revision))return toast('Conversation limit reached. Start a new conversation.');
   if(Array.from(question).length>4000||new TextEncoder().encode(question).length>12000)return toast('Please shorten your message to 4,000 characters and 12,000 UTF-8 bytes or fewer.');
   if(!localStorage.getItem(CONSENT)){$('#terms-modal').showModal();return;}
   const connection={base:base(),provider:settings.provider,model:settings.model,headers:headers()};
@@ -304,6 +357,12 @@
   clearResearch();
   let chat=current();
   if(!chat){chat={id:id(),title:question.slice(0,48),messages:[],createdAt:new Date().toISOString()};chats.push(chat);activeId=chat.id;}
+  if(revision!==null){
+   if(chat.messages[revision]?.role!=='user')return;
+   if(editing&&!confirmReplace(revision))return;
+   chat.messages.splice(revision);if(!revision)chat.title=question.slice(0,48);
+  }
+  cancelEdit(false);
   chat.messages.push({role:'user',content:question});
   const recent=chat.messages.filter((message,index,all)=>message.content&&!message.error&&!(message.role==='user'&&all[index+1]?.role==='assistant'&&all[index+1]?.error)).slice(-8);
   const history=[];let historyBytes=0;
@@ -313,27 +372,32 @@
   }
   const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);
   $('#prompt').value='';$('#prompt').style.height='auto';setBusy(true);save();render(true);
-  const liveText=$('#messages .assistant:last-child .message-content'), scroll=$('#messages-scroll');
+  const liveText=$('#messages .assistant:last-child .message-content');
   let frame=null;
   const paintAnswer=()=>{
    frame=null;
-   const nearBottom=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<80;
    richText(liveText,answerText(answer.content),true);
-   if(nearBottom)scroll.scrollTop=scroll.scrollHeight;
+   if(stickToBottom)scrollDown();
   };
   activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;stopPromise=null;
   let gotDone=false;status('Connecting to your server…');
   const update=event=>{
    if(event.type==='queue'&&event.position>0)queue(event.position,event.eta_sec,event.heavy_load);
-   if(event.type==='status'){status(event.message);if(event.phase==='agent'||event.phase==='agent_decision')logResearch(event.message,event.step);}
+   if(event.type==='status'){
+    status(event.message);
+    if(event.phase==='agent'||event.phase==='agent_decision')logResearch(event.message,event.step);
+    if(event.phase==='model_route'){if(event.fallback)recordActivity(answer,event.gpu_state==='waking'?'Waking 30B GPU…':'Fast fallback',event.message);}
+    else if(/searching|reading |opening |running python|thinking about|scanning sections/i.test(event.message||''))recordActivity(answer,event.message);
+   }
    if(event.type==='control'&&researchView){
     researchView.state=event.state;researchView.revision++;researchView.webClosed=Boolean(event.web_closed);researchView.error='';renderResearchControls();
    }
    if(event.type==='workspace'&&researchView)recordPreview(event);
+   if(event.type==='workspace'&&event.kind==='python')recordActivity(answer,event.title,event.excerpt||event.text||event.title);
    if(event.type==='thinking')addThinking(answer,event);
    if(event.type==='sources')answer.sources=event.sources||[];
    if(event.type==='token'){
-    if(!answer.content)status('OpenLens is writing…');
+    if(!answer.content){endThinking(answer);status('OpenLens is writing…');}
     answer.content+=event.content||'';
     if(frame===null)frame=requestAnimationFrame(paintAnswer);
    }
@@ -346,11 +410,13 @@
     const response=await request(connection.base+'/chat/completions',{method:'POST',headers:connection.headers,signal:controller.signal,body:JSON.stringify({model:connection.model||undefined,messages:history,temperature:.2,stream:true})});
     await consumeSSE(response,event=>{
      if(event.type==='done'){gotDone=true;return;}
-     const token=event.choices?.[0]?.delta?.content;if(token)update({type:'token',content:token});
+     const delta=event.choices?.[0]?.delta;
+     if(delta?.reasoning_content)update({type:'thinking',content:delta.reasoning_content});
+     if(delta?.content)update({type:'token',content:delta.content});
      if(event.choices?.[0]?.finish_reason)gotDone=true;if(event.error)throw new Error(event.error.message||'Provider error');
     });
    }else{
-    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,temperature:.2,client_id:clientId})});
+    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,model:modelChoice,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
     const ticket=await response.json();if(!ticket.job_id)throw new Error('Backend did not return a job ID.');pendingTicket=ticket.job_id;
     if(stopRequested){await stopTicket();throw new DOMException('Stopped','AbortError');}
     if(agentMode&&typeof ticket.agent_mode!=='boolean'){
@@ -383,19 +449,13 @@
   }
   finally{
    if(frame!==null)cancelAnimationFrame(frame);
+   endThinking(answer);
    if(researchView){researchView.state=answer.error?(stopRequested?'stopped':'failed'):'complete';researchView.error='';if(answer.error)logResearch(answer.error);}
    setBusy(false);$('#queue-banner').hidden=true;controller=null;pendingTicket=null;activeRequest=null;stopPromise=null;
-   renderResearchControls();save();render(true);checkHealth();
+   renderResearchControls();save();render(stickToBottom);checkHealth();
   }
  }
- async function loadDiscovery(){
-  const response=await fetch('config.json',{cache:'no-store',signal:AbortSignal.timeout(4500)});
-  if(!response.ok)throw new Error('Server discovery is unavailable.');
-  const config=await response.json();
-  const entries=Array.isArray(config.endpoints)&&config.endpoints.length?config.endpoints:[config.endpoint||config.backend_url||config.url];
-  const endpoints=entries.map(entry=>safeUrl(typeof entry==='string'?entry:entry?.url)?.replace(/\/+$/,''));
-  discovery=[...new Set(endpoints.filter(Boolean))];
- }
+ async function loadDiscovery(refresh=false){discovery=await presence.discover(refresh);}
  async function probeHealth(endpoint,key='',timeout=7000){
   try{
    const response=await fetch(endpoint+'/health',{headers:key?{Authorization:'Bearer '+key}:{},signal:AbortSignal.timeout(timeout)});
@@ -410,8 +470,13 @@
   return probes.filter(probe=>probe.data?.status==='ok').sort((first,second)=>load(first)-load(second))[0]
    || probes.find(probe=>probe.data);
  }
- function modelState(){return modelConnection===settings&&modelHealth?.model_switch_available?modelHealth:null;}
- function modelUnavailable(){return switchRequest?.connection===settings||modelState()?.model_ready===false;}
+ function modelState(){return modelConnection===settings&&settings.provider==='openlens'?modelHealth:null;}
+ function modelUnavailable(){
+  const data=modelState(), router=presenceState?.backend===base()&&presenceState.data?.router;
+  const ready=router?.model_ready??data?.model_ready, fast=router?.fallback_ready??data?.models?.find(item=>item.id==='fast')?.ready;
+  return settings.provider==='openlens'&&(ready===false||modelChoice==='fast'&&fast===false);
+ }
+ function gpuState(){return presenceState?.backend===base()&&presenceState.data?.gpu||modelState()?.gpu;}
  function closeModelMenu(restoreFocus=false){
   if(modelMenu.hidden)return;
   modelMenu.hidden=true;modelTrigger.setAttribute('aria-expanded','false');
@@ -425,41 +490,28 @@
   (edge==='last'?options.at(-1):edge==='first'?options[0]:checked||options[0]).focus();
  }
  function renderModelControls(){
-  const data=modelState();
-  modelPicker.hidden=!data;
-  if(!data){closeModelMenu();return;}
-  const loading=(switchRequest?.connection===settings&&switchRequest.model)||data.model_loading;
-  const selected=modelLabels[data.model_id]||'Model';
-  const label=loading?`Loading ${modelLabels[loading]||'model'}…`:selected;
+  const data=modelState(),gpu=gpuState();
+  modelPicker.hidden=settings.provider!=='openlens';
+  if(modelPicker.hidden){closeModelMenu();$('#gpu-banner').hidden=true;return;}
+  const label=modelLabels[modelChoice];
   $('#model-label').textContent=label;
   modelTrigger.setAttribute('aria-label',`Model: ${label}`);
   for(const option of modelOptions){
-   const model=data.models?.find(model=>model.id===option.dataset.model);
-   option.setAttribute('aria-checked',String(option.dataset.model===data.model_id));
-   const deep=option.dataset.model==='smart';
-   option.disabled=deep||model?.installed===false;
-   if(deep)option.querySelector('small').textContent=model?.enabled?'Deep · Administrator only':'Deep · Disabled by admin';
+   option.setAttribute('aria-checked',String(option.dataset.model===modelChoice));
   }
-  const occupied=Boolean(data.active_jobs||data.queue_size);
-  modelTrigger.disabled=Boolean(busy||loading||occupied||data.model_switch_locked);
+  $('#gpu-badge').textContent=gpu?.state==='sleeping'&&gpu.wake_available===false?'Not configured':({live:'Live',waking:'Waking…',sleeping:'Sleeping'})[gpu?.state]||'Not verified';
+  modelTrigger.disabled=busy;
   if(modelTrigger.disabled)closeModelMenu();
-  const state=loading?label:
-   data.model_error|| (data.model_switch_locked?'Model switching is managed by the administrator.':
-   occupied?'Switch when the shared server is idle.':'');
-  $('#model-state').textContent=state;
-  modelTrigger.title=state||'Choose a model for the shared server';
+  $('#model-state').textContent=data?.model_error||`${label} is selected for your next request.`;
+  const banner=$('#gpu-banner');
+  banner.hidden=modelChoice!=='gpu'||!gpu||gpu.state==='live';
+  const fallback=data?.model_provider==='upstream'?'the configured upstream':'1.7B Fast';
+  const state=gpu?.state==='waking'?`30B GPU is waking up (~${gpu.boot_estimate_sec||90}s estimate)`:gpu?.wake_available===false?'30B GPU wake is not configured':'30B GPU is sleeping';
+  if(!banner.hidden)$('#gpu-banner-text').textContent=state+(data?.model_ready===false?'; the fallback is not ready yet.':` — requests use ${fallback} in the meantime.`);
  }
- async function switchModel(model){
-  const data=modelState(), connection=settings, endpoint=base();
-  if(!data||modelTrigger.disabled||switchRequest||model===data.model_id||modelOptions.find(option=>option.dataset.model===model)?.disabled)return;
-  switchRequest={model,connection};renderModelControls();updateComposer();
-  try{
-   const response=await request(endpoint+'/models/switch',{method:'POST',headers:headers(),
-    signal:AbortSignal.timeout(12000),body:JSON.stringify({model})});
-   const result=await response.json();
-   if(settings===connection&&result.status==='loading')modelHealth={...data,model_loading:model,model_ready:false,model_error:''};
-  }catch(error){if(settings===connection)toast(error.message);}
-  finally{switchRequest=null;renderModelControls();updateComposer();checkHealth();}
+ function selectModel(model){
+  if(!modelLabels[model]||busy)return;
+  modelChoice=model;write('model-choice',model);renderModelControls();updateComposer();
  }
  modelTrigger.addEventListener('click',()=>modelMenu.hidden?openModelMenu():closeModelMenu(true));
  modelPicker.addEventListener('focusout',event=>{if(!modelPicker.contains(event.relatedTarget))closeModelMenu();});
@@ -481,7 +533,19 @@
    (index+(key==='ArrowDown'?1:options.length-1))%options.length;
   options[next].focus();
  });
- for(const option of modelOptions)option.addEventListener('click',()=>{closeModelMenu(true);switchModel(option.dataset.model);});
+ for(const option of modelOptions)option.addEventListener('click',()=>{closeModelMenu(true);selectModel(option.dataset.model);});
+ presence.onUpdate(state=>{presenceState=state;renderModelControls();updateComposer();});
+ document.addEventListener('openlens:launch-replay',()=>{if(current()?.messages.length)newChat();});
+ document.addEventListener('openlens:try-gpu',()=>{
+  if(busy)return;
+  if(settings.provider!=='openlens'||settings.endpointOverride){toast('Choose the shared OpenLens router in Settings to try 30B.');return;}
+  selectModel('gpu');
+  const prompt=$('#prompt');if(!prompt.value)prompt.value='Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.';
+  updateComposer();prompt.focus();
+  if(gpuState()?.state==='sleeping'&&gpuState().wake_available){
+   presence.wake(settings.apiKey||'',base()).then(()=>checkHealth()).catch(error=>toast(error.message));
+  }
+ });
  async function checkHealth(initial=false){
   if(!discoveryReady||checkingHealth)return;
   checkingHealth=true;clearTimeout(healthTimer);
@@ -494,7 +558,7 @@
      endpoint=selected?.endpoint||discovery[0];data=selected?.data;
     }else if(endpoint){data=await probeHealth(endpoint,shared?'':connection.apiKey);}
     if(!data&&shared&&!initial&&!busy&&settings===connection){
-     try{await loadDiscovery();}catch{}
+     try{await loadDiscovery(true);}catch{}
      const selected=await findSharedEndpoint(discovery.filter(candidate=>candidate!==endpoint));
      if(selected){endpoint=selected.endpoint;data=selected.data;}
     }
@@ -504,7 +568,7 @@
    const nextCap=Number.isInteger(cap)&&cap>=2&&cap<=105?cap:DEFAULT_CONVERSATION_MESSAGES;
    if(nextCap!==conversationLimit){conversationLimit=nextCap;updateComposer();}
    if(shared&&!busy&&endpoint!==connection.endpoint){connection.endpoint=endpoint;write('settings',connection);}
-   modelConnection=connection;modelHealth=data;renderModelControls();updateComposer();
+   modelConnection=connection;modelHealth=data;updateToggles();updateComposer();
    const status=$('#connection-status'), online=data?.status==='ok';
    const label=!endpoint?'No server connected':connection.provider==='openai'?'Custom provider':online
     ?(data.heavy_load?'Busy: '+data.queue_size+' queued':''):data?(data.model_loading?'Model loading':'Backend initializing'):'Server unavailable';
@@ -512,9 +576,8 @@
   }finally{
    checkingHealth=false;
    const data=modelState();
-   const waitingForIdle=!busy&&!data?.model_switch_locked&&(data?.active_jobs||data?.queue_size);
    if(settings!==connection)checkHealth();
-   else healthTimer=setTimeout(checkHealth,data?.model_loading||switchRequest?1500:waitingForIdle?4000:30000);
+   else healthTimer=setTimeout(checkHealth,settings.provider!=='openlens'?30_000:data?.model_loading?2500:!data?10_000:30_000);
   }
  }
  window.addEventListener('focus',()=>{if(!busy)checkHealth();});
@@ -527,7 +590,7 @@
  $('#settings-button').addEventListener('click',openSettings);$('#header-settings').addEventListener('click',openSettings);document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>document.getElementById(b.dataset.close).close()));$('#provider').addEventListener('change',()=>$('#model-field').hidden=$('#provider').value!=='openai');
  $('#settings-form').addEventListener('submit',e=>{e.preventDefault();const endpoint=$('#endpoint').value.trim().replace(/\/+$/,'');if(endpoint&&!safeUrl(endpoint))return $('#settings-feedback').textContent='Enter a valid HTTP or HTTPS server URL.';if(location.protocol==='https:'&&endpoint.startsWith('http:')&&!/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(endpoint))return $('#settings-feedback').textContent='Use HTTPS for connections from this secure site.';if($('#provider').value==='openai'&&!$('#model-id').value.trim())return $('#settings-feedback').textContent='Enter the model ID for your provider.';settings={provider:$('#provider').value,endpoint,apiKey:$('#api-key').value.trim(),model:$('#model-id').value.trim(),endpointOverride:Boolean(endpoint)||$('#provider').value==='openai'};write('settings',settings);updateToggles();$('#settings-modal').close();checkHealth();toast('Connection settings saved in this browser.');});
  $('#test-connection').addEventListener('click',async()=>{const endpoint=($('#endpoint').value.trim()||($('#provider').value==='openlens'?settings.endpoint:'')).replace(/\/+$/,'');const feedback=$('#settings-feedback');if(!safeUrl(endpoint)){feedback.textContent='Enter a server URL first.';return;}feedback.textContent='Testing…';try{const provider=$('#provider').value,key=$('#api-key').value.trim();const r=await fetch(endpoint+(provider==='openai'?'/models':'/health'),{headers:key?{Authorization:'Bearer '+key}:{},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('HTTP '+r.status);await r.json();feedback.textContent='Connection verified. Save to use this server.';}catch(e){feedback.textContent='Unable to verify: '+(e.name==='TimeoutError'?'request timed out':e.message)+'. Check the URL, key, and server CORS settings.';}});
- function atConversationLimit(){return (current()?.messages.length||0)+2>conversationLimit;}
+ function atConversationLimit(revision=editing?.chat===activeId?editing.index:null){return (revision??current()?.messages.length??0)+2>conversationLimit;}
  function updateComposer(){
   const prompt=$('#prompt'), capped=!busy&&atConversationLimit();
   prompt.style.height='auto';prompt.style.height=Math.min(prompt.scrollHeight,160)+'px';
@@ -536,6 +599,10 @@
   if(capped)limitLabel.textContent=`This conversation has reached its ${conversationLimit}-message limit. `;
  }
  $('#web-toggle').addEventListener('change',updateToggles);$('#deep-toggle').addEventListener('change',updateToggles);
+ $('#cancel-edit').addEventListener('click',()=>{cancelEdit();updateComposer();$('#prompt').focus();});
+ document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&busy&&!event.defaultPrevented&&!document.querySelector('dialog[open]')&&$('#settings-modal').open===false){event.preventDefault();stopResponse();}
+ });
  $('#save-chat').addEventListener('click',()=>{const chat=current();if(!chat?.messages.length)return toast('Start a conversation first.');const blob=new Blob([JSON.stringify({application:'OpenLens',exportedAt:new Date().toISOString(),conversation:chat},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='openlens-chat-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);});
  $('#composer').addEventListener('submit',e=>{e.preventDefault();if(busy){if(e.submitter===$('#send-button'))stopResponse();return;}send($('#prompt').value);});$('#prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy)send($('#prompt').value);}});$('#prompt').addEventListener('input',()=>{updateComposer();});document.querySelectorAll('[data-prompt]').forEach(b=>b.addEventListener('click',()=>{$('#prompt').value=b.dataset.prompt;updateComposer();$('#prompt').focus();}));$('#new-chat').addEventListener('click',newChat);$('#mobile-menu').addEventListener('click',()=>{const open=$('#workspace').classList.toggle('sidebar-open');$('#mobile-menu').setAttribute('aria-expanded',String(open));});$('.messages-scroll').addEventListener('click',()=>$('#workspace').classList.remove('sidebar-open'));
  $('#export-history').addEventListener('click',()=>{const blob=new Blob([JSON.stringify({application:'OpenLens',exportedAt:new Date().toISOString(),conversations:chats},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='openlens-conversations-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);});$('#clear-history').addEventListener('click',()=>{if(busy)return toast('Finish or stop the response first.');if(confirm('Delete all conversations saved in this browser? This cannot be undone.')){chats=[];activeId=null;clearResearch();save();render();toast('Local conversation history cleared.');}});

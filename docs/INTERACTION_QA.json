@@ -1,9 +1,9 @@
 {
   "fixture": "mock API, not live inference",
   "checks": [
-    "index.html: 25 menu topics, filter, empty result, Escape and focus return",
-    "architecture.html: 25 menu topics, filter, empty result, Escape and focus return",
-    "topics/coding.html: 25 menu topics, filter, empty result, Escape and focus return",
+    ": 25 menu topics, filter, empty result, Escape and focus return",
+    "architecture/: 25 menu topics, filter, empty result, Escape and focus return",
+    "topics/coding/: 25 menu topics, filter, empty result, Escape and focus return",
     "chat.html: 25 menu topics, filter, empty result, Escape and focus return",
     "quiet header and healthy connection hidden",
     "SVG Stop centered within 0.1px",
@@ -21,7 +21,10 @@
     "chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints",
     "chat: WebSocket-first delivery, live sanitized Markdown and syntax highlighting, citations, and JSON fallback",
     "chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap",
-    "chat: composer model menu, keyboard and dismissal, Deep admin lock, and mobile layout"
+    "chat: per-turn model selector, waking fallback, keyboard navigation, thinking collapse, edit and regenerate",
+    "live: trusted presence, WebSocket round trip, manual wake and live transition",
+    "chat: mobile launch CTA, reduced motion, dismissal and replay",
+    "Pages mount: legacy query/hash redirect and clean Hub/topic assets"
   ],
   "stop_center_error_px": [
     0,

@@ -64,7 +64,8 @@ class UpstreamIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_chat_uses_upstream_without_tokenizer_or_local_health_probe(self):
         state = (await self.client.get("/health")).json()
         self.assertEqual((state["model_id"], state["model"], state["model_provider"]), ("upstream", "gpu-model", "upstream"))
-        self.assertFalse(state["model_switch_available"])
+        self.assertEqual(state["default_model"], "gpu")
+        self.assertEqual({model["id"] for model in state["models"]}, {"gpu", "fast"})
         self.assertEqual(self.calls, [])
         events = await self.collect("hi")
         self.assertEqual("".join(event["content"] for event in events if event["type"] == "token"), "Hello from the GPU fixture.")

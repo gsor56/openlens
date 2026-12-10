@@ -1,0 +1,130 @@
+@@ comparing-options
+Related: research model-limitations server-resources
+## Define the decision before asking for a winner
+Start with options, hard requirements, and the trade-offs you are willing to make. “Which model is better?” leaves the criterion unstated. “Which OpenLens route should answer lightweight formatting edits when 30B is waking?” supplies the workload and an availability bound. In a project comparison, record which quantities are stipulated, independently measured, inferred from provider terms, or unknown. If an option fails a genuine hard requirement, leave it out of the ranking rather than hiding the failure in a weighted average.
+
+The route and the delivery channel are separate decisions. In OpenLens, the same Altare queue and WebSocket stream can carry the 1.7B CPU fallback, a registered Kaggle 30B worker, or an operator-managed upstream. Comparing those routes without recording which model served each turn will confuse availability with model quality. Record the route event and tie timing to the actual answer, not just to the first status pill.
+## Build a matrix with observable criteria
+| Criterion | How to record it | What not to infer |
+| Availability | Router readiness, GPU state and actual route at submission | A sleeping GPU means the entire site is down |
+| Latency | Queue wait, retrieval, first thinking/answer token, completion | The WebSocket increased native tokens per second |
+| Data boundary | Where prompts, sources and tool outputs travel | Private model storage means queries never leave Altare |
+| Evidence quality | Supported requirements, exact sources and missing rows | A longer answer or larger model guarantees accuracy |
+
+Treat published capacity separately from measured performance. For example, two T4 devices supply a deployment target and the router's 4 GB budget is a host limit; neither proves a browser latency target. A comparison should quote a benchmark with hardware, model artifact, output length and warmed state rather than repurposing a launch estimate.
+## Structured comparison input
+```json
+{"question":"Which route fits recurring short edits?","required":["works when Kaggle quota is exhausted"],"criteria":[{"metric":"first answer token","measure":"warm median"},{"metric":"exact names preserved","measure":"manual rubric"}],"unknowns":"Do not fill missing measurements"}
+```
+
+Use Research to collect comparable specs or linked primary sources. Ask for the same units and time window and to flag when different sources describe different models. A verified offline Python run can calculate a score from small disclosed inputs, but cannot determine whether a weight reflects a valid preference or whether the figures are representative. Keep normalized scores traceable to their source values.
+## Handle ambiguous trade-offs
+When evidence is incomplete, return a conditional result: “Use Fast while no worker is registered; re-run the long-context examples when it is.” If two routes tie within measurement noise, report the tie and identify what further measurement would change the decision. If accuracy is consequential, inspect the same task's primary sources on both runs rather than ranking from confidence, length or degree of visible thinking.
+## Design a lean experiment
+Keep a fixed set of prompts, reset or match conversation context, use the same streaming client and gather enough repeats for a median and tail. Separate cold starts from warm prompts; warm-up, cache state, search time and queue occupancy all vary. Shorter benchmark generations prevent the single queue from dominating the experiment. Prefer one well-bounded pilot with a clearly stated limitation to a claim about every future workload.
+
+@@ model-and-identity
+Related: getting-started model-limitations uncensored-models
+## The application is not the model
+OpenLens is the chat and Research workspace maintained under gsor56. It prepares context, controls tools, shows source links, and streams display updates. Qwen is the model family that produces tokens. Abliterated derivatives and their GGUF quantizations have their own upstream model and publisher identifiers. A description such as “OpenLens made me” conflates the app maintainer with model training and packaging. Treat the serving-model metadata, not a guessed conversational answer, as the route identifier.
+
+When asked an identity question, the normal path avoids live web search. The router supplies a stable first system message identifying OpenLens and the engine for that job. A clean greeting does not receive a dummy “context” turn. If a provider is supplied by the user, its own model and message handling may differ; the local shared router's metadata cannot prove what an unrelated provider loaded.
+## What the model selector controls
+| Choice or field | Meaning | Operational effect |
+| `model: gpu` | User prefers Qwen3-30B-A3B Abliterated | Use it if a verified Kaggle worker is registered; fallback otherwise |
+| `model: fast` | User explicitly wants Qwen3-1.7B Abliterated | Stay on the Altare CPU route, independent of GPU presence |
+| `model_id` in a route event | Route selected for this job | May be `gpu`, `fast`, or an operator's `upstream` |
+| `/health` model | Currently reported default route | Can change while a different job is already queued |
+
+Selecting Fast does not replace the GPU globally or unload weights. The same single router queue selects an engine per job, and pending work does not move to 30B just because the next user opens the Live page. If the registered worker disappears before the answer starts, the router can retry through Fast; partial answers are not continued by a second model as if they were one generation.
+## Inspect an actual route event
+```json
+{"type":"status","phase":"model_route","model_id":"fast","model":"Huihui-Qwen3-1.7B-abliterated-v2","gpu_state":"waking","fallback":true,"message":"Using Huihui-Qwen3-1.7B-abliterated-v2 while the Kaggle GPU is unavailable."}
+```
+
+This is an example event, not a statement of current service status. Model names in logs or APIs describe serving configuration, not the legality, quality, or conditions of the original training data. For the exact distributed GGUF, check its repository, revision and quantization. The 30B A3B suffix refers to a mixture-of-experts architecture; model file size and active computation are not the same thing.
+## Diagnose identity mismatches
+If the selector says 30B GPU but an answer says it is a different model, inspect Live and the route event. If fallback served the job, the discrepancy is expected. Check that the UI is using the shared OpenLens backend rather than a custom provider configured in Settings. A system identity claim from an unverified provider is not proof of accelerator or artifact. An old frontend may lack the status fields until it refreshes.
+## Compare like with like
+Pin `fast` for controlled CPU timings and verify `gpu` arrived for GPU measurements. Use the same turn and distinguish preset, quantization, model publisher and hosting provider in any report. Prompt caching works on a token prefix for performance; it is not model training, a memory database, or access to other local conversations. No speed or quality guarantee follows merely from displaying the right identity.
+
+@@ model-limitations
+Related: hallucinations model-and-identity slow-responses
+## Model size changes the trade-offs, not the proof standard
+OpenLens runs a 1.7B quantized model for local CPU and prefers a separately hosted 30B mixture-of-experts model when it is registered. Larger capacity can help with long synthesis and comparison, but does not guarantee accurate citations, reliable calculation, or faultless plans. Both engines receive bounded context and both can produce unsupported claims. A short, fluent answer from Fast can be appropriate for an easy task; a detailed 30B response still needs verification for exact numbers, fresh information and consequential actions.
+
+The system prefix gives a direct persona, tells the model to treat excerpts as data, and limits citation use to supporting text. These instructions are not enforcement. The controller independently validates action shapes, URL and file scopes, and available citation numbers. It cannot determine whether a technically valid citation entails a generated claim. This gap is why the user can inspect sources and why a fallback excerpt is labeled rather than presented as a verified summary.
+## Distinguish inference, tool and transport limits
+| Limit | Typical evidence | Appropriate response |
+| Context truncation | An earlier detail is absent from the reply | Restate only the invariants needed now |
+| Grounding failure | A valid source chip but unsupported statement | Inspect the original and request a targeted factual correction |
+| Agent failure | Invalid action, deadline or unusable page | Provide an official URL, steer, or answer from collected sources |
+| Transport failure | No completion frame or connection unavailable | Check router reachability, ticket cancellation and recovery routes |
+| Sandbox limit | Tool unavailable, timed out or output clipped | Supply a smaller check or run the test on your own trusted host |
+
+Model context is not a whole page, and the 16K worker context setting is a capacity guardrail, not a promise that the router sends 16K of evidence. The prompt packer deliberately prioritizes the latest turn and compact excerpts; filling the context would be slower and can distract the model from the important section.
+## Interpret unfinished work honestly
+```json
+{"type":"status","phase":"agent","message":"Answer deadline reached. Showing the partial answer."}
+{"type":"done"}
+```
+
+A clean `done` event says the router ended the stream; it does not say every task was completed. If it did not emit citations, the reader may show labeled excerpts from pages it actually opened. The absence of Python tool activity means an alleged execution needs independent confirmation. A visible thinking block is generated text shaped by the model’s context and token budget, not an audit trail of proven facts.
+## Repair the input before rerunning
+Reduce the number of requirements per turn. Supply an example of the answer format, fix ambiguous meanings of a metric, or request a breakdown of known and unknown values. If a crucial fact is current, use Search and Read pages or a known public primary source. If the model misused a citation, identify the claim and the contradicted excerpt. A regeneration without a new constraint or evidence can simply repeat the same mistake.
+## Plan for errors in real deployments
+Use deterministic validators for schemas, code execution limits and confidence-sensitive checks. Do not put unsupervised generation on a critical path that depends on an exact current value, a clean legal interpretation, or a safe production command. Prefer small bounded requests with explicit acceptance criteria so you can identify failures quickly. Latency improvements from cached prefixes or a GPU do not alter these constraints; correctness still comes from independent checking.
+
+@@ hallucinations
+Related: reading-sources research model-limitations
+## Grounding error: recognize it by its evidence gap
+A hallucination is a generated assertion that is not supported by the available facts. It may be plausible and formatted correctly: an exact version that was never released, an invented file or endpoint, a fabricated benchmark, or a claim attached to a real but irrelevant source. OpenLens can reduce the risk by providing current public excerpts and filtering invalid citation numbers. It cannot prove logical entailment or source freshness from the presence of a numbered tag.
+
+When reviewing an answer, write down what would falsify the claim. In “The 30B engine takes 90 seconds to reach first token,” for example, the Live boot estimate would not support that assertion. Boot time, availability, queue wait and first answer token are different observations. An exact metric requires a dated trace or benchmark, not a label on a dashboard or a sentence about intended architecture.
+## Spot the most common patterns
+| Symptom | Why it happens | Verification move |
+| Exact version or date with no passage | Memory of a previous release or guessed update | Inspect a stable release listing and the exact record |
+| Plausible link or file not found | Model constructed a name from nearby words | Use an actual tool target or repository browser |
+| Source identifies a list, not the listed items | Only an index/snippet was captured | Read the article or structured table; check scope |
+| “I ran the tests” without a result | Natural-language planning mistaken for execution | Look for Python result or run tests independently |
+| Strong follow-up after 15 long turns | Relevant correction was trimmed from model context | Restate the constraint as a premise in a small prompt |
+
+Do not reject an entire answer just because one claim is wrong. Separate factual, inferred and stylistic parts; keep the portions that survive verification. A model may reason correctly about relationships among explicitly provided values while supplying an invented default or file path around them.
+## Example of a validation request
+```text
+Audit only the claim “the GPU boot always takes 90 seconds.”
+Separate the documented estimate, the actual measured observation, and any unknowns.
+If no timing trace is present, say that once and do not invent one.
+```
+
+For `sources` frames, check that the selected page actually contains the required unit and date. A `workspace` frame saying a target was discovered is not proof it was read. A `thinking` frame is not evidence either. For programmatic use, keep the inputs, valid JSON result and explicit evidence references, then separately assert the facts or run the experiment you need.
+## Recover from evidence failure
+Use the strongest available official source and query it narrowly. If the first read missed a table, specify its heading or follow a discovered link with Take over. Ask for a small corrected answer rather than dozens of redundant disclaimers. If the result is still unverifiable, mark it unknown and stop. Do not use a downstream automated step to repeat or disseminate a claim merely because the reply contained a citation chip.
+## Manage the cost of verification
+More retrieval can add time and irrelevant text without improving coverage. A small set of independent high-quality sources and targeted reads usually gives better signal than opening every result. Store only verification records you need in your own notes; OpenLens does not persist a cross-chat evidence index. For important claims the cheapest reliable workflow may be to open one official page yourself and provide the exact excerpt as context.
+
+@@ model-licenses
+Related: model-and-identity self-hosting privacy-and-storage
+## Inventory the software and model artifacts separately
+The repository's MIT license covers OpenLens code. It does not transfer that license to llama.cpp binaries, Cloudflare tooling, browser dependencies, the model weights, or data obtained during Research. Keep a record of each package, revision, provenance and applicable terms when redistributing a build. A private dataset is an access-control setting, not a permission to redistribute material outside the license or provider rules.
+
+The GPU worker pins a specific `Q4_K_M` GGUF from the mradermacher repository. Its model card declares Apache 2.0 and names the abliterated upstream. The dataset helper verifies a known artifact's byte count and SHA-256 and labels the dataset with the declared license. Review the pinned and upstream license notices separately, including any changes introduced by fine-tuning or quantization. The CPU fallback uses its own Huihui Qwen3 1.7B artifact and revision; do not infer its provenance from the GPU card.
+## Track the boundaries that matter
+| Asset | Primary record | Do not assume |
+| OpenLens application | Repository LICENSE and commit | That every third-party program inherits MIT |
+| Quantized model | Model card, upstream license, revision and checksum | That a provider's copyright notice can be removed |
+| Private Kaggle Dataset | Dataset ID, visibility, version and provider rules | That private publishing removes redistribution obligations |
+| Search content | Original site's terms and source attribution | That all facts and page text have the same reuse rules |
+| Generated response | Your review, provider terms and source material | That generated output is automatically safe to publish |
+
+Pinning gives reproducibility, not a warranty. A trusted SHA-256 check identifies exact bytes; it does not validate a derivative's safety, factual accuracy, or legal suitability. Check provider terms before continuing an automated or persistent workload, and treat quotas and terms as separate deployment constraints.
+## Example deployment inventory entry
+```json
+{"kind":"gguf","repository":"mradermacher/Qwen3-30B-A3B-abliterated-GGUF","revision":"5eed9fdfc8dd2a614fa0f344befbb68d9e049978","artifact":"Qwen3-30B-A3B-abliterated.Q4_K_M.gguf","declared_license":"apache-2.0","visibility":"private"}
+```
+
+Write the inventory without embedding credentials, private prompt data, or an unrestricted link to a private dataset. In operation, the Kaggle mount is opened read-only and is selected by filename, size and GGUF header to avoid hashing gigabytes on every boot. Hash verification is done when preparing the dataset and on a fallback download. Store the verified dataset version in operator notes so replacement of the underlying bytes is a controlled change.
+## Handle an unverified substitute
+If the expected file is missing or the fetched bytes do not match, do not substitute an unknown GGUF with the same marketing name. Confirm dataset ownership and visibility, the pinned revision, and byte count. If you need to upgrade an artifact, review its changes, licenses, compatibility and checksums before changing the pin; retest both the runtime and fallback paths. An interrupted download is not a completed or redistributable asset.
+## Keep reviews cheap and repeatable
+Distinguish application releases from model/Dataset revisions, and review them as separate change records. The private dataset avoids repeating an 18.56 GB home upload and preserves operator control, while a per-boot full hash would read the file again. Keep license notices and integrity metadata with server-side deployment records. For a real legal obligation, consult the responsible operator or relevant qualified adviser rather than treating a chat explanation as a license decision.

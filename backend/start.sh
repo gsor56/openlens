@@ -8,7 +8,6 @@ export PLAYWRIGHT_BROWSERS_PATH="$ROOT/runtime/browsers"
 export LD_LIBRARY_PATH="$ROOT/runtime/sysroot/usr/lib/x86_64-linux-gnu:$ROOT/runtime/sysroot/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 export LLAMA_URL=http://127.0.0.1:8080
 export OPENLENS_MANAGED_MODELS=1
-export ENABLE_DEEP_MODEL="${ENABLE_DEEP_MODEL:-0}"
 export MODEL_CPU_PERCENT="${MODEL_CPU_PERCENT:-105}"
 export MODEL_THREADS="${MODEL_THREADS:-1}"
 export MODEL_BATCH_THREADS="${MODEL_BATCH_THREADS:-2}"
@@ -28,6 +27,9 @@ if ! .venv/bin/python -c 'import websockets' >/dev/null 2>&1; then
   uv pip install --python .venv/bin/python 'websockets>=15,<17' >>runtime/logs/install.log 2>&1
 fi
 if [[ -n "${OPENLENS_API_SECRET:-}" && -z "${API_SECRET:-}" ]]; then export API_SECRET="$OPENLENS_API_SECRET"; fi
+if [[ -n "${KAGGLE_API_TOKEN:-}" ]] && ! command -v kaggle >/dev/null; then
+  echo '[OpenLens] Kaggle CLI missing; Fast CPU can serve, but GPU wake requires router setup.'
+fi
 PIDS=()
 shutdown() {
   trap - TERM INT EXIT

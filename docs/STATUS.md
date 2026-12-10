@@ -1,5 +1,12 @@
 # OpenLens build status
 
+## 30B routing, live presence and clean routes, 2026-12-10
+
+- The static frontend now has directory-based Chat, Live, Status and Architecture routes, 25 technical guides, and a replayable reduced-motion-aware launch intro. The router keeps one inference queue and resident Fast CPU; its 30B route is conditional on a registered private Kaggle worker. No persistent cross-chat memory was added, and nothing was installed on the workstation for this release.
+- Local verification: 84 Python tests discovered, 83 passed and one real Linux sandbox test skipped (Windows fixture host). All 24 Playwright interaction checks and nine capture checks passed with no page/console or request errors in the capture suite. Python compiled 20 backend, Kaggle and QA scripts, runtime imports worked, six JavaScript files and three shell scripts passed syntax, and the link checker verified 30 clean routes and 930 relative links/assets/fragments.
+- The Kaggle CLI pin supports the staged machine-shape metadata, and the pinned CUDA release assets and flags were checked against their upstream release. Fixtures cover register/unregister, prewarm limits, presence, authenticated relay, model routing, and fallback. They do not establish two-T4 allocation, mounted Dataset availability, native GPU throughput, Kaggle quota, real idle shutdown, or Linux sandbox isolation on Altare. Keep automatic wake off when validating the first private kernel. See the deployment checklist in [README](../README.md#deploy-on-altare-and-kaggle).
+- Altare read-back matched all 17 uploaded runtime files. Restart was accepted at 17:00:05 UTC; the replacement Quick Tunnel returned Fast ready at 17:01:36 UTC with WebSocket enabled. The GPU preference defaults to 30B, while this deployment has no configured wake and routes to Fast CPU. The hosted Python tool reports unavailable. The Quick Tunnel can rotate again; use a stable named tunnel before provisioning Kaggle.
+
 ## Public tunnel recovery, 2026-12-09
 
 Altare's loopback API and Fast model were healthy. The previously published Quick Tunnel returned HTTP 530 after cloudflared registered a replacement at 16:47:04 UTC. The new endpoint, `https://roads-energy-agent-sparc.trycloudflare.com`, returned HTTP 200 with `model_ready: true` and allowed the Pages origin. `7f15271` published it without another server restart or runtime changes.

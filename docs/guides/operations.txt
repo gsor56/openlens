@@ -1,0 +1,148 @@
+@@ self-hosting
+Related: connect-a-backend server-resources account-security
+## Deploy three services with clear responsibilities
+GitHub Pages serves static HTML, CSS, JavaScript, and public endpoint discovery. The Altare Linux container runs the FastAPI router on loopback port 8000 and local llama-server on 8080. A Cloudflare Tunnel exposes the router, while the separate private Kaggle script owns the CUDA model and its outbound tunnel. Keep one router process and one FIFO worker: running multiple Uvicorn workers would split process-local tickets and presence, allow duplicate launches, and make reported queue depth misleading.
+
+Test CPU fallback first. The server install prepares the pinned CPU binary, a verified Fast Q4_K_S GGUF, Python dependencies and optional Chromium. It does not fetch the 30B file or remove previously stored weights. Use a stable public HTTPS origin and publish it in `config.json` only after checking it from outside the host. When a temporary Quick Tunnel rotates, both browser discovery and the Altare origin passed to the next Kaggle job must be updated. Replacing just the page link does not repair worker registration.
+## Place each artifact where it is used
+| Item | Host | Reason |
+| Fast GGUF and llama runtime | Altare disk and RAM | Ready for fallback without downloading in a request |
+| Q4_K_M 30B GGUF | Private Kaggle Dataset | Read-only mount, no upload from the workstation |
+| Kaggle CLI credential | Altare environment | Runs the private configured kernel; never shipped to Pages |
+| GPU shared secret | Altare and Kaggle Secrets | Authenticates registration and the inference relay |
+| Public routing identifiers | Kernel staging and Pages discovery as appropriate | No administrative tokens in config or source |
+
+Run `kaggle_gpu/upload_model_dataset.py` inside a Kaggle preparation notebook, publish only its verified `model/` output as a private dataset, and attach it to the private script. Enable `GPU_SHARED_SECRET` access for that kernel in Kaggle Secrets and run a first smoke test manually. Then configure Altare's wake settings and ensure its virtual environment has the supported Kaggle CLI. A configured token alone does not grant a notebook access to an unauthorized secret or private dataset. Treat worker logs, boot times and quota acceptance as separate checks.
+## Example operator setup
+```bash
+export CORS_ORIGINS=https://gsor56.github.io
+export ALTARE_PUBLIC_URL=https://router.example.org
+export KAGGLE_KERNEL_SLUG=owner/openlens-gpu
+export KAGGLE_MODEL_DATASET=owner/qwen3-30b-a3b-gguf
+export KAGGLE_AUTO_WAKE=1
+# Supply KAGGLE_API_TOKEN and GPU_SHARED_SECRET through the server's secret store.
+bash backend/install.sh
+bash backend/start.sh
+```
+
+The metadata asks for `NvidiaTeslaT4`. The kernel checks that two T4 devices are actually available before announcing that preset; availability is controlled by Kaggle. Python execution is optional and requires Linux namespaces, bubblewrap and libseccomp. A container that denies isolation must leave the tool disabled instead of loosening its runtime security to get a green health check.
+## Verify and roll back carefully
+Validate public health and a Fast chat stream, a verified presence heartbeat, a single Kaggle wake, authenticated model registration and a genuine 30B token. Then test a failed registration, CPU fallback, disconnect cancellation and idle shutdown. Keep the previous router release and endpoint metadata for rollback. On each upgrade verify source files and config before restarting; do not change native CPU settings and routing together if you need to diagnose a regression.
+## Account for host limits
+The operator target is 4,096 MB RAM, 125% CPU and 15,360 MB disk on Altare. Rare failure bursts can matter more than average usage. Watch cgroup peaks, compiler concurrency and optional browser/sandbox work. Measure launch and inference after deploying; provider quotas, artifact transfer and DNS mean a 90-second estimate is not a service agreement.
+
+@@ server-resources
+Related: self-hosting slow-responses model-and-identity
+## Router capacity and inference capacity are different
+The reference Altare allocation is 4,096 MB RAM, 125% CPU and 15,360 MB disk, with no accelerator. It handles a single FIFO job at a time: bounded search and reading, planning, optional local Python, and inference stream delivery. The verified local Fast configuration uses 1 decode thread, 2 batch threads, no polling, one llama slot, a 4,096-token context and a 105% process CPU target. Fast remains resident under normal operation even when Kaggle serves a request; it does not share that host's GPU memory.
+
+On Kaggle, the pinned Q4_K_M artifact occupies 18,556,686,304 bytes before any KV cache or runtime memory. It would not fit the Altare disk allocation, which is why it belongs only in the private Kaggle Dataset or a Kaggle temporary fallback download. The worker targets two T4 devices, 16,384 context and one slot. Device memory is per card, not a universally shared 32 GB memory region; verify each card under a representative long-context workload.
+## Resource and concurrency budget
+| Component | Limit or target | How to observe |
+| Altare CPU model | 105% process limit, one local slot and small batches | Native logs, cgroup `cpu.stat`, warm and cold timing |
+| Altare total RAM | 4 GB operational target | `memory.current`, peak and OOM counters |
+| Optional Python | 512 MiB address space, ten seconds, one job at a time | Isolation probe, tool status and sufficient cgroup headroom |
+| Optional Chromium | Serialized, generally disabled for Research | Reader timings and peak memory with the active CPU model |
+| GPU inference | Two T4s, 1:1 layer split, 16K context, one slot | Per-device `nvidia-smi` and verified route event |
+
+Queue length is not the same as active inference concurrency. Later users may see estimated wait even while GPUs or CPUs have spare bandwidth in short intervals. Heavy-load mode skips expensive reads after the pending threshold; it does not start a second worker or reschedule parts of one ticket to separate queues.
+## Representative monitoring commands
+```bash
+# Altare: inspect container budget and look for resource pressure.
+cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current
+cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/cpu.stat
+# Kaggle only: inspect the two devices independently.
+nvidia-smi --query-gpu=name,memory.total,memory.used,utilization.gpu --format=csv
+```
+
+Compare before and after snapshots while replaying the same requests. Measure first model token separately from first network event and native decode separately from frame delivery. The historical Fast benchmark after thread and quantization tuning was about 4.70 tokens/s in one controlled run; do not treat it as a guarantee for colder, longer or contended requests. No new 30B speed is an observed result until it is measured on actual devices.
+## Degrade instead of oversubscribing
+When CPU is ready, sleeping or failed GPU registration should not block chat. If a live worker disappears before the model returns answer text, retry on Fast; if it fails afterwards, preserve the partial answer and avoid joining different generations into one reply. Reserve headroom before adding Chromium or Python. If the host refuses sandbox namespaces or has no headroom, disabling the tool is better than endangering the process that holds the queue.
+## Evaluate tune-ups against the full budget
+Changing quantization can reduce memory traffic but also affect quality or compatibility. Adding CPU threads may compete against the quota and reduce throughput. KV reuse shortens some prefills, not model decoding; WebSockets reduce buffering, not compute. Track disk consumed by builds and browser/runtime downloads, and avoid storing both working and cache copies of large weights on constrained hosts.
+
+@@ slow-responses
+Related: server-resources connection-errors writing-prompts
+## Separate startup, queue, retrieval and decode
+A slow answer is not a single metric. The GitHub Pages workspace may take time to discover the router. The Altare queue may already have an active job. Research may search, open a page, wait for steering and then synthesize. A model still needs to prefill before it generates anything. A GPU may be waking independently while the current turn already uses Fast. Read the route and phase events to locate the wait instead of judging speed from the first animation appearing on screen.
+
+The dashboard reports a 90-second estimated boot time for a fresh Kaggle worker. It reports actual elapsed boot time separately; dataset access, dependencies, provider scheduling and DNS can take longer, or fail without any ready worker. CPU fallback is designed to keep the workspace useful during that period. If you want to measure GPU throughput, wait for registration and verify the route from the test request.
+## Diagnose latency by observable event
+| Symptom | Likely phase | Best next check |
+| “Waiting for your turn” | Shared FIFO is occupied | Queue depth and earlier work; do not resend |
+| Opening/reading before tokens | Web provider or extraction | Use a known page and a narrower question |
+| Live thinking but no answer | Model reasoning/prefill completed, answer pending | Inspect first answer event separately from thinking |
+| Long gap then many frames | Intermediary transport buffering | Compare WebSocket to the HTTP event window |
+| Slow steady trickle | Native model decode | Measure same engine and output size directly |
+
+A first `status` frame tells you the router is active, not that the chosen model has produced a token. Thinking can be capped independently from displayed text. The browser batches DOM painting to animation frames so a handful of tokens can appear together even though the network is streaming normally. A native tokens-per-second metric and frame count are different units.
+## A small latency record
+```json
+{"route":"fast","search":false,"warm":true,"queue_ms":0,"first_thinking_ms":null,"first_answer_ms":1300,"done_ms":2450,"source":"illustrative, not a measurement"}
+```
+
+Time each turn from submission to first answer and completion and compare values with phase timings. Use a fixed output budget and identify cold versus repeated prefixes. Repeat enough times to distinguish a noisy warm-up from regression. Do not compare an answer that used actual web reading to a no-source greeting and attribute the difference to accelerator speed.
+## Recover without making latency worse
+Stop a stalled job with the visible Stop control or Escape; check that cancellation reaches the router before relying on another prompt. For a quick known answer, select Fast, disable unnecessary search and start a short conversation. For fresh evidence that matters, keep Search on but specify the exact version or site. If a client disconnected after claiming the ticket, re-enqueue only after the original slot cleared; the same ticket is not an unlimited replay channel.
+## Tune at the correct layer
+Compact model prompts and a static first prefix let llama-server reuse some prefill work. Smaller outputs and a bounded planner lower total compute. A stable tunnel and WebSocket transport improve delivery timing but not native decoding. If aggregate CPU or memory pressure is the issue, preserve the one-worker design and measure resource metrics before increasing threads, context or queue limits.
+
+@@ connection-errors
+Related: connect-a-backend self-hosting slow-responses
+## Isolate the failed hop
+“Server unavailable” in the workspace refers to discovery or a failed public health probe. It does not prove that llama-server or the Altare container stopped. A common failure is a Quick Tunnel address that changed after restart: local loopback remains healthy while the previously published HTTPS endpoint no longer reaches the API. Compare the router's current tunnel address with the public configuration and verify it from the Pages origin. For a custom override, test the configured endpoint directly instead of assuming it follows the project default.
+
+Distinguish the two public paths. The browser calls the Altare router; Kaggle registers a different tunnel and accepts model traffic only from the router with a worker credential. A GPU that is sleeping or unreachable should not break the frontend health when CPU is ready. A healthy static page, registered GPU, open WebSocket and successful inference are four different observations. The `/status/` page shows recorded samples as well as a live probe; old data is not evidence that a new URL works.
+## Interpret the symptoms
+| Observation | Meaning | Action |
+| Asset 404 only on a deep route | Relative path escaped or missed `/openlens/` | Use directory routes and resolve discovery relative to the site script |
+| `/health` shows degraded | Router is reachable but model is not ready | Inspect local model logs and GPU readiness, then retry |
+| HTTP 401 on enqueue, not health | Client key missing or invalid | Recheck the authorized router key in Settings |
+| Browser WS upgrade fails | Origin, TLS or intermediary issue | Check configured Origin and fallback transport |
+| Ticket stream disappears after claim | The job may have been cancelled on disconnect | Check queue and cancel if necessary; enqueue a new job |
+
+If an endpoint supports Quick Tunnel but not unbuffered SSE, event windows can still deliver bounded snapshots. The browser attempts WebSocket first. A fallback is chosen before successfully claiming delivery, not after reading part of a WebSocket answer and replaying the job on SSE. A presence reconnect does not claim or control a chat job.
+## Verify the public route and CORS
+```bash
+curl -i "$ALTARE_PUBLIC_URL/health" -H 'Origin: https://gsor56.github.io'
+curl -i "$ALTARE_PUBLIC_URL/api/live/stats" -H 'Origin: https://gsor56.github.io'
+curl -i -X OPTIONS "$ALTARE_PUBLIC_URL/enqueue" \
+  -H 'Origin: https://gsor56.github.io' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: content-type'
+```
+
+Check JSON rather than a Cloudflare error page, exact CORS origin, and the live model-ready field. Tests performed directly on loopback bypass CORS and tunnel behavior. For a real deployed release also test a browser job's `done` frame and the Live page's heartbeat; the above probes cannot establish transport quality or inference availability by themselves.
+## Change the discovery URL only after verification
+If Cloudflare rotated a Quick Tunnel, confirm public HTTPS and API health, then publish both discovery entries consistently. The workspace shares a startup config download with presence and reloads it on failed health; custom overrides are intentionally not replaced. A stable named origin prevents this failure class and is the preferred callback for Kaggle workers. Do not publish a temporary address from a private log until it is actually reachable and points to the intended service.
+## Keep recovery evidence separate from telemetry noise
+Record the timestamp, published origin, HTTP status, whether the actual model was ready, and whether WebSocket or fallback carried a complete job. Avoid putting tickets, secrets or user prompts in shared diagnostics. Separate sampled status history from observed time with a live browser; the timer may survive refresh, but neither stale samples nor repeated preflights establish reliable inference.
+
+@@ accessibility
+Related: getting-started writing-and-editing connection-errors
+## Use the workspace without relying on motion or a mouse
+OpenLens includes skip links on content pages, named controls in the workspace, a native settings dialog, keyboard-accessible model and site menus, and clearly labeled sender and stop actions. The composer expands with the draft. Enter sends and Shift+Enter inserts a line break; composition events are respected so an input method can finish composing a character. Escape stops a live chat when a dialog or menu is not handling that key. On a long answer, scroll upward to stop following the stream and use Jump to bottom to follow it again.
+
+The Prism launch intro uses an original SVG and decorative motion, not other people's image assets or essential navigation. Its CTA and dismiss button are independent controls, and the prompt area remains interactive. With reduced motion requested, the intro is static and the Live indicator does not pulse. The introduction can be replayed through What’s New; dismissal and seen state are local preferences, not a user profile on the router.
+## Controls and state announcements
+| Surface | Input method | Accessibility cue |
+| Topic navigation | Tab, Enter, Escape; submenu search | A named dialog returns focus to its opener |
+| Model menu | Arrow keys, Home and End; Escape to close | Radio-menu checked state and a text GPU badge |
+| Chat message | Keyboard buttons for copy, edit and regenerate | Labels identify the action without relying on the icon |
+| Streamed thinking or tools | Toggle a native details disclosure | Elapsed time and tool progress use words, not just color |
+| Live dashboard | Normal links and a distinct Wake button | Sleeping, waking, live and unknown are labeled independently |
+
+The model renders sanitized Markdown headings, lists, tables and code. The code language label and Copy code button are separate from the source text. On narrow layouts, documentation tables and code scroll inside their own regions instead of causing the full page to overflow. For dense generated tables, ask for a line-based or bullet format if that is easier to navigate.
+## Example test settings
+```javascript
+await page.emulateMedia({ reducedMotion: 'reduce' });
+await page.keyboard.press('Tab');
+// No essential onboarding information should require the launch animation.
+// Test Escape both with a menu open and during a running chat.
+```
+
+Automation is useful for checking focus order, labels and narrow layout, but it is not a screen-reader audit. Test the app with the actual keyboard, zoom, reader and mobile mode used by your audience. Default Playwright-controlled browsers have a webdriver signal and should not count as a verified live human; simulate the ordinary browser state explicitly when testing presence.
+## Recover if a control is difficult to use
+When a connection panel blocks a send, use Settings to check the actual endpoint and Live or Status to distinguish reachability from model readiness. Close a menu using Escape and verify focus returns before navigating away. If streamed output is hard to follow, wait for completion, close the thought disclosure, or copy Markdown and read it in a local editor. Avoid using the color of badges alone to infer engine state or health.
+## Limit activity noise
+Answer tokens paint on animation frames rather than reconstructing the entire thread per token. Activity and thinking are separated from the answer, with details that can be opened on demand. Reduced motion avoids continuous decorative animation. When documenting or testing a task, deliver the outcome in plain text and supply concise explanatory labels rather than requiring a user to interpret the glow, approximate timer, or icon.

@@ -1,126 +1,63 @@
-# OpenLens backend: contract and operational notes
+# OpenLens backend contract
 
-This documents the implemented backend, not a claim that the live model or browser has passed a production load test. It uses one Python process, one FIFO worker, no database, and ephemeral request/event queues. Restarting loses every outstanding ticket. Disable uvicorn access logs: even a job URL is a capability.
+GitHub Pages uses public discovery to reach a single FastAPI process on Altare. One FIFO owns inference and retrieval. Requests, leases, presence and event buffers are in RAM; restarting discards them. No server-side conversation database or persistent cross-chat memory exists. Do not log job URLs or secrets.
 
-## Runtime and environment
+## Readiness and Routing
 
-Run `uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers`. The tunnel is the public entry point. Do not expose llama.cpp port 8080 publicly. The watchdog script supplies the process lifecycle; do not run a second backend worker.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `LLAMA_URL` | `http://127.0.0.1:8080` | Trusted, operator-controlled llama.cpp endpoint. |
-| `API_SECRET` | empty | Optional shared bearer secret for ticket creation, event delivery, steering and cancellation. `OPENLENS_API_SECRET` is a fallback alias. |
-| `ALLOWED_ORIGINS` | `https://gsor56.github.io,http://127.0.0.1:8765,http://localhost:8765` | Comma-separated browser origins. An origin has no path. CORS is not authentication. |
-| `MAX_JOBS` | `100` | Maximum retained jobs, hard capped at 100. Includes completed tickets not yet streamed. |
-| `JOB_TTL` | `300` | Seconds before unclaimed or completed tickets expire, constrained to 15–300. A connected queued subscriber may wait longer. |
-| `TRUST_CLOUDFLARE_HEADERS` | `0` | Set `1` only when bound to loopback and reached through the operator's own cloudflared. See IP accounting below. |
-| `BROWSER_AVAILABLE` | unknown | Set by the watchdog from its verified browser-ready marker: `1` enables browser reads, `0` skips them and reports snippet mode. |
-| `QUERY_REWRITE` | `0` | Optional extra model inference to rewrite long search queries; off by default to avoid adding CPU work and delay. |
-| `MAX_CONVERSATION_MESSAGES` | `20` | User and assistant messages per conversation; configurable from 2 to 105. Advertised in health. |
-| `SEARCH_BUDGET_SEC` | `5` | Total search/result URL validation budget, constrained to 1–5 seconds. DuckDuckGo gets at most 2.5 seconds; fallback uses the remainder. |
-
-Fast (`Huihui-Qwen3-1.7B-abliterated-v2`) and Deep (`Huihui-Qwen3-4B-Thinking-2507-abliterated`) are fixed, verified GGUF presets. `POST /models/switch` accepts `{"model":"fast"}` or `{"model":"smart"}` on an idle managed backend; requests may enqueue after `/health` reports the new model ready. `OPENLENS_MODEL_SWITCH_KEY` optionally requires the `X-OpenLens-Model-Key` header. A transition stops the previous process before loading another, then verifies the new `/v1/models` alias before advertising it as ready.
-
-## HTTP contract
-
-`GET /health` is public and returns HTTP 200 with readiness in the JSON body:
+- `GET /health` is public. HTTP 200 means the router answered; check `status` and `model_ready` separately. `model_id` describes the current default route (`gpu`, `upstream`, or `fast`), `default_model` is `gpu`, and `models` reports explicit readiness. `python_tool` is true only after Linux isolation passes its startup probe.
+- `POST /enqueue` accepts `model: "gpu" | "fast"` (default `gpu`). `gpu` uses the registered 30B lease, then the optional operator upstream, then local Fast. `fast` always selects resident Qwen3 1.7B. A lost GPU can retry locally before any answer token, not after output has begun. There is no 4B switch route.
+- `POST /enqueue` and ticket/job routes accept an optional bearer secret (`API_SECRET` or `OPENLENS_API_SECRET`). The WebSocket authenticates in its first frame, not in the URL. CORS advertises `max_age=86400`; `CORS_ORIGINS` (or `ALLOWED_ORIGINS`) lists exact origins. Neither origin checks nor public presence prove user identity.
 
 ```json
-{"status":"ok","model_ready":true,"queue_size":0,"active_jobs":0,"model":"Huihui-Qwen3-1.7B-abliterated-v2","model_id":"fast","model_loading":null,"agent_mode":true,"event_polling":true,"max_conversation_messages":20}
-```
-
-`status` is `degraded` and `model_ready` is false if llama.cpp `/health` does not return 200 within two seconds. `browser_available` is true/false when the watchdog exports its verified readiness flag, or null when unknown. `mode` is `fast_search` if the queue exceeds five or browser readiness is explicitly false; otherwise it is `full_browser`, meaning the policy permits attempting a browser read. A missing browser degrades requests to snippets and emits a truthful status event. The initial 45-second estimate is a heuristic; successful generation durations update an exponential moving average. It is not a measured benchmark.
-
-`POST /enqueue`, with `Content-Type: application/json` and optional `Authorization: Bearer ...`:
-
-```json
-{"messages":[{"role":"user","content":"What does this project do?"}],"conversation_messages":1,"use_browser":true,"deep_read":true,"agent_mode":true,"temperature":0.2,"client_id":"browser-uuid"}
+{"messages":[{"role":"user","content":"Inspect the Architecture Hub"}],"model":"gpu","conversation_messages":1,"use_browser":true,"deep_read":true,"agent_mode":true,"client_id":"browser-uuid","temperature":0.2}
 ```
 
 ```json
-{"job_id":"unguessable-random-ticket","status":"queued","position":1,"estimated_wait_sec":0,"heavy_load":false,"agent_mode":true,"event_polling":true}
+{"job_id":"opaque-ticket","status":"queued","position":1,"estimated_wait_sec":0,"agent_mode":true,"websocket":true,"event_polling":true,"model_id":"fast"}
 ```
 
-Roles are user/assistant only; the last message must be a user message. Clients that trim history should send `conversation_messages` including the latest user message, leaving room for the assistant response under the conversation cap. This is a client-reported count, not a persistent server-side identity or quota. Temperature must be 0–0.2. Maximums: 4,000 characters per message, 12,000 aggregate UTF-8 content bytes, 128 characters in client ID, and 24,000 bytes in the complete request body (including chunked bodies). The server rejects malformed/oversized input with 422/413, invalid secrets with 401, and duplicate/full/network-limited queues with 429.
+The latest message must be a user message. Roles are user and assistant; temperature is 0–0.2 for the non-thinking path. Client-reported `conversation_messages` includes the pending user turn and is not a durable identity or quota. Default conversation cap is 20, configurable from 2 to 105. Maximums include 4,000 characters per message, 12,000 aggregate UTF-8 content bytes and 24,000 request bytes including chunked bodies. Queue entries are bounded and expire; duplicate requests and excess per-IP work receive 429. Behind the bundled loopback Cloudflare tunnel only, `TRUST_CLOUDFLARE_HEADERS=1` lets the router count work by visitor IP.
 
-A ticket may be accepted while the model is loading. If the dependency remains unavailable when processing begins, the stream ends with an explicit error and no invented response tokens. Clients should consult readiness before enqueueing and offer a retry. Enqueue does not perform a model request, so acceptance latency does not depend on model latency; no live sub-50 ms guarantee has been measured.
+## Job Stream and Steering
 
-`WS /ws/{job_id}` is the preferred browser transport. It checks the origin and accepts the optional runtime API secret in `{"type":"auth","key":"..."}`. Wait for `{"type":"ready"}`, then send `{"type":"start"}` to claim delivery. All events are individual JSON frames. A disconnect before claiming leaves the ticket available for fallback; a disconnect after claiming cancels the running job.
-
-`GET /stream/{job_id}` uses fetch-based SSE with the same Authorization header as enqueue. Native EventSource cannot supply this header. The response disables caching and proxy transformation, requests no buffering and a persistent connection, and opens with a padded SSE comment. Event frames are `data: <JSON>\n\n`:
+Use `/ws/{job_id}` first. Send `{"type":"auth","key":""}`, wait for `{"type":"ready"}`, then send `{"type":"start"}` to claim the stream. Do not attach multiple transports after claim. Before claim, use `GET /stream/{job_id}` or the cursor-based `GET /events/{job_id}` fallback if WebSocket cannot connect. SSE emits an initial keepalive and disables response transformations/buffering where supported; edge buffering can still occur. A claimed WebSocket disconnect or `DELETE /jobs/{job_id}` cancels the active task and closes its model stream.
 
 ```json
-{"type":"queue","position":3,"eta_sec":135,"heavy_load":true}
-{"type":"status","message":"Reading top web pages with Chromium…"}
-{"type":"sources","sources":[{"index":1,"title":"Example","url":"https://example.com/"}]}
-{"type":"token","content":"A token"}
+{"type":"status","phase":"agent","message":"Writing answer…"}
+{"type":"thinking","phase":"planning","step":2,"content":"..."}
+{"type":"token","content":"The router owns the queue. "}
+{"type":"sources","sources":[{"index":1,"title":"Architecture Hub","url":"https://gsor56.github.io/openlens/architecture/"}]}
 {"type":"done"}
-{"type":"error","message":"The backend could not complete this request. Check model readiness or try again."}
 ```
 
-Queue heartbeats occur after three seconds without another event, including during a long search/model call. Position 0 means the job is active. `done` and `error` are terminal alternatives. Each ticket supports exactly one stream; a second subscriber gets 409, and expired/unknown tickets get 404. Disconnecting cancels queued/active work and removes the in-memory job. Completed work is removed immediately after its terminal frame is consumed. Streams cannot reconnect/replay after being claimed.
+`workspace` events advertise inspected sources and discovered targets. `POST /jobs/{job_id}/control` accepts `pause`, `read` (with `target`), `steer` (with `instruction`), `resume`, or `finish`. Reads and steering are accepted while paused; the current bounded tool or model step reaches a safe boundary first. Source events may include scoped file paths and line ranges instead of URLs. Synthesis can preserve partial output or provide explicitly labeled evidence if generation times out.
 
-`GET /events/{job_id}` is the Quick Tunnel fallback. It consumes the same frames in JSON `{"events":[...],"closed":false}` windows of up to 24 events; a window can wait up to three seconds for its first event. Request them sequentially from the same ticket, not concurrently or alongside SSE. A terminal window closes the ticket. A disconnect during an active poll or absence of a poll for about eight seconds cancels unfinished work.
+## Retrieval and Python
 
-`POST /jobs/{job_id}/control` lets an active Research job `pause`, `read` a registered `target`, `steer` with a short `instruction`, `resume`, or `finish`. Reads and steering require a paused boundary. Research may send `thinking`, `workspace`, and `control` events in addition to the regular stream events.
+Research needs `use_browser`, `deep_read` and `agent_mode`. The model chooses up to three actions from schema-constrained options. Search is capped at five seconds overall. A reader opens public URLs by HTTP first, extracts the lead and relevant chunks and keeps a few clean links. Thin snippets must lead to a read before synthesis when a useful page is available. Public URL targets reject credentials/private ranges and pin HTTP to the checked DNS address. Optional Chromium is serialized and remains disabled for public Research; use network egress controls as defense in depth. Server file tools require an explicit `AGENT_WORKSPACE_DIR`, use a resolved read-only scope, and should stay off on a shared router.
 
-`DELETE /jobs/{job_id}` cancels work and returns `{"status":"cancelled"}`, including for an unknown ticket. A ticket contains 192 bits of randomness and is an access capability. There are no user accounts: whoever holds a ticket and the configured shared secret can stream/cancel that ticket. Never publish job IDs. This is intentionally not per-account authorization.
+Source-free direct chat does not fake a context wrapper. With retrieved evidence, the question is wrapped with grounded excerpts in the latest user turn; the static system message stays first. Local Fast uses bounded context and llama.cpp's prefix cache. Optional remote OpenAI-compatible providers can lack JSON schema enforcement or reasoning deltas; unsupported capabilities are reported/degraded without invented thoughts. Ask users to verify model answers in originals.
 
-## Load, IP accounting and memory
+`use_python: true` allows short, model-selected offline Python work when `ENABLE_PYTHON_SANDBOX=1` and the Linux probe succeeds. At most three runs per message. Bubblewrap namespaces, seccomp, memory limits, a temporary filesystem, and a stripped environment isolate it from the router. Code is capped at 2,400 bytes, execution at 10 seconds with 512 MiB address space, and merged output at 8 KiB. No isolation means no execution; a Windows subprocess fixture is not an isolation test. Results are task data, not persistent memory.
 
-There is one pending job per client ID, ten pending jobs per observed IP, and at most 100 retained tickets globally. IDs and IPs are hashed with a process-local salt; arbitrary X-Forwarded-For headers are ignored. A client ID is a rate-limit aid, not identity or authentication. Clients behind a shared NAT share the ten-job network allowance.
+## Presence and GPU Lifecycle
 
-By default a loopback tunnel's connections share the loopback IP allowance: ten pending jobs total. To support up to 100 users through cloudflared, explicitly set `TRUST_CLOUDFLARE_HEADERS=1` while binding the backend to loopback and disabling uvicorn proxy-header rewriting. Only a loopback connection with a valid global `CF-Connecting-IP` is then honored. Cloudflare must be the public edge and overwrite this header; leave this setting off if the origin is directly reachable. Application rate limits alone are not protection against a distributed denial of service.
+`/ws/presence` has its own exact-origin check and bounded subscriber pool. Send `hello` then periodic `heartbeat` frames; the server responds with `pong` and aggregate `presence` snapshots. No session identifiers are broadcast.
 
-When the pending queue exceeds five, full Chromium reads are skipped in favor of search snippets. This reduces work but no “3× faster” claim has been measured. The worker, browser lock, queue cap, bounded input, and 64-event per-job backpressure prevent unbounded request buildup. A stalled consumer aborts generation after a ten-second event-write deadline. Active generation has a 300-second deadline. Search engines and source sites can fail, block automation or throttle requests.
-
-## Grounding, context and model constraints
-
-Search-query preparation normally uses the user's first 24 words, capped at 200 characters, without another model inference. The optional long-question rewriter (`QUERY_REWRITE=1`) times out after eight seconds. DuckDuckGo and the explicit `yahoo,wikipedia` fallback, including source-URL validation, share a five-second async deadline. Direct chat retains up to two public results and Research up to four leads. Clear requests for the latest stable Python version instead read the current official Python.org release page and verify its version and date directly. Freshness prompts carry the UTC date and no-evidence version replies do not guess.
-
-`deep_read` defaults to **false**. Under normal load, `deep_read:true` reads up to two thin hits over HTTP concurrently within six seconds. Trafilatura favors recall and includes tables; bounded HTML extraction recovers list items and headings. If no article can be read, the job can use the original snippets and discloses that it did not read a page. Only opt-in Fast deployments can attempt Chromium. The DDGS async deadline bounds the user's wait, not the lifetime of an already-running library thread.
-
-Live-search routing skips clear greetings, acknowledgments and self/model questions even when Research is selected. Ordinary chat additionally skips standalone arithmetic and common self-contained coding requests. Explicit search, documentation, citation, or freshness requests override the ordinary skip. The identity policy separates the OpenLens app (gsor56) from the selected Qwen model. Earlier replies are treated as fallible history; unsupported citation numbers are removed.
-
-Status SSE events now optionally carry `phase`, `duration_ms` and phase-specific counts. Phases are `query_prepare`, `search`, `browser_read` (opt-in), `context_prepare`, `first_token`; first-token events also include `elapsed_ms`. Source items optionally carry `read_mode: search_excerpt|article` to distinguish a real article extraction from a snippet. These are measured durations and do not contain prompts or article text. Existing clients can ignore the additive fields.
-
-Research requires `use_browser`, `deep_read` and `agent_mode`. Qwen chooses each of up to three actions from the available tools and registered targets. The planner gets at most 24 thinking tokens, followed by at most 48 grammar-constrained action tokens. The gather deadline is 95 seconds on Fast and 130 on Deep. The 100-second synthesis deadline returns partial text or labelled excerpts. Chromium and server file reads remain opt-in and are disabled for public Research.
-
-Chromium has a semaphore of one and is closed in `finally`. Images/media/fonts and other unnecessary request types, service workers and WebSockets are blocked. Public URL checks reject private/reserved IPs, credential-bearing URLs, non-HTTP schemes and nonstandard ports, including document redirects and allowed subrequests. **DNS rebinding/TOCTOU is not eliminated by application checks**: enforce network egress restrictions on the host/container before treating hostile source pages as strongly isolated. Full untrusted browser isolation is not proven by these tests.
-
-At most eight recent conversation messages are considered. The first system message is identical across chat, Research decisions and synthesis for a preset. The latest message wraps evidence in `<evidence>`; without evidence, normal chat passes the question unchanged. The backend uses approximately 3.5 characters per token, then verifies the rendered result with `/apply-template` and `/tokenize`. An overflow gets one conservative UTF-8 retry. Thought and final text have separate token limits and use cached `/completion` continuations. Only the final planner continuation is grammar constrained, so the model can think before selecting a valid action.
-
-The pinned llama.cpp enables `--cache-prompt` for prefix caching; `--cache-reuse` shifting is off. Keep one 4,096-token slot, `q8_0` KV caches, two inference and batch threads, and the default 105% model CPU limiter. Fast retains `--load-mode none`; Deep uses `--load-mode dio` and the model-file cache is reclaimed at load. Qwen thinking uses temperature 0.6, top-p 0.95, top-k 20, repetition penalty 1.05 and presence penalty 1.15; non-thinking uses at most 0.2 temperature. The `-b 16 -ub 16` prefill batches shorten the interval between native cancellation checks. Measure slot release separately from API cancellation and FIFO availability.
-
-## Verified tests
-
-On 2026-12-08, Python 3.12 on the local temporary tools environment ran:
-
-```sh
-python -m unittest discover -s tests -v
-python -m py_compile backend/server.py
+```json
+{"type":"hello","session_id":"random-per-page-session-id","page":"chat","visible":true,"webdriver":false,"interacted":true}
 ```
 
-All **12 tests passed** in the final local run (34.855 seconds with concurrent workstation activity). They use real ASGI requests, SSE parsing, and mocked llama HTTP endpoints: ten-client FIFO ordering and single inference; actual heavy-load Chromium bypass; token streaming and cleanup; heartbeat/auth/validation/dedup limits; queued and active cancellation; exact-token context pruning; private URL rejection; chunked body bounds; explicit loopback/Cloudflare-header trust; a degraded model producing an honest terminal error without fabricated tokens; search fallback disclosure/private-URL filtering/deduplication; and complete search failure returning no fabricated sources. The heartbeat test waits for the real heartbeat code path rather than relying on an arbitrary scheduling delay. Python compilation also passed. GitHub CI remains separately verifiable.
+| Route | Contract |
+| --- | --- |
+| `GET /api/live/stats` | Public snapshot: `active_humans`, `pages`, `gpu`, `router`, and `heartbeat_sec` |
+| `GET /api/gpu/status` | Public GPU state, configured wake availability, boot/uptime/idle seconds and cooldown, no tunnel URL |
+| `POST /api/gpu/wake` | `{"session_id":"..."}`; requires verified current presence or configured API authorization |
+| `POST /api/gpu/register` | `{"url":"https://....trycloudflare.com","model":"Qwen3-30B-A3B-abliterated"}` plus `X-GPU-Secret`; validates health and returns an opaque lease |
+| `POST /api/gpu/unregister` | `{"lease":"..."}` plus `X-GPU-Secret`; prevents stale workers unregistering another worker |
 
-These tests do not download weights, execute real model inference, launch Chromium, benchmark CPU/RAM/throughput, or prove the availability of DuckDuckGo/Cloudflare/Altare. Record those live verification results separately.
+Clients send heartbeats every 15 seconds; the server drops stale sessions after 35 seconds. Visible, interacted, non-WebDriver sessions count toward six continuous seconds of prewarm eligibility. This is a client-side heuristic, not abuse-resistant identity. One async lock and a 180-second push cooldown prevent ordinary duplicate starts. Waking expires after ten minutes; the 90-second UI copy is only an estimate. The worker starts its idle shutdown at 15 minutes without inference when no verified sessions remain, unregisters, and cleans up its child processes. The router health-checks the lease and returns to fallback on failure. GPU inference uses a separately authorized WebSocket relay; neither browser nor static hosting receives the secret.
 
-A separate local live DDGS search on the same date returned `DDGSException: No results found.` for the DuckDuckGo backend. Direct HTTP checks saw a 202 challenge for Python GET/POST, which the application does not attempt to bypass. Live DDGS Yahoo search for `NASA Artemis` returned real NASA/Wikipedia URLs; multi-engine search for `Python programming` returned Python.org/Wikipedia results. An OpenLens-specific search still returned no results. Brave returned opaque relative URLs and was excluded from the fallback. This verifies only that some public search queries worked from the workstation, not a live Altare/browser/model-grounded answer or guaranteed coverage.
+## Deployment Limits
 
-## Live Altare verification, 2026-12-08
-
-The public Quick Tunnel in the root configuration was tested against the actual deployed backend and model. `scripts/live_smoke.py <endpoint> --web` **passed**: health reported model/browser ready; enqueue and stream returned HTTP 200; SSE delivered status, queue heartbeats, three source links, generated tokens, and a terminal `done`. The answer contained 245 generated characters, mentioned NASA, and included an inline `[Source N]` citation. First token arrived after **104.812 seconds**, total duration **105.125 seconds**, and the ticket release request succeeded. These are one-request observations, not throughput or uptime guarantees. The original prompt's 2–15-second first-token estimate was not reproduced by this web-grounded request.
-
-The basic no-web smoke produced real token streaming and `done`, with the required phrase present, but **failed the stricter exact-output assertion** because the model added text: 30 generated characters, first token 12.265 seconds. This is a model instruction-following limitation, not a successful exact-match test. No test expectation was relaxed to hide it.
-
-The live web smoke verifies retrieval links plus a real generated answer/citation. It does not establish factual correctness of every generated claim, citation entailment, or that every source yielded a full Chromium article extraction: failed page reads may fall back to snippets. It does not measure peak RAM, 100-user throughput, restart durability, or 24/7 availability. Those checks remain separate.
-
-## Search latency/quality revision
-
-After the user reported that live search was slow, the retrieval path was revised without changing model weights or inference flags: no extra model rewrite by default, bounded primary/fallback search, compact excerpts, opt-in bounded page reading, conditional source instructions, and conservative routing for conversational/coding requests. **18 tests passed in 16.299 seconds**, including stalled-primary fallback, DNS budget cancellation, optional-browser timeout with honest snippet metadata, direct-answer routing, explicit-search overrides, and the prior queue/auth/context tests. Compilation passed. The 105.125-second web result above belongs to the earlier full-page path; it must not be presented as a benchmark of this revised default. New live measurements are required after uploading and restarting the backend. None of these changes proves the 3B model will always follow identity/citation instructions or correct every prior mistake.
-
-## Final CPU and retrieval check
-
-Latest local suite: 21 tests (19 backend plus two CPU-budget tests) pass. Search query preparation now drops citation-format instructions and leading search/question boilerplate without an LLM call. In the final real server sequence, greeting, identity and HTML requests skipped retrieval and answered normally. NASA search retrieved two sources in805ms; response completed27.984s with an inline citation, using the new default of no Chromium page reading. Model first-token phase21.818s and client-observedfirsttoken27.281s distinguish inference from transport/client timing. See PERFORMANCE.json. The earlier105.125s used page reading and is a reference observation, not a controlled speed ratio.
-
-One inference/batch thread and the85%single-core model limiter yielded whole-container30secondCPUaverages74.34% and83.27% during the test sequence. This is not a hard container-wide peak cap. API, search, browser and tunnel remain outside the model limiter. Model accuracy remains imperfect despite improved sampled replies.
+Keep one uvicorn process, one queue worker and one Fast llama-server slot. The pinned local defaults are Q4_K_S, one decode thread, two batch threads, CPU polling off, a 105% model budget, 4,096 context and q8_0 KV. The 30B model and CUDA binaries stay on Kaggle, not Altare. Keep `KAGGLE_AUTO_WAKE=0` during first checks or on a public deployment without quota controls. Exact measurements, fixture scope and unverified prerequisites are in [STATUS.md](STATUS.md).

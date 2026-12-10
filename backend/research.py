@@ -53,6 +53,10 @@ def web_target(value: str) -> httpx.URL:
     port = {"http": 80, "https": 443}.get(url.scheme)
     if not port or not url.host or url.userinfo or url.port not in {None, port} or "%" in url.host:
         raise ValueError("Only public HTTP(S) destinations without credentials are supported.")
+    if url.host == "gsor56.github.io" and re.fullmatch(
+        r"/openlens/(?:architecture|chat|live|topics/[a-z0-9-]+)\.html", url.path
+    ):
+        url = url.copy_with(path=url.path.removesuffix(".html") + "/")
     return url.copy_with(fragment=None)
 
 

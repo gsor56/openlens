@@ -1,0 +1,238 @@
+import asyncio
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+import httpx
+
+from backend import gpu, inference, model_runtime, server
+from backend.model_catalog import CATALOG, DEFAULT_MODEL
+from backend.presence import Presence, PresenceFrame, STALE_SEC
+from kaggle_gpu import kernel, upload_model_dataset
+
+SECRET = "fake-worker-secret-not-used-in-production"
+TUNNEL = "https://fixture-kaggle.trycloudflare.com"
+ORIGIN = "https://gsor56.github.io"
+CONFIG = gpu.KaggleConfig(SECRET, "fixture-token", "owner/openlens-gpu", "owner/qwen3-30b-a3b-gguf", "https://router.example")
+SESSION = "session-id-fixture-valid-length"
+
+
+def frame(**changes):
+    return {"type": "hello", "session_id": SESSION, "page": "docs", "visible": True,
+            "webdriver": False, "interacted": False, **changes}
+
+
+class WorkerControl(unittest.IsolatedAsyncioTestCase):
+    async def test_wake_lock_and_cooldown(self):
+        engine = gpu.GPU(CONFIG)
+        began = asyncio.Event()
+
+        async def push(_):
+            began.set()
+            await asyncio.Future()
+
+        with patch.object(gpu, "push_kernel", new=AsyncMock(side_effect=push)) as launch:
+            self.assertEqual(sum(await asyncio.gather(*(engine.wake() for _ in range(12)))), 1)
+            await asyncio.wait_for(began.wait(), 1)
+            launch.assert_awaited_once()
+            self.assertEqual(engine.status()["state"], "waking")
+            await engine.close()
+            engine.waking_since = None
+            self.assertFalse(await engine.wake())
+            self.assertGreater(engine.status()["retry_after_sec"], 0)
+
+    async def test_presence_requires_continuous_verified_activity(self):
+        tracker = Presence(gpu.GPU(CONFIG), lambda: {})
+        subscriber = asyncio.Queue(maxsize=1)
+        initial = 100.0
+        session = tracker.update(PresenceFrame.model_validate(frame()), subscriber, initial)
+        self.assertEqual(tracker.tally(initial)[0], 0)
+        self.assertIsNone(tracker.humans_since)
+        self.assertIsNone(tracker.update(PresenceFrame.model_validate(frame(interacted=True)), asyncio.Queue(), initial + 1))
+        tracker.update(PresenceFrame.model_validate(frame(type="heartbeat", interacted=True)), subscriber, initial + 2)
+        self.assertEqual(tracker.tally(initial + 2), (1, {"chat": 0, "docs": 1, "live": 0, "home": 0}))
+        self.assertEqual(tracker.humans_since, initial + 2)
+        tracker.update(PresenceFrame.model_validate(frame(type="heartbeat", interacted=True, visible=False)), subscriber, initial + 3)
+        self.assertIsNone(tracker.humans_since)
+        tracker.update(PresenceFrame.model_validate(frame(type="heartbeat", interacted=True)), subscriber, initial + 4)
+        self.assertEqual(tracker.humans_since, initial + 4)
+        tracker.prune(initial + STALE_SEC + 5)
+        self.assertNotIn(session.session_id, tracker.sessions)
+
+    async def test_autowake_waits_for_threshold(self):
+        tracker = Presence(gpu.GPU(CONFIG), lambda: {})
+        tracker.update(PresenceFrame.model_validate(frame(interacted=True)), asyncio.Queue(maxsize=1), gpu.time.monotonic())
+        with patch.object(tracker.gpu, "wake", new=AsyncMock()) as wake:
+            for elapsed in (0, 6.1):
+                tracker.humans_since -= elapsed
+                task = asyncio.create_task(tracker.run())
+                await asyncio.sleep(0)
+                self.assertEqual(wake.await_count, int(elapsed > 0))
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            wake.assert_awaited_once_with(automatic=True)
+
+    async def test_rejects_wrong_endpoint_model_and_stale_unregistration(self):
+        engine = gpu.GPU(CONFIG)
+        with patch.object(engine, "healthy", new=AsyncMock(return_value=True)) as healthy:
+            for invalid in ("http://127.0.0.1", TUNNEL + "/hidden", TUNNEL + "@127.0.0.1", TUNNEL + ".example.org"):
+                self.assertEqual(await engine.register(invalid, gpu.GPU_MODEL), ("", 422))
+            self.assertEqual(await engine.register(TUNNEL, "wrong-model"), ("", 422))
+            healthy.assert_not_called()
+            lease, code = await engine.register(TUNNEL, gpu.GPU_MODEL)
+            self.assertEqual(code, 200)
+            self.assertTrue(engine.route.relay)
+            await engine.unregister("wrong-lease-value")
+            self.assertIsNotNone(engine.route)
+            await engine.unregister(lease)
+            self.assertIsNone(engine.route)
+
+    def test_stages_private_public_only_kernel_and_matches_dataset_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            gpu.stage_kernel(CONFIG, target)
+            metadata = json.loads((target / "kernel-metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["machine_shape"], "NvidiaTeslaT4")
+            self.assertEqual(metadata["dataset_sources"], [CONFIG.dataset])
+            self.assertTrue(metadata["is_private"])
+            source = (target / "kernel.py").read_text(encoding="utf-8")
+            self.assertIn(CONFIG.router, source)
+            for secret in (CONFIG.secret, CONFIG.token):
+                self.assertNotIn(secret, source + json.dumps(metadata))
+            compile(source, "kernel.py", "exec")
+        for field in ("REPO", "REVISION", "GGUF", "SIZE", "SHA256"):
+            self.assertEqual(getattr(kernel, field), getattr(upload_model_dataset, field))
+
+    def test_kernel_idle_requires_no_humans_and_no_active_request(self):
+        activity = kernel.Activity()
+        self.assertFalse(activity.expired(0, activity.last + 899))
+        self.assertFalse(activity.expired(1, activity.last + 901))
+        self.assertTrue(activity.expired(0, activity.last + 901))
+        activity.inflight = True
+        self.assertFalse(activity.expired(0, activity.last + 901))
+
+
+class RouterIntegration(unittest.TestCase):
+    def setUp(self):
+        engine = gpu.GPU(CONFIG)
+        self.enterContext(patch.object(engine, "healthy", new=AsyncMock(return_value=True)))
+        self.enterContext(patch.object(server, "gpu", engine))
+        self.enterContext(patch.object(server, "presence", Presence(engine, server.router_view)))
+        self.enterContext(patch.object(server, "manager", server.QueueManager()))
+        self.enterContext(patch.object(server, "UPSTREAM", None))
+        self.enterContext(patch.object(server, "API_SECRET", ""))
+        self.enterContext(patch.object(server, "probe_fast", new=AsyncMock(return_value=True)))
+        self.client = self.enterContext(TestClient(server.app))
+
+    def test_presence_filters_bots_and_removes_departures(self):
+        with self.assertRaises(WebSocketDisconnect), self.client.websocket_connect("/ws/presence", headers={"Origin": "https://example.org"}):
+            self.fail("Disallowed origin reached the presence socket")
+        with self.client.websocket_connect("/ws/presence", headers={"Origin": ORIGIN}) as channel:
+            channel.send_json(frame(webdriver=True, interacted=True))
+            self.assertEqual(channel.receive_json(), {"type": "pong"})
+            self.assertEqual(channel.receive_json()["active_humans"], 0)
+            channel.send_json(frame(type="heartbeat", interacted=True, page="live"))
+            for _ in range(6):
+                update = channel.receive_json()
+                if update.get("active_humans") == 1:
+                    break
+            self.assertEqual(update["pages"]["live"], 1)
+            self.assertNotIn(SESSION, json.dumps(update))
+            channel.close()
+            while channel.receive()["type"] != "websocket.close":
+                pass
+        self.assertEqual(self.client.get("/api/live/stats").json()["active_humans"], 0)
+
+    def test_secret_required_and_routes_are_per_message(self):
+        data = {"url": TUNNEL, "model": gpu.GPU_MODEL}
+        self.assertEqual(self.client.post("/api/gpu/register", json=data).status_code, 403)
+        self.assertEqual(self.client.post("/api/gpu/wake", json={}).status_code, 403)
+        headers = {"X-GPU-Secret": SECRET}
+        registered = self.client.post("/api/gpu/register", json=data, headers=headers)
+        self.assertEqual(registered.status_code, 200)
+        health = self.client.get("/health").json()
+        self.assertEqual((health["model_id"], health["default_model"]), ("gpu", "gpu"))
+        self.assertNotIn(TUNNEL, json.dumps(health))
+        for model, expected in ((None, "gpu"), ("fast", "fast")):
+            prompt = {"messages": [{"role": "user", "content": "hi"}], "client_id": expected}
+            if model:
+                prompt["model"] = model
+            ticket = self.client.post("/enqueue", json=prompt)
+            self.assertEqual(ticket.json()["model_id"], expected)
+            self.client.delete("/jobs/" + ticket.json()["job_id"])
+        self.assertEqual(self.client.post("/models/switch", json={"model": "deep"}).status_code, 404)
+        self.client.post("/api/gpu/unregister", json={"lease": registered.json()["lease"]}, headers=headers).raise_for_status()
+        self.assertEqual(self.client.get("/api/gpu/status").json()["state"], "sleeping")
+
+
+class RelayIntegration(unittest.IsolatedAsyncioTestCase):
+    async def test_upstream_sends_schema_and_streams_separate_thoughts(self):
+        async def relay(upstream, body, headers):
+            self.assertEqual(headers, {"Authorization": "Bearer " + SECRET})
+            self.assertTrue(body["chat_template_kwargs"]["enable_thinking"])
+            self.assertEqual(body["response_format"]["schema"], {"type": "object"})
+            for delta in ({"reasoning_content": "Check it."}, {"content": "{}"}):
+                yield json.dumps({"choices": [{"delta": delta}]})
+            yield "[DONE]"
+
+        route = inference.Upstream(TUNNEL + "/v1", gpu.GPU_MODEL, SECRET, relay=True)
+        with patch.object(inference, "relay_frames", relay):
+            async with httpx.AsyncClient() as client:
+                events = [event async for event in inference.upstream_completion(client, route,
+                          [{"role": "user", "content": "Calculate."}], thought_tokens=48, answer_tokens=96,
+                          temperature=.2, schema={"type": "object"})]
+        self.assertEqual(events, [("thinking", "Check it."), ("content", "{}")])
+
+    async def test_mid_prefill_gpu_failure_reuses_job_on_cpu(self):
+        engine = gpu.GPU(CONFIG)
+        route = inference.Upstream(TUNNEL + "/v1", gpu.GPU_MODEL, SECRET, relay=True)
+        engine.registered = gpu.Registration(route, "lease")
+        payload = server.EnqueueRequest(messages=[server.Message(role="user", content="hi")], client_id="qa", use_browser=False)
+        job = server.Job("ticket", "owner", "address", payload, upstream=route)
+
+        async def chunks(*args, upstream=None, **kwargs):
+            if upstream:
+                raise httpx.RequestError("GPU down")
+            yield "content", "CPU reply"
+
+        fit = AsyncMock(return_value=([{"role": "user", "content": "hi"}], [], "prompt"))
+        with patch.object(server, "gpu", engine), patch.object(server, "fit_context", fit), patch.object(server, "model_completion", chunks):
+            async with httpx.AsyncClient() as client:
+                await server.stream_answer(job, client, [], False, gpu.time.monotonic())
+        self.assertEqual([call.kwargs["upstream"] for call in fit.await_args_list], [route, None])
+        events = [job.events.get_nowait() for _ in range(job.events.qsize())]
+        self.assertIn({"type": "token", "content": "CPU reply"}, events)
+        self.assertIsNone(engine.route)
+
+
+class LocalModelTests(unittest.TestCase):
+    def test_fast_is_the_only_local_weight_and_preserves_cpu_flags(self):
+        self.assertEqual(set(CATALOG), {"fast"})
+        with tempfile.TemporaryDirectory() as folder, patch.object(model_runtime, "installed", return_value=True), \
+             patch.object(model_runtime.subprocess, "Popen") as process:
+            runtime = model_runtime.ModelRuntime("http://llama", managed=True, root=Path(folder))
+            self.assertEqual(runtime.model, DEFAULT_MODEL)
+            runtime.spawn(DEFAULT_MODEL)
+            command = process.call_args.args[0]
+            for flag, value in {"--load-mode": "none", "--parallel": "1", "-c": "4096", "--poll": "0"}.items():
+                self.assertEqual(command[command.index(flag) + 1], value)
+            self.assertIn("--cache-prompt", command)
+
+    def test_thinking_tags_split_across_chunks_do_not_leak(self):
+        parser = inference.TaggedThought()
+        parts = list(parser.feed("<thi"))
+        parts += parser.feed("nk>Verify the page.</th")
+        parts += parser.feed("ink>Final ans")
+        parts += parser.feed("wer. <", final=True)
+        self.assertEqual(parts, [("thinking", "Verify the page."), ("content", "Final ans"), ("content", "wer. <")])
+
+    def test_no_think_prefix_follows_clean_user_content(self):
+        user = "<|im_start|>user\nhi<|im_end|>\n"
+        self.assertEqual(inference.assistant_prefix(user) + inference.THINK_OPEN + inference.THINK_CLOSE,
+                         user + "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        self.assertEqual(inference.sampling(0, 0.2)["temperature"], 0.2)
+        self.assertEqual(inference.sampling(224, 0.2)["temperature"], 0.6)

@@ -1,0 +1,133 @@
+@@ deep-reading
+Related: live-search reading-sources research
+## Read the document behind the search hit
+The Read pages toggle lets the Altare router try full public documents when a snippet is thin. Its first route is bounded async HTTP, not a browser process. The reader extracts the lead, headings, table content and useful links, then ranks chunks against the current question. That means the model can see the subject overview before a keyword-heavy footnote. The 30B Kaggle worker does not crawl websites: it receives a compact subset of the results from this same pipeline, just like the CPU model.
+
+Before retrieving a page, the reader checks its scheme and host and rejects local, credential-bearing and otherwise unsupported targets. Redirects must stay within the public-fetch rules. GitHub blob URLs can be normalized to raw content for small text reads. This is still a public reader, not a way to sign in to an account or operate a browser remotely. Links from extracted pages can be offered to Research as discovered targets; the presence of a link in the preview does not make the link a source the model has used.
+## Extraction paths and trade-offs
+| Path | Strength | Failure boundary |
+| HTTP plus Trafilatura | Fast, recall-oriented content extraction with tables | May miss client-rendered or paywalled sections |
+| Semantic HTML fallback | Retains useful headings, paragraphs, lists and native table cells | Still cannot execute JavaScript or recover missing API responses |
+| Optional Chromium | Can recover content rendered after JavaScript | Off by default for Research; serialized to avoid exhausting Altare RAM |
+| Snippet or no source | Preserves retrieval when page reading fails | Cannot support details absent from the excerpt |
+
+For broad questions use the lead as the overview and request narrower ranked sections for details. Search terms matching list names or table headings improve the odds that useful rows survive packing. If a web page has pagination, retrieve a few relevant pages explicitly; the agent cannot infer omitted rows or crawl a whole site beyond its bounded research actions.
+## Request example
+```json
+{"model":"gpu","use_browser":true,"deep_read":true,"agent_mode":true,"client_id":"read-example","messages":[{"role":"user","content":"Read https://gsor56.github.io/openlens/architecture/ and identify the router and inference ports."}]}
+```
+
+The URL from the prompt is an eligible target, so the planner can choose it without waiting for a search hit. A `workspace` event can show the opening, excerpt and followable links. Control requests use the discovered target key (for example `T1`) rather than arbitrarily sent filesystem paths or tool data. The chat can show a read-only preview without launching a video stream or remote desktop.
+## Recover from incomplete extraction
+If you got a page title but no body, open the original and look for a standalone documentation page, accessible report or raw text counterpart. If the original is already public but the preview omits the relevant cells, ask for those cell names and specify the heading. Use Take over to select a discovered subordinate page, then resume or finish. With high queue depth the router can skip expensive page reads; a prominent UI badge is not evidence that a page rendered. On deadlines the agent uses previously collected material rather than silently treating an unread link as evidence.
+## Performance and interpretation
+Network time, parsing time, and model prefill are separate. Limiting reads and excerpts enables more predictable shared latency and leaves memory for llama. It also means broad questions can outrun the available text. Keep the task to a few documents, record page scope and publication date, and double-check important figures in the original. Even structural table extraction cannot infer whether the author measured, estimated, or merely quoted a number; inspect the method and accompanying notes.
+
+@@ writing-and-editing
+Related: writing-prompts conversation-history reading-sources
+## Draft locally, revise deliberately
+Provide a source draft, audience, and concrete edit request. OpenLens can retain headings, turn prose into a checklist, draft an alternate introduction, or compare versions. The browser applies edits to the active conversation only; it does not have access to documents from other chats or a user's file tree. Place the text to revise under a clear boundary and say which names, units, citations or obligations may not be changed. For private documents, create a redacted excerpt first and ensure that the selected endpoint is appropriate for the text.
+
+When an edit requires no current facts, turn Search off. The router can go directly to inference, and external search should not receive text merely because an assistant is revising phrasing. With 30B selected, that turn may route to Kaggle when it is live or the CPU while waking. Choose Fast explicitly if you want a stable comparison against the same local runtime. Do not claim a style improvement is a reliable measure of model quality without checking both outputs against the same brief.
+## Select a revision workflow
+| Objective | Ask for | Final inspection |
+| Copy edit | Fix grammar, retain terminology | Names, numbers, negations and quoted text |
+| Condense | Target length and what evidence to keep | Missing caveats and scope shifts |
+| Restructure | Explicit destination format and section order | Headings, links, table columns and accessibility |
+| Fact-check a draft | Verify named claims from identified public sources | Source date, scope, and actual supporting passage |
+
+Copy Markdown retains the text for editors and issue trackers, while the live chat renders sanitized markup. Copy code uses the code block rather than its UI controls. Export preserves the active branch and source metadata; using Edit & resend or Regenerate can replace that branch. Export the previous version first if you want an audit trail in your own editor.
+## Prompt and acceptance example
+```text
+Rewrite the release note below for a self-hosting operator.
+Keep all port numbers, environment variable names and limits unchanged.
+Use one summary sentence, then three bullets. Do not add deployment claims.
+Draft: GitHub Pages serves the UI. The Altare API listens on 8000.
+CPU inference uses the host-local llama-server on 8080.
+```
+
+Read the answer in two passes. First compare entities to the original: the web frontend does not run the model, and the launch benchmark is not the same as a service guarantee. Then review audience and length. If the response adds a promised date or throughput value, remove it unless that claim is independently supported. Use inline code for configuration names so readers can copy them correctly.
+## Recover without losing the original
+For a bad revision, edit the user brief or regenerate only the turn after a copy or export. If an earlier correction fell outside model context, restate the requirement on the latest turn. A partial response after Stop can be selected and kept locally; the server is not a version-control system. Long Markdown tables can be awkward to review on a phone, so ask for shorter rows or an alternate bullet summary without altering the numbers.
+## Keep the editor loop efficient
+Long drafts cost prefill tokens and compete with recent history. Divide them at natural section boundaries and reuse a compact style and facts checklist, not the entire previous conversation. Ask for changes anchored to paragraphs or headings so you can apply them yourself. More thought tokens can improve a difficult comparison, but visible thought is not editorial approval. Final judgment comes from comparing the output to the supplied evidence and constraints.
+
+@@ coding
+Related: writing-prompts learning account-security
+## Turn code help into a checkable result
+OpenLens is useful for small snippets, function contracts, test inputs, and explanations of compiler or runtime errors. Supply the language version, required inputs and outputs, and the relevant error, then ask for a minimal fix and tests. Do not paste production credentials or a whole environment dump. Direct Fast chat is suitable for a syntax question; request Search or Research when exact current library and documented API details matter. A generated patch is text, so review and test it before adopting it.
+
+The optional `run_python` tool runs on the Altare router, not in the browser or the Kaggle inference process. It is intended for offline arithmetic, data parsing, and self-contained verification with the Python standard library. The active model can request the tool only when it is offered in a bounded agent decision. The file reader is a separate read-only Research capability for operator-enabled directories; it is not a source of code, packages, or credentials for the sandbox.
+## Choose the right validation path
+| Method | Can check | Cannot check |
+| Explanatory chat | Proposed algorithm, edge cases, sample code | Whether the code was executed |
+| Python toggle / Research tool | Bounded isolated snippets with literal inputs | Network, pip installs, host files, GPU APIs or other languages |
+| Your own test suite | Project integration, packages, regression behavior | Claims beyond your fixtures unless you add coverage |
+
+For stateful tests or third-party dependencies, use your own development environment. The router caps Python at three tool actions per message and enforces a ten-second deadline, 512 MiB address-space limit and 8 KiB combined output. No execution is attempted when the isolation probe fails or the managed container lacks memory headroom. Restricted processes cannot fork or run system commands; each run gets a fresh writable scratch area, so use explicit inputs if you need to repeat a check.
+## Example of a planner decision
+```json
+{"action":"run_python","args":{"code":"values = [3, 1, 3, 2]\nresult = sorted(set(values))\nassert result == [1, 2, 3]\nprint(result)"}}
+```
+
+The decision shown is a model-to-router contract, not a user-callable execution API. Look for the Running Python pill and the result preview before treating a response as executed. An `ok` result shows that particular program completed for its literal inputs, not that a general contract was proved. Output can be clipped for model context and UI. Include boundary cases, such as empty input and duplicate values, rather than a single happy-path print.
+## Troubleshoot incorrect or unverified code
+If no Python tool result appears, the planner might not have emitted a valid action, the tool may be disabled, or the call may have timed out. Do not accept a claim that tests ran without an actual result. Ask for test cases as plain code instead, and run them in the project. The sandbox cannot install modules or see your working directory. For runtime errors, capture the smallest failing input and the precise exception with private paths or values removed, then ask for cause and a regression test.
+## Optimize for small reproducible inputs
+Small controller actions are cheaper to plan, run and inspect. Keep inputs literal and only print the verification data the reply needs; three long tool turns can occupy the single FIFO much longer than a direct answer. Streamed fenced code blocks and their Copy buttons reduce friction, but syntax colors do not validate the code. Reproducibility means a runnable version and labeled inputs, not just confident explanations or the appearance of test output.
+
+@@ learning
+Related: writing-prompts coding hallucinations
+## Set a learning objective and feedback loop
+Use OpenLens as a tutor that generates examples and practice, not an authority that can certify a result. Give your starting point and a measurable goal such as “I know functions; by the end I want to trace an asynchronous queue with one producer.” Ask for one worked example, pause to solve a variant yourself, and then ask the model to give a hint before the solution. If an analogy is offered, request a counterexample or the condition that limits it.
+
+Keep verified definitions and the exercises you solved in a separate note or the current conversation. The browser can save the dialogue; the router receives a bounded slice of that dialogue and no learning profile across separate chats. When you switch topics, explicitly supply the background relevant to the new one. The 30B route may handle a more complex explanation than Fast, but either can make mistakes in derivations or teach obsolete details without live sources.
+## Pick a mode for the kind of task
+| Study activity | Useful controls | How to assess it |
+| Explain a stable concept | Search off; direct reply | Restate it and give your own example |
+| Compare conflicting definitions | Search plus Read pages or Research | Compare primary sources before reconciling terms |
+| Verify arithmetic on inputs | Python enabled if supported | Check inputs, program output, and method |
+| Prepare for an assessment | One exercise per turn; ask for a hint | Solve independently and check official materials |
+
+Visible thinking can show when Qwen evaluates an example, but it is not necessarily a clean instructional proof. Ask for the finished derivation in the answer with each step made explicit and with units preserved. If a number matters, obtain a small independent calculation or check the cited table. Use actual tool output, not just a statement in prose claiming a test passed.
+## An actionable tutoring prompt
+```text
+Teach me why a bounded FIFO queue applies backpressure.
+Assume I know lists but not async I/O. First show a queue of size two.
+Give a trace with one blocked producer. Ask me to predict the next state.
+Wait for my answer before revealing the solution.
+```
+
+For an applied follow-up, compare the model's trace with OpenLens itself: while one worker generates, later jobs report position and approximate wait; a cancelled current ticket releases worker capacity. The teaching example should distinguish queued work from active work and from streamed output. It should also distinguish the queue size policy from the per-client pending-job limit.
+## When instruction starts to drift
+Stop and restate the invariant if the lesson contradicts an earlier example. For a subject with current standards, narrow the task to a named primary source and read its relevant section. When two models disagree, do not vote based on confidence or visible thought; check the worked example and the original definitions. If the conversation has become too long, start fresh with a small note of what you already know and which part is still confusing.
+## Use time where it improves learning
+Short exercises let you identify exactly which assumption is wrong. Running Search or deep Research on every turn can distract from understanding and consume the shared queue. Turn those modes on for contemporary information and use straightforward synthesis for stable material. Record challenged claims separately from confirmed ones. If GPU warm-up brings a CPU fallback response, evaluate it for the exercise it actually answered; rerun a more difficult variant once the live board confirms 30B is serving.
+
+@@ research
+Related: deep-reading reading-sources comparing-options
+## A planner chooses within a bounded workspace
+Enable Search, then Read pages, then Research. The FastAPI router gives the selected Qwen route a structured decision prompt with the question, available capabilities, discovered targets, compact results, and steering if present. It can request a search, open a discovered public page or link, search or read an allowed workspace, run bounded Python if available, or end collection. It does not receive a general browser session, upload command, private protocol route, or engine credential. JSON validation checks the action and arguments, and the router rechecks capability, target and budget at execution time.
+
+When an explicit URL is present it goes into the candidate list immediately, and recovery can read it if the planner fails. If snippets only describe a list or page and omit the requested facts, the eligible next action favors reading a promising result rather than reporting its title as the answer. Failures in model planning, page fetching or fetching live evidence remain visible and never generate fictitious tool outputs.
+## From lead to evidence
+| Control or decision | State change | What you see |
+| Search / browse | Find leads, then extract a bounded page | Status, selectable targets and a read-only excerpt |
+| Take over | Pause before the next safe action | Discovered pages/files and a short instruction field |
+| Read selected / Resume | Read the chosen target or give initiative back | Preview update and continuing timeline |
+| Write answer / Stop | End gathering and synthesize, or cancel the job | Answer from available evidence, or a stopped stream |
+
+Steering is not a persistent browser profile or hidden training signal. It applies to the current job, and the selected read has priority in answer packing. The control request accepts a known target ID, not an arbitrary path or secret. The operator's file feature is off unless explicitly configured with an authenticated API and a read-only workspace boundary.
+## Example control and resulting event
+```json
+POST /jobs/example-ticket/control
+{"action":"read","target":"T2"}
+
+{"type":"status","phase":"agent_decision","step":2,"action":"browse_url","origin":"steered","message":"Next action selected."}
+```
+
+Tool focus and model reasoning are distinct. A `thinking` delta is a model-produced fragment from the planning or answer generation call. An Activity pill is a router observation such as “Running Python” or “Reading.” If the planner produces invalid JSON or times out, the controller may fall back to a suitable discovered read or stop gathering; it does not invent a plan or a thought summary after the fact.
+## Handle deadlines and weak synthesis
+There are up to three Research action steps, and manual pauses share that gather deadline. Source reads have their own shorter wall budgets. The agent can finish with less than exhaustive evidence; this is expected when a site needs authentication, an extracted page is missing rows, or the planner's answer is invalid. If an answer times out after visible text, OpenLens keeps the partial answer and can show collected material separately. Open the cited URL and verify each consequential claim before relying on it.
+## Keep research aimed at a decision
+Give a bounded question and say when to stop: two official references, an exact configuration table, or a decision matrix with missing values marked. More links and full pages do not necessarily help. The Altare queue serializes work, and irrelevant pages take latency and model context away from sources that matter. Switch to one-shot search for a single current number when a trusted source already gives it; use Research when following a link or applying a comparison to several passages changes the outcome.

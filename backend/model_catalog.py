@@ -56,10 +56,6 @@ if FAST_QUANT not in FAST_MODELS:
 DEFAULT_MODEL = FAST_MODELS[FAST_QUANT]
 CATALOG = {
     "fast": DEFAULT_MODEL,
-    "smart": ModelSpec("smart", "Huihui-Qwen3-4B-Thinking-2507-abliterated", "Deep · Qwen3 4B Thinking", "Q4_K_M",
-                       "Huihui-Qwen3-4B-Thinking-2507-abliterated-i1-GGUF", "e1e518c47305e92a3d52f25a92835b2322c13f81",
-                       "Huihui-Qwen3-4B-Thinking-2507-abliterated.i1-Q4_K_M.gguf", 2497281632,
-                       "ec3ab8a45bb9c13fcde0bd914becc03019330f2b03bfb493de1e7a3db14bba21", True),
 }
 
 
@@ -103,7 +99,7 @@ def provision() -> None:
         partial_size = part.stat().st_size if part.is_file() else 0
         required += model.size - min(model.size, partial_size)
     if required and shutil.disk_usage(MODELS_DIR).free < required + DISK_RESERVE:
-        raise SystemExit("Insufficient disk for the selected Fast and Deep GGUFs and the install reserve; existing models were not removed.")
+        raise SystemExit("Insufficient disk for the Fast GGUF and the install reserve; existing models were not removed.")
     for model in CATALOG.values():
         if installed(model):
             continue
