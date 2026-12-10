@@ -15,7 +15,7 @@
  const modelPicker=$('#model-switcher'), modelTrigger=$('#model-preset'), modelMenu=$('#model-menu');
  const modelList=$('#model-list'), modelSearch=$('#model-search'), nvidiaGroup=$('#model-nvidia');
  const modelOptions=[...modelList.querySelectorAll('[data-model]')], modelLabels={fast:'Fast CPU',gpu:'30B GPU'};
- const modelBadges={working:'Working',api_only:'Working · API only',specialized:'Specialized',unavailable:'Unavailable',
+ const modelBadges={working:'Working',intermittent:'Intermittent',api_only:'Working · API only',specialized:'Specialized',unavailable:'Unavailable',
   deprecated:'Deprecated',unverified:'Not verified',setup:'Pending',busy:'Rate limited',live:'Live',waking:'Waking…',sleeping:'Sleeping'};
  const nvidiaCatalog=new Map(), nvidiaOptions=new Map();
  let nvidiaViews=new Map(), lastModelRelease='';
@@ -482,7 +482,7 @@
  async function loadDiscovery(refresh=false){discovery=await presence.discover(refresh);}
  async function loadModelCatalog(){
   try{
-   const response=await fetch('../backend/nvidia_models.json?v=1',{signal:AbortSignal.timeout(5000)});
+   const response=await fetch('../backend/nvidia_models.json?v=2',{signal:AbortSignal.timeout(5000)});
    if(!response.ok)return;
    const catalog=await response.json();
    for(const row of catalog.models||[]){
@@ -535,9 +535,10 @@
   nvidiaViews=new Map();
   for(const [id,row] of rows){
    const live=reported.get(id);
-   const status=live?.status||(row.status==='working'?'unverified':row.status);
-   const note=live?.note||(row.status==='working'?'This server has not reported a working NVIDIA route.':row.note);
-   const view={...nvidiaCatalog.get(id),...row,id,status,note,ready:live?.status==='working'&&live?.ready===true};
+   const chatReady=['working','intermittent'].includes(row.status);
+   const status=live?.status||(chatReady?'unverified':row.status);
+   const note=live?.note||(chatReady?'This server has not reported a working NVIDIA route.':row.note);
+   const view={...nvidiaCatalog.get(id),...row,id,status,note,ready:chatReady&&live?.ready===true};
    nvidiaViews.set(id,view);
    if(!nvidiaOptions.has(id)){
     const option=document.createElement('button'), check=document.createElement('span'), label=document.createElement('span');

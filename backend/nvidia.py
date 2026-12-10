@@ -12,6 +12,7 @@ from .inference import Upstream
 
 BASE_URL = "https://integrate.api.nvidia.com/v1"
 PREFIX = "nvidia:"
+ROUTABLE = {"working", "intermittent"}
 CATALOG = Path(__file__).with_name("nvidia_models.json")
 KEY_PATH = CATALOG.parents[1] / "runtime" / "secrets" / ".nvidia-api-key"
 MODEL_ID = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
@@ -47,7 +48,7 @@ def load_catalog() -> dict:
             raise ValueError("Invalid NVIDIA catalog size or duplicate id")
         for row in rows:
             if (not MODEL_ID.fullmatch(row["id"]) or not row["name"] or not row["kind"] or not row["note"]
-                    or row["status"] not in {"working", "deprecated", "unavailable", "unverified", "specialized", "api_only"}):
+                    or row["status"] not in ROUTABLE | {"deprecated", "unavailable", "unverified", "specialized", "api_only"}):
                 raise ValueError("Invalid NVIDIA catalog record")
         return catalog
     except (OSError, ValueError, TypeError, KeyError):
@@ -79,14 +80,14 @@ class NvidiaModels:
         return bool(self._key)
 
     def state(self, row: dict, now: float) -> tuple[str, str]:
-        if row["status"] != "working":
+        if row["status"] not in ROUTABLE:
             return row["status"], row["note"]
         if not self.configured:
             return "setup", "This router has no NVIDIA Build key."
         for state in (self.override.get(row["id"]), self.provider_override):
             if state and now < state[0]:
                 return state[1], state[2]
-        return "working", row["note"]
+        return row["status"], row["note"]
 
     def views(self) -> list[dict]:
         now = self.clock()
@@ -94,7 +95,7 @@ class NvidiaModels:
         for row in self.models.values():
             status, note = self.state(row, now)
             result.append({**row, "id": PREFIX + row["id"], "provider": "nvidia", "status": status,
-                           "note": note, "ready": status == "working"})
+                           "note": note, "ready": status in ROUTABLE})
         return result
 
     def route(self, selection: str) -> Upstream:
@@ -102,7 +103,7 @@ class NvidiaModels:
         if not selection.startswith(PREFIX) or model not in self.models:
             raise NvidiaError(422, "Unknown NVIDIA model.")
         status, note = self.state(self.models[model], self.clock())
-        if status != "working":
+        if status not in ROUTABLE:
             raise NvidiaError(429 if status == "busy" else 503, note)
         return Upstream(BASE_URL, model, self._key, service="nvidia")
 

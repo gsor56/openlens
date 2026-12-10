@@ -100,10 +100,10 @@
 .model-badge{justify-self:end;max-width:6.3rem;border-radius:99px;padding:.24rem .4rem;background:var(--chat-soft);color:var(--muted);
  font-size:.64rem;font-weight:650;line-height:1.18;text-align:center}
 .model-badge:is([data-status=working],[data-status=live],[data-status=api_only]){background:#dff3e6;color:#245e3b}
-.model-badge:is([data-status=waking],[data-status=busy]){background:#fbefd8;color:#704b1b}
+.model-badge:is([data-status=waking],[data-status=busy],[data-status=intermittent]){background:#fbefd8;color:#704b1b}
 .model-badge[data-status=deprecated]{background:#fbe7e7;color:#8d3535}
 :root[data-theme=dark] .model-badge:is([data-status=working],[data-status=live],[data-status=api_only]){background:#213c2d;color:#b4ecc8}
-:root[data-theme=dark] .model-badge:is([data-status=waking],[data-status=busy]){background:#3f3224;color:#f3d49c}
+:root[data-theme=dark] .model-badge:is([data-status=waking],[data-status=busy],[data-status=intermittent]){background:#3f3224;color:#f3d49c}
 :root[data-theme=dark] .model-badge[data-status=deprecated]{background:#4c2d31;color:#ffc2c7}
 @media(max-width:530px){
  .launch-copy{max-width:92%;padding-inline:.78rem}.launch-mark{width:63px;border-radius:20px;font-size:1.4rem}

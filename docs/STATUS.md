@@ -2,11 +2,32 @@
 
 ## NVIDIA Build catalog, 2026-12-10 UTC
 
-- The NVIDIA Build key’s model endpoint listed 33 entries. All 33 received a hosted text-stream probe; eight relevant entries also received a text-embedding probe. The catalog records 13 working chat routes, two verified embedding-only routes, four specialized models whose text endpoints responded but whose task accuracy was not tested, three unverified specialized endpoints, and 11 unavailable entries. No provider response established deprecation. The 404s are labeled **Unavailable**, not **Deprecated**.
+- The NVIDIA Build key’s model endpoint listed 33 entries. All 33 received a hosted text-stream probe; eight relevant entries also received a text-embedding probe. The final catalog contains **11 Working** chat routes, **one Intermittent** chat route, two verified embedding-only routes, four specialized models whose text endpoints responded but whose task accuracy was not tested, three unverified specialized endpoints, and 12 unavailable entries. No provider response established deprecation. A 404 is **Unavailable**, not **Deprecated**.
 - Nemotron 3.5 Lightning needed a 256-token test budget to produce final text. GLM 5.3 Flash produced final text on retry, after 54.39 s in the direct provider test. Nemotron 3.5 Embed 1B and 8B returned 2,048- and 4,096-dimensional vectors respectively. These are endpoint checks, not model quality or uptime guarantees.
 - The composer searches the full catalog and displays eligibility from the connected router’s health response. What’s New gives each NVIDIA model its own palette, emblem and description. It rotates on its own, can be paused, swiped or opened at a chosen model, and respects reduced motion. Viewing it does not change the selected model or consume inference quota. The Qwen3 30B slide retains the official mark and stays **Pending** until Kaggle inference is live; Fast CPU remains the fallback.
 - Local QA: 89 Python tests passed and the Linux-only isolation check was skipped on Windows. All 29 Playwright fixture interactions and nine capture checks passed. Syntax checks and all 30 routes and 931 links/assets/fragments passed. No new workstation dependencies were installed.
 - Altare staged four runtime files and verified the key by read-back without logging it. Restart was accepted at 19:20:41 UTC. At 19:21:03 UTC the replacement Quick Tunnel, `https://trackback-buses-stripes-equivalent.trycloudflare.com`, returned healthy Fast CPU and advertised the 33 NVIDIA entries with Pages CORS and WebSocket enabled. The Kaggle GPU was sleeping with wake unconfigured.
+- The `52ee285` Checks and Pages deployment succeeded. Live Playwright found all 35 menu entries (NVIDIA plus two Qwen options), verified the responsive picker and launch preview, and streamed Nemotron Bolt over the published WebSocket with zero page errors: 1.000 s to first text and 1.031 s to completion. Both Fast CPU and the default Qwen 30B preference returned a real Fast CPU reply. API-only Embed returned HTTP 503 on `/enqueue` and an unknown NVIDIA ID returned HTTP 422.
+
+| NVIDIA model (Altare WebSocket) | First text | End | Result |
+| --- | ---: | ---: | --- |
+| MiniMax M3.1 Flash | 1.422 s | 1.500 s | Exact test reply |
+| Mistral Large 4 | 17.156 s | 17.281 s | Exact; reasoning at 5.610 s |
+| Kimi K3.1 Pro | — | 15.687 s / 15.765 s | Two provider errors; disabled |
+| Nemotron 3 Nano Omni | 1.766 s | 1.891 s | Exact |
+| Nemotron 3 Ultra | 1.859 s | 1.984 s | Exact |
+| Nemotron 3.5 Bolt | 1.407 s | 1.532 s | Exact |
+| Nemotron 3.5 Lightning | 3.109 s | 3.203 s | Exact; real reasoning frames |
+| Nemotron 3.5 Super VL | 1.453 s | 1.593 s | Exact |
+| Laguna XS 2.1 | 1.188 s | 1.266 s | Exact |
+| Step 5 Preview | 3.359 s | 3.437 s | Exact |
+| Inkling 2 Mini | 1.250 s | 1.344 s | Exact |
+| Inkling 2 Small | 13.266 s | 13.469 s | Exact |
+| GLM 5.3 Flash | 49.437 s | 49.531 s | Exact on retry; first attempt timed out at 55.438 s |
+
+Times are measured from submission with a short, fixed test prompt; they do not establish sustained throughput. Rate and availability badges can change in response to the provider. NVIDIA’s hosted trial is not the private dual-T4 Kaggle engine.
+
+- The final badge rollout uploaded and read back only the NVIDIA catalog and its router module. Restart was accepted at 19:34:11 UTC. At 19:35:28 UTC the replacement tunnel `https://mostly-produce-containers-initiative.trycloudflare.com` returned HTTP 200 and Pages CORS: Fast ready, 33 NVIDIA entries with 12 selectable, and Kaggle sleeping with no wake configuration. The static discovery update publishes only the verified origin, not credentials.
 
 ## 30B routing, live presence and clean routes, 2026-12-10
 

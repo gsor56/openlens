@@ -512,7 +512,7 @@ async def check_nvidia_reviews(browser, origin):
     headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
                'Access-Control-Allow-Headers': 'content-type'}
     catalog = json.loads((ROOT/'backend'/'nvidia_models.json').read_text(encoding='utf-8'))['models']
-    models = [{**row, 'id': 'nvidia:' + row['id'], 'ready': row['status'] == 'working'} for row in catalog]
+    models = [{**row, 'id': 'nvidia:' + row['id'], 'ready': row['status'] in {'working', 'intermittent'}} for row in catalog]
     models.append({'id': 'nvidia:fixture/discontinued', 'name': 'Fixture model', 'status': 'deprecated', 'ready': False})
     requests = []
     context = await browser.new_context(viewport={'width': 1366, 'height': 768}, has_touch=True)
@@ -568,12 +568,16 @@ async def check_nvidia_reviews(browser, origin):
         await page.locator('#model-preset').click()
         menu = page.get_by_role('menu', name='Available models')
         await expect(menu.locator('[data-model]')).to_have_count(len(models)+2)
-        for query, badge in [('Gemma 3 4B', 'Unavailable'), ('Nemotron 3.5 Embed 1B', 'Working · API only'), ('Fixture model', 'Deprecated')]:
+        for query, badge in [('Gemma 3 4B', 'Unavailable'), ('Kimi', 'Unavailable'),
+                             ('Nemotron 3.5 Embed 1B', 'Working · API only'), ('Fixture model', 'Deprecated')]:
             await page.locator('#model-search').fill(query)
             row = menu.locator('[data-model]:visible')
             await expect(row).to_have_count(1)
             await expect(row.first.locator('.model-badge')).to_have_text(badge)
             await expect(row.first).to_be_disabled()
+        await page.locator('#model-search').fill('GLM 5.3')
+        await expect(menu.locator('[data-model]:visible .model-badge')).to_have_text('Intermittent')
+        await expect(menu.locator('[data-model]:visible')).to_be_enabled()
         await page.locator('#model-search').fill('Bolt')
         await expect(menu.locator('[data-model]:visible .model-badge')).to_have_text('Working')
         await page.screenshot(path=str(OUT/'nvidia-picker-mobile.png'))

@@ -31,7 +31,13 @@ class NvidiaRoutes(unittest.TestCase):
         self.assertEqual(views[nvidia.PREFIX + CHAT]["status"], "setup")
         self.assertTrue(all(not row["ready"] for row in views.values()))
         routes = nvidia.NvidiaModels(key=KEY)
-        for selection, code in ((CHAT, 422), (nvidia.PREFIX + EMBED, 503), ("nvidia:unknown/model", 422)):
+        live = {row["id"]: row for row in routes.views()}
+        intermittent = "nvidia:z-ai/glm-5.3-flash"
+        self.assertTrue(live[intermittent]["ready"])
+        self.assertEqual(live[intermittent]["status"], "intermittent")
+        self.assertEqual(routes.route(intermittent).model, "z-ai/glm-5.3-flash")
+        for selection, code in ((CHAT, 422), (nvidia.PREFIX + EMBED, 503), ("nvidia:unknown/model", 422),
+                                ("nvidia:moonshotai/kimi-k3.1-pro", 503)):
             with self.assertRaises(nvidia.NvidiaError) as error:
                 routes.route(selection)
             self.assertEqual(error.exception.status_code, code)
