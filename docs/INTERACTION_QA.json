@@ -21,10 +21,13 @@
     "chat: config loads once, refreshes only when shared health fails, and preserves custom endpoints",
     "chat: WebSocket-first delivery, live sanitized Markdown and syntax highlighting, citations, and JSON fallback",
     "chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap",
+    "chat: mobile Research Stop cancels with the activity pane open",
     "chat: per-turn model selector, waking fallback, keyboard navigation, thinking collapse, edit and regenerate",
     "live: trusted presence, WebSocket round trip, manual wake and live transition",
-    "chat: mobile launch CTA, reduced motion, dismissal and replay",
-    "Pages mount: legacy query/hash redirect and clean Hub/topic assets"
+    "chat: borderless launch, centered dismissal, reduced motion and replay",
+    "Pages mount: legacy query/hash redirect and clean Hub/topic assets",
+    "chat: persisted desktop sidebar, mobile drawer and focus restore",
+    "chat: icon actions align below the user bubble"
   ],
   "stop_center_error_px": [
     0,

@@ -47,7 +47,8 @@ async def check_status(page, origin):
     await expect(page.locator('#status-events li')).to_have_count(2)
     assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     await page.set_viewport_size({'width': 1440, 'height': 900})
-    await page.screenshot(path=str(ROOT/'docs/screenshots/status-desktop.png'), animations='disabled')
+    captures = OUT if os.getenv('OPENLENS_QA_OUT') else ROOT/'docs/screenshots'
+    await page.screenshot(path=str(captures/'status-desktop.png'), animations='disabled')
 
     observed_since = page.locator('#state-since')
     original = await observed_since.inner_text()
@@ -224,6 +225,7 @@ async def check_socket_chat(browser, origin):
 async def check_research_controls(browser, origin):
     endpoint = 'https://research-fixture.trycloudflare.com'
     commands = []
+    cancellations = []
     captured = []
     events = asyncio.Queue()
     target = {'key': 'T2', 'kind': 'page', 'label': 'Resource budget', 'location': 'https://example.org/resources'}
@@ -233,7 +235,10 @@ async def check_research_controls(browser, origin):
 
     async def api(route):
         path = route.request.url.removeprefix(endpoint)
-        cors = {'Access-Control-Allow-Origin': origin}
+        cors = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+                'Access-Control-Allow-Headers': 'content-type'}
+        if route.request.method == 'OPTIONS':
+            return await route.fulfill(status=204, headers=cors)
         if path == '/health':
             payload = {'status': 'ok', 'max_conversation_messages': 2}
         elif path == '/enqueue':
@@ -248,6 +253,10 @@ async def check_research_controls(browser, origin):
         elif path == '/events/research-qa':
             event = await events.get()
             payload = {'events': [event], 'closed': event['type'] == 'done'}
+        elif path == '/jobs/research-qa' and route.request.method == 'DELETE':
+            cancellations.append(path)
+            events.put_nowait({'type': 'done'})
+            payload = {'status': 'cancelled'}
         elif path == '/jobs/research-qa/control':
             command = route.request.post_data_json
             commands.append(command)
@@ -301,6 +310,13 @@ async def check_research_controls(browser, origin):
         await page.locator('#research-close').click()
         await page.get_by_role('button', name='Start a new conversation').click()
         await expect(page.locator('.conversation-limit')).to_be_hidden()
+        await page.locator('#prompt').fill('Verify mobile cancellation')
+        await page.get_by_role('button', name='Send message').click()
+        await page.locator('#research-pause').click()
+        await expect(page.locator('#research-instruction')).to_be_enabled()
+        await page.get_by_role('button', name='Stop research').click()
+        await expect(page.locator('#research-feedback')).to_have_text('Research stopped.')
+        assert cancellations == ['/jobs/research-qa']
     finally:
         await context.close()
 
@@ -336,12 +352,12 @@ async def check_model_switcher(browser, origin):
         await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
         await page.route(endpoint + '/**', mock)
         await page.goto(origin + '/chat/')
-        await expect(page.locator('#gpu-banner')).to_contain_text('30B GPU is waking up')
+        await expect(page.locator('#gpu-banner')).to_contain_text('30B waking')
         model = page.locator('#composer #model-preset')
         menu = page.get_by_role('menu', name='Available models')
         everyday = menu.locator('[data-model=fast]')
         gpu = menu.locator('[data-model=gpu]')
-        await expect(model).to_have_text('30B GPU')
+        await expect(model).to_have_text('Fast CPU')
         await model.press('ArrowDown')
         await expect(gpu).to_be_focused()
         await expect(gpu).to_have_attribute('aria-checked', 'true')
@@ -429,7 +445,8 @@ async def check_live_and_launch(browser, origin):
         await page.route(endpoint + '/**', api)
         await page.route_web_socket('wss://presence-fixture.invalid/ws/presence', socket)
         await page.goto(site + '/live/')
-        await expect(page.locator('#live-connection')).to_have_text('Live feed connected')
+        await expect(page.locator('.live-board')).to_have_attribute('data-connected', 'true')
+        await expect(page.locator('#live-connection')).to_be_hidden()
         await expect(page.locator('#human-count')).to_have_text('0')
         await page.evaluate("window.dispatchEvent(new PointerEvent('pointermove'))")
         assert len(frames) == 1
@@ -445,6 +462,13 @@ async def check_live_and_launch(browser, origin):
         await page.screenshot(path=str(OUT/'live-mobile.png'))
         await page.goto(site + '/chat/')
         await expect(page.get_by_role('heading', name='Qwen3 30B is here')).to_be_visible()
+        launch = page.locator('#launch-intro')
+        assert await launch.evaluate("panel => getComputedStyle(panel).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(panel).borderTopWidth === '0px'")
+        center_error = await page.locator('#launch-dismiss').evaluate('''button => {
+            const target = button.getBoundingClientRect(), cross = button.querySelector('path').getBoundingClientRect();
+            return Math.hypot(target.x + target.width/2 - cross.x - cross.width/2, target.y + target.height/2 - cross.y - cross.height/2);
+        }''')
+        assert center_error <= .5, center_error
         await page.locator('#prompt').click(trial=True)
         await page.emulate_media(reduced_motion='reduce')
         assert await page.locator('.launch-emblem').evaluate("element => getComputedStyle(element).animationName") == 'none'
@@ -456,9 +480,13 @@ async def check_live_and_launch(browser, origin):
         await expect(page.locator('#launch-intro')).to_be_hidden()
         await page.reload()
         await expect(page.locator('#launch-intro')).to_be_hidden()
-        await page.locator('#mobile-menu').click()
+        await page.locator('#sidebar-toggle').click()
         await page.locator('#launch-replay').click()
         await expect(page.locator('#launch-intro')).to_be_visible()
+        await expect(page.locator('#sidebar-toggle')).to_have_attribute('aria-expanded', 'false')
+        await page.set_viewport_size({'width': 1366, 'height': 768})
+        await page.evaluate("document.documentElement.dataset.theme='dark'")
+        await page.screenshot(path=str(OUT/'launch-desktop-dark.png'))
         await page.goto(site + '/architecture.html?from=bookmark#resources')
         await page.wait_for_url('**/architecture/?from=bookmark#resources')
         await expect(page.locator('.guide-card')).to_have_count(25)
@@ -466,6 +494,44 @@ async def check_live_and_launch(browser, origin):
         await expect(page.get_by_role('navigation', name='On this page')).to_be_visible()
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def check_sidebar_and_actions(browser, origin):
+    context = await browser.new_context(viewport={'width': 1366, 'height': 768}, reduced_motion='reduce')
+    await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa');localStorage.setItem('openlens_seen_30b_intro','1');")
+    page = await context.new_page()
+    try:
+        await page.goto(origin + '/chat/?qa=1')
+        await page.evaluate("OpenLensQA.seed([{role:'user',content:'hi'},{role:'assistant',content:'Hello! How can I help?'}])")
+        sidebar = page.locator('#chat-sidebar')
+        toggle = page.locator('#sidebar-toggle')
+        await expect(toggle).to_have_attribute('aria-expanded', 'true')
+        assert not await sidebar.evaluate('panel => panel.innerText.includes("Saved in this browser")')
+        user = page.locator('.message.user')
+        bubble, actions = await user.locator('.user-bubble').bounding_box(), await user.locator('.message-actions').bounding_box()
+        assert actions['y'] >= bubble['y'] + bubble['height'] and abs(actions['x'] + actions['width'] - bubble['x'] - bubble['width']) <= 1
+        await expect(user.get_by_role('button', name='Copy Markdown')).to_be_visible()
+        await expect(user.get_by_role('button', name='Edit & resend')).to_be_visible()
+        await page.evaluate("document.documentElement.dataset.theme='dark'")
+        await page.screenshot(path=str(OUT/'chat-desktop-dark.png'))
+        await toggle.click()
+        await expect(sidebar).to_be_hidden()
+        await page.reload()
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        assert (await page.locator('.chat-main').bounding_box())['width'] >= 1365
+        await toggle.click()
+        await expect(sidebar).to_be_visible()
+        await page.set_viewport_size({'width': 390, 'height': 844})
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        assert await sidebar.evaluate('panel => panel.inert')
+        await toggle.click()
+        await expect(sidebar.get_by_role('button', name='Close sidebar', exact=True)).to_be_focused()
+        await page.keyboard.press('Escape')
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await expect(toggle).to_be_focused()
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         await context.close()
 
@@ -551,10 +617,13 @@ async def main(origin):
   checks.append('chat: WebSocket-first delivery, live sanitized Markdown and syntax highlighting, citations, and JSON fallback')
   await check_research_controls(browser, origin)
   checks.append('chat: Quick Tunnel event windows, early pause, live thinking, selected read, steering, and conversation cap')
+  checks.append('chat: mobile Research Stop cancels with the activity pane open')
   await check_model_switcher(browser, origin)
   checks.append('chat: per-turn model selector, waking fallback, keyboard navigation, thinking collapse, edit and regenerate')
   await check_live_and_launch(browser, origin)
-  checks += ['live: trusted presence, WebSocket round trip, manual wake and live transition', 'chat: mobile launch CTA, reduced motion, dismissal and replay', 'Pages mount: legacy query/hash redirect and clean Hub/topic assets']
+  checks += ['live: trusted presence, WebSocket round trip, manual wake and live transition', 'chat: borderless launch, centered dismissal, reduced motion and replay', 'Pages mount: legacy query/hash redirect and clean Hub/topic assets']
+  await check_sidebar_and_actions(browser, origin)
+  checks += ['chat: persisted desktop sidebar, mobile drawer and focus restore', 'chat: icon actions align below the user bubble']
   assert not errors,errors
   (OUT/'INTERACTION_QA.json').write_text(json.dumps({'fixture':'mock API, not live inference','checks':checks,'stop_center_error_px':center,'page_errors':errors},indent=2)+'\n')
   print(json.dumps({'checks':len(checks),'stop_center_error_px':center,'errors':errors}))

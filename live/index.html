@@ -1,22 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live activity | OpenLens</title><meta name="description" content="See current OpenLens activity and the status of the 30B GPU engine and its CPU fallback.">
-<link rel="icon" href="../favicon.svg"><link rel="stylesheet" href="../assets/css/style.css"><link rel="stylesheet" href="../assets/css/live.css">
-<script src="../assets/js/site.js" defer></script><script src="../assets/js/presence.js" defer></script><script src="../assets/js/live.js" defer></script></head>
+<link rel="icon" href="../favicon.svg"><link rel="stylesheet" href="../assets/css/style.css"><link rel="stylesheet" href="../assets/css/live.css?v=2">
+<script src="../assets/js/site.js" defer></script><script src="../assets/js/presence.js" defer></script><script src="../assets/js/live.js?v=2" defer></script></head>
 <body data-page="live"><a class="skip" href="#main">Skip to content</a>
 <header class="nav"><div class="brand-group"><button class="brand-orbit" id="motion-toggle" aria-label="Switch to dark theme" aria-pressed="false">&#9673;</button><a class="brand" href="../">OpenLens</a></div><button class="nav-toggle" aria-label="Open menu" aria-expanded="false">&#9776;</button><nav aria-label="Main"><a href="../chat/">Chat</a><a href="../architecture/">Docs</a><a href="./" aria-current="page">Live</a><a href="../status/">Status</a></nav></header>
 <main id="main" class="live-board" data-connected="false">
- <section class="live-hero" aria-labelledby="presence-title"><div class="live-kicker"><span class="presence-beacon" aria-hidden="true"></span><span id="live-connection" role="status">Waiting for the router</span></div>
- <h1 id="presence-title">Active Humans Online Right Now</h1><div class="live-count" id="human-count" aria-label="Active browser sessions">—</div>
- <p>Visible browser tabs with a recent heartbeat and a human interaction. This is an estimate of activity, not a count of unique people.</p>
+ <section class="live-hero" aria-labelledby="presence-title"><div class="live-kicker"><span class="presence-beacon" aria-hidden="true"></span><span id="live-connection" role="status">Connecting…</span></div>
+ <h1 id="presence-title">Active Humans Online Right Now</h1><div class="live-count" id="human-count" aria-label="Estimated active browser sessions" title="Estimated active browser sessions, not unique people">—</div>
  <dl aria-label="Activity by page"><div><dt>Chat</dt><dd id="humans-chat">—</dd></div><div><dt>Docs</dt><dd id="humans-docs">—</dd></div><div><dt>Live</dt><dd id="humans-live">—</dd></div><div><dt>Home</dt><dd id="humans-home">—</dd></div></dl></section>
  <div class="live-grid"><section class="live-panel" id="gpu-card" aria-labelledby="gpu-heading" data-state="unknown">
-  <span class="live-tag" id="gpu-state">Not connected</span><h2 id="gpu-heading">30B GPU engine</h2><p id="gpu-detail">Waiting for the router.</p>
-  <dl><div><dt>Active model</dt><dd id="gpu-model">None active</dd></div><div><dt>Uptime</dt><dd id="gpu-uptime">—</dd></div><div><dt>Auto-sleep countdown</dt><dd id="gpu-idle">—</dd></div></dl>
+  <span class="live-tag" id="gpu-state">—</span><h2 id="gpu-heading">30B GPU engine</h2><p id="gpu-detail" hidden></p>
+  <dl><div><dt>Active model</dt><dd id="gpu-model">—</dd></div><div><dt>Uptime</dt><dd id="gpu-uptime">—</dd></div><div><dt>Auto-sleep countdown</dt><dd id="gpu-idle">—</dd></div></dl>
   <label id="wake-auth" hidden>Router API key<input id="wake-key" type="password" autocomplete="off" maxlength="255"></label>
-  <button class="button" id="wake-gpu" type="button" disabled>Wake GPU Now</button><p id="wake-feedback" role="status"></p>
+  <button class="button" id="wake-gpu" type="button" disabled hidden>Wake GPU Now</button><p id="wake-feedback" role="status"></p>
  </section><section class="live-panel" aria-labelledby="router-heading">
-  <span class="live-tag" id="router-state">Router not verified</span><h2 id="router-heading">Altare.gg router</h2><p>One queue handles chat, Research, and tool execution. The GPU is separate from the router.</p>
+  <span class="live-tag" id="router-state">—</span><h2 id="router-heading">Altare.gg router</h2>
   <dl><div><dt>Fallback model</dt><dd id="router-model">Qwen3-1.7B</dd></div><div><dt>CPU model health</dt><dd id="router-ready">Not verified</dd></div><div><dt>WebSocket round trip</dt><dd id="router-ping">—</dd></div><div><dt>Router uptime</dt><dd id="router-uptime">—</dd></div></dl>
- </section></div><p class="live-note">Presence is ephemeral. It never includes message text or chat history. A dash means the value is unknown or does not apply. <a href="../status/">Recorded uptime</a> · <a href="../architecture/#topology">How the router works</a></p>
+ </section></div><p class="live-note"><a href="../status/">Recorded uptime</a> · <a href="../architecture/#topology">Architecture</a></p>
 </main></body></html>

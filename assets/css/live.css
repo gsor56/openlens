@@ -9,7 +9,6 @@
 [data-connected=true] .presence-beacon{background:#76edc1;animation:presence-beacon 2.4s ease-out infinite}
 @keyframes presence-beacon{60%,100%{box-shadow:0 0 0 .75rem #76edc100}0%{box-shadow:0 0 0 .2rem #76edc164}}
 .live-count{font-size:clamp(4.3rem,15vw,8rem);font-weight:750;line-height:1;font-variant-numeric:tabular-nums;color:#dcefff;letter-spacing:-.07em}
-.live-hero p{max-width:640px;color:#d1daed}
 .live-board dl{margin:1.2rem 0 0;display:grid;gap:.75rem;grid-template-columns:repeat(2,minmax(0,1fr))}
 .live-hero dl{grid-template-columns:repeat(4,minmax(0,1fr));max-width:650px}
 .live-board dl div{border-block-start:1px solid color-mix(in srgb,currentColor 20%,transparent);padding-block:.65rem;min-width:0}
@@ -21,6 +20,8 @@
 [data-state=live] .live-tag{background:#19966c24}[data-state=waking] .live-tag{background:#ce8f372e}
 .live-panel input{display:block;max-width:100%;margin:.35rem 0 .65rem;padding:.55rem;border-radius:7px;border:1px solid var(--line,#b4bbc6);background:transparent;color:inherit}
 .live-panel .button:disabled{opacity:.55;cursor:not-allowed}
+.live-panel .button{margin-top:.65rem}
+#wake-feedback:empty{display:none}
 .live-note{max-width:660px;margin-top:1.4rem;font-size:.88rem}
 @media(max-width:720px){.live-grid{grid-template-columns:1fr}}
 @media(max-width:400px){.live-hero dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
