@@ -461,7 +461,7 @@ async def check_live_and_launch(browser, origin):
         await expect(page.locator('#gpu-state')).to_have_text('Live on 2× T4')
         await page.screenshot(path=str(OUT/'live-mobile.png'))
         await page.goto(site + '/chat/')
-        await expect(page.get_by_role('heading', name='Qwen3 30B is here')).to_be_visible()
+        await expect(page.get_by_role('heading', name='Qwen3 30B')).to_be_visible()
         launch = page.locator('#launch-intro')
         emblem = launch.locator('.launch-emblem')
         logo = emblem.locator('img')
@@ -481,6 +481,9 @@ async def check_live_and_launch(browser, origin):
         await page.get_by_role('button', name='Try 30B').click()
         await expect(page.locator('#prompt')).to_have_value('Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.')
         await expect(page.locator('#model-label')).to_have_text('30B GPU')
+        await expect(launch).to_be_hidden()
+        await page.locator('#sidebar-toggle').click()
+        await page.locator('#launch-replay').click()
         await page.screenshot(path=str(OUT/'launch-mobile.png'))
         await page.get_by_role('button', name="Dismiss what's new").click()
         await expect(page.locator('#launch-intro')).to_be_hidden()
@@ -499,6 +502,94 @@ async def check_live_and_launch(browser, origin):
         await page.goto(site + '/topics/coding/')
         await expect(page.get_by_role('navigation', name='On this page')).to_be_visible()
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def check_nvidia_reviews(browser, origin):
+    endpoint = 'https://nvidia-fixture.invalid'
+    headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+               'Access-Control-Allow-Headers': 'content-type'}
+    catalog = json.loads((ROOT/'backend'/'nvidia_models.json').read_text(encoding='utf-8'))['models']
+    models = [{**row, 'id': 'nvidia:' + row['id'], 'ready': row['status'] == 'working'} for row in catalog]
+    models.append({'id': 'nvidia:fixture/discontinued', 'name': 'Fixture model', 'status': 'deprecated', 'ready': False})
+    requests = []
+    context = await browser.new_context(viewport={'width': 1366, 'height': 768}, has_touch=True)
+    await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa')")
+    page = await context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+
+    async def mock(route):
+        if route.request.method == 'OPTIONS':
+            return await route.fulfill(status=204, headers=headers)
+        if route.request.url.endswith('/health'):
+            return await route.fulfill(json={'status': 'ok', 'model_ready': True, 'gpu': {'state': 'sleeping', 'wake_available': False},
+                'models': [{'id': 'fast', 'ready': True}, *models]}, headers=headers)
+        if route.request.url.endswith('/enqueue'):
+            requests.append(route.request.post_data_json)
+            return await route.fulfill(json={'job_id': 'nvidia-test', 'position': 0}, headers=headers)
+        if route.request.url.endswith('/stream/nvidia-test'):
+            return await route.fulfill(content_type='text/event-stream', headers=headers,
+                body='data: {"type":"token","content":"Hosted answer fixture."}\n\ndata: {"type":"done"}\n\n')
+        await route.fulfill(status=404, headers=headers)
+
+    try:
+        await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
+        await page.route(endpoint + '/**', mock)
+        await page.goto(origin + '/chat/')
+        launch = page.locator('#launch-intro')
+        await expect(launch).to_have_attribute('data-slide', 'gpu')
+        await expect(page.locator('#launch-badge')).to_have_text('Pending')
+        await expect(page.locator('#launch-jump option')).to_have_count(len(models)+1)
+        await expect(launch).to_have_attribute('data-slide', models[0]['id'], timeout=11000)
+        await page.locator('#launch-play').click()
+        await expect(page.locator('#launch-play')).to_have_attribute('aria-label', 'Start automatic model rotation')
+        await page.locator('#launch-jump').select_option(models[1]['id'])
+        await expect(page.locator('#launch-title')).to_have_text(models[1]['name'])
+        await page.wait_for_timeout(750)
+        await page.screenshot(path=str(OUT/'nvidia-showcase-desktop.png'))
+        assert not requests
+        await expect(page.locator('#model-label')).to_have_text('Fast CPU')
+        await page.set_viewport_size({'width': 390, 'height': 844})
+        await page.emulate_media(reduced_motion='reduce')
+        await expect(page.locator('#launch-play')).to_be_hidden()
+        await launch.evaluate('''panel => {
+            for(const [type, x] of [['touchstart', 290], ['touchend', 110]]){
+                const point = new Touch({identifier:1,target:panel,clientX:x,clientY:160});
+                panel.dispatchEvent(new TouchEvent(type,{bubbles:true,touches:type==='touchstart'?[point]:[],changedTouches:[point]}));
+            }
+        }''')
+        await expect(launch).to_have_attribute('data-slide', models[2]['id'])
+        await page.locator('#launch-jump').select_option('nvidia:nvidia/nemotron-3.5-embed-1b')
+        await expect(page.locator('#launch-try')).to_be_hidden()
+        await page.locator('#launch-dismiss').click()
+        await page.locator('#model-preset').click()
+        menu = page.get_by_role('menu', name='Available models')
+        await expect(menu.locator('[data-model]')).to_have_count(len(models)+2)
+        for query, badge in [('Gemma 3 4B', 'Unavailable'), ('Nemotron 3.5 Embed 1B', 'Working · API only'), ('Fixture model', 'Deprecated')]:
+            await page.locator('#model-search').fill(query)
+            row = menu.locator('[data-model]:visible')
+            await expect(row).to_have_count(1)
+            await expect(row.first.locator('.model-badge')).to_have_text(badge)
+            await expect(row.first).to_be_disabled()
+        await page.locator('#model-search').fill('Bolt')
+        await expect(menu.locator('[data-model]:visible .model-badge')).to_have_text('Working')
+        await page.screenshot(path=str(OUT/'nvidia-picker-mobile.png'))
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.locator('#model-search').press('Enter')
+        await expect(page.locator('#model-label')).to_have_text('Nemotron 3.5 Bolt')
+        assert not requests
+        await page.locator('#prompt').fill('Say hello.')
+        await page.locator('#send-button').click()
+        await expect(page.get_by_text('Hosted answer fixture.')).to_be_visible()
+        assert len(requests)==1 and requests[0]['model']=='nvidia:nvidia/nemotron-3.5-bolt-e4b', requests
+        await page.locator('#sidebar-toggle').click()
+        await page.locator('#launch-replay').click()
+        await expect(launch).to_be_visible()
+        await page.locator('#launch-dismiss').click()
+        await expect(page.get_by_text('Hosted answer fixture.')).to_be_visible()
         assert not errors, errors
     finally:
         await context.close()
@@ -628,6 +719,8 @@ async def main(origin):
   checks.append('chat: per-turn model selector, waking fallback, keyboard navigation, thinking collapse, edit and regenerate')
   await check_live_and_launch(browser, origin)
   checks += ['live: trusted presence, WebSocket round trip, manual wake and live transition', 'chat: borderless launch, centered dismissal, reduced motion and replay', 'Pages mount: legacy query/hash redirect and clean Hub/topic assets']
+  await check_nvidia_reviews(browser, origin)
+  checks += ['NVIDIA: full catalog, working and disabled health states, keyboard filtering and route selection', 'What’s New: branded automatic rotation, mobile swipe, jump, and in-chat replay without spending quota']
   await check_sidebar_and_actions(browser, origin)
   checks += ['chat: persisted desktop sidebar, mobile drawer and focus restore', 'chat: icon actions align below the user bubble']
   assert not errors,errors

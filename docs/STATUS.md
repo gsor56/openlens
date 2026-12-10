@@ -1,5 +1,13 @@
 # OpenLens build status
 
+## NVIDIA Build catalog, 2026-12-10 UTC
+
+- The NVIDIA Build key’s model endpoint listed 33 entries. All 33 received a hosted text-stream probe; eight relevant entries also received a text-embedding probe. The catalog records 13 working chat routes, two verified embedding-only routes, four specialized models whose text endpoints responded but whose task accuracy was not tested, three unverified specialized endpoints, and 11 unavailable entries. No provider response established deprecation. The 404s are labeled **Unavailable**, not **Deprecated**.
+- Nemotron 3.5 Lightning needed a 256-token test budget to produce final text. GLM 5.3 Flash produced final text on retry, after 54.39 s in the direct provider test. Nemotron 3.5 Embed 1B and 8B returned 2,048- and 4,096-dimensional vectors respectively. These are endpoint checks, not model quality or uptime guarantees.
+- The composer searches the full catalog and displays eligibility from the connected router’s health response. What’s New gives each NVIDIA model its own palette, emblem and description. It rotates on its own, can be paused, swiped or opened at a chosen model, and respects reduced motion. Viewing it does not change the selected model or consume inference quota. The Qwen3 30B slide retains the official mark and stays **Pending** until Kaggle inference is live; Fast CPU remains the fallback.
+- Local QA: 89 Python tests passed and the Linux-only isolation check was skipped on Windows. All 29 Playwright fixture interactions and nine capture checks passed. Syntax checks and all 30 routes and 931 links/assets/fragments passed. No new workstation dependencies were installed.
+- Altare staged four runtime files and verified the key by read-back without logging it. Restart was accepted at 19:20:41 UTC. At 19:21:03 UTC the replacement Quick Tunnel, `https://trackback-buses-stripes-equivalent.trycloudflare.com`, returned healthy Fast CPU and advertised the 33 NVIDIA entries with Pages CORS and WebSocket enabled. The Kaggle GPU was sleeping with wake unconfigured.
+
 ## 30B routing, live presence and clean routes, 2026-12-10
 
 - The static frontend now has directory-based Chat, Live, Status and Architecture routes, 25 technical guides, and a replayable reduced-motion-aware launch intro. The router keeps one inference queue and resident Fast CPU; its 30B route is conditional on a registered private Kaggle worker. No persistent cross-chat memory was added, and nothing was installed on the workstation for this release.

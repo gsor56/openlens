@@ -11,7 +11,7 @@ An independent AI workspace with live web research, steerable reads, and browser
 | Route under `/openlens/` | Purpose |
 | --- | --- |
 | `/` | Home and workspace entry points |
-| `/chat/` | Chat, model selection, Research, and replayable 30B launch intro |
+| `/chat/` | Chat, searchable model selection, Research, and replayable What’s New carousel |
 | `/live/` | Estimated active sessions, GPU state, and router connection |
 | `/status/` | Current router health and recorded availability |
 | `/architecture/` | Architecture Hub and index of all 25 guides |
@@ -59,8 +59,12 @@ Install server dependencies only on the Linux host. The existing Altare target h
 | `CLOUDFLARE_TUNNEL_TOKEN` | Optional named-tunnel credential for stable discovery; not a GitHub Pages secret |
 | `OPENLENS_API_SECRET` | Optional dedicated runtime secret for private job routes and manual GPU wake |
 | `UPSTREAM_BASE_URL`, `UPSTREAM_API_KEY`, `UPSTREAM_MODEL` | Optional operator-managed inference for the default route when Kaggle is unavailable; Fast still selects local CPU |
+| `NVIDIA_API_KEY` | Optional server-only NVIDIA Build trial key. On Altare, `scripts/altare_ops.py --env PRIVATE_ENV provision-nvidia` provisions only this key in the runtime secret file. Restart the router to load it. |
+| `NVIDIA_REQUESTS_PER_MINUTE`, `NVIDIA_REQUESTS_PER_DAY` | Shared router limits on NVIDIA requests, defaults 12 per minute and 250 per rolling day. Research can use more than one request. |
 
 Never put credentials in a commit, `config.json`, or frontend assets. Keep Altare/GitHub administrative credentials in the private control workspace. See [infrastructure notes](backend/INFRASTRUCTURE.md) and [the backend contract](docs/BACKEND.md) for further configuration, timeouts, and failure handling.
+
+The NVIDIA Build group reflects the models listed for this key at the last recorded probe. Only verified chat routes are selectable. API-only or specialized models and failed probes are still listed with distinct badges; a 404 means unavailable, not necessarily deprecated. Selecting a hosted model sends the prompt, recent conversation and any attached Research evidence to NVIDIA for that turn. Keep sensitive work on Fast CPU, and use `OPENLENS_API_SECRET` on a private deployment if access to the shared trial quota must be restricted.
 
 ## Verify
 

@@ -4,7 +4,9 @@ GitHub Pages uses public discovery to reach a single FastAPI process on Altare. 
 
 ## Readiness and Routing
 
-- `GET /health` is public. HTTP 200 means the router answered; check `status` and `model_ready` separately. `model_id` describes the current default route (`gpu`, `upstream`, or `fast`), `default_model` is `gpu`, and `models` reports explicit readiness. `python_tool` is true only after Linux isolation passes its startup probe.
+- `GET /health` is public. HTTP 200 means the router answered; check `status` and `model_ready` separately. `model_id` describes the current default route (`gpu`, `upstream`, or `fast`), `default_model` is `gpu`, and `models` reports explicit readiness. Each NVIDIA entry adds `status`, `kind`, and a sanitized `note`; `nvidia.checked_on` is the date of the catalog probe, not a continuous provider heartbeat. `python_tool` is true only after Linux isolation passes its startup probe.
+
+To select NVIDIA Build, send `model: "nvidia:nvidia/nemotron-3.5-bolt-e4b"` (replace the vendor/model id with a ready entry in `models`). Unknown ids are rejected; specialized and unavailable entries cannot be enqueued. An explicit NVIDIA request never silently switches to Fast CPU. A provider 429 cools down the shared routes, an observed 404 is unavailable, and a 410 is reported as deprecated. The NVIDIA key and raw provider errors stay on the router.
 - `POST /enqueue` accepts `model: "gpu" | "fast"` (default `gpu`). `gpu` uses the registered 30B lease, then the optional operator upstream, then local Fast. `fast` always selects resident Qwen3 1.7B. A lost GPU can retry locally before any answer token, not after output has begun. There is no 4B switch route.
 - `POST /enqueue` and ticket/job routes accept an optional bearer secret (`API_SECRET` or `OPENLENS_API_SECRET`). The WebSocket authenticates in its first frame, not in the URL. CORS advertises `max_age=86400`; `CORS_ORIGINS` (or `ALLOWED_ORIGINS`) lists exact origins. Neither origin checks nor public presence prove user identity.
 

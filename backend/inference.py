@@ -22,6 +22,7 @@ class Upstream:
     model: str
     api_key: str = field(repr=False, default="")
     relay: bool = False
+    service: str = ""
 
     @classmethod
     def from_env(cls) -> Upstream | None:
@@ -154,8 +155,9 @@ async def upstream_frames(client: httpx.AsyncClient, upstream: Upstream, body: d
                 yield frame
         return
     for _ in range(2):
+        timeout = 55 if upstream.service == "nvidia" else 300
         async with client.stream("POST", f"{upstream.base_url}/chat/completions", json=body, headers=headers,
-                                 follow_redirects=False, timeout=httpx.Timeout(300, connect=5)) as response:
+                                 follow_redirects=False, timeout=httpx.Timeout(timeout, connect=5)) as response:
             if response.status_code in {400, 422} and body.pop("response_format", None) is not None:
                 continue
             response.raise_for_status()
@@ -171,8 +173,13 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
     headers = {"Accept": "text/event-stream", "Accept-Encoding": "identity"}
     if upstream.api_key:
         headers["Authorization"] = f"Bearer {upstream.api_key}"
+    hosted = upstream.service == "nvidia"
+    visible_thought = bool(thought_tokens) or hosted
+    budget = thought_tokens + answer_tokens
     body = {"model": upstream.model, "messages": messages, "stream": True,
-            "max_tokens": thought_tokens + answer_tokens, "temperature": options["temperature"], "top_p": options["top_p"]}
+            "max_tokens": max(256, budget) if hosted else budget}
+    if not hosted:
+        body.update(temperature=options["temperature"], top_p=options["top_p"])
     if upstream.relay:
         body.update(options, chat_template_kwargs={"enable_thinking": bool(thought_tokens)},
                     max_tokens=(GPU_SERVER_THINK_BUDGET if thought_tokens else 0) + answer_tokens, cache_prompt=True)
@@ -180,8 +187,9 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
         latest = dict(messages[-1])
         latest["content"] += "\nReturn exactly one JSON object, with no code fence or other text: " + json.dumps(schema, separators=(",", ":"))
         body["messages"] = [*messages[:-1], latest]
-        body["response_format"] = ({"type": "json_object", "schema": schema} if upstream.relay
-                                   else {"type": "json_object"})
+        if not hosted:
+            body["response_format"] = ({"type": "json_object", "schema": schema} if upstream.relay
+                                       else {"type": "json_object"})
     parser = TaggedThought()
     finished = False
     async with aclosing(upstream_frames(client, upstream, body, headers)) as frames:
@@ -198,12 +206,12 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
             choice = choices[0]
             delta = choice.get("delta") or {}
             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-            if thought_tokens and isinstance(reasoning, str) and reasoning:
+            if visible_thought and isinstance(reasoning, str) and reasoning:
                 yield "thinking", reasoning
             text = delta.get("content")
             if isinstance(text, str) and text:
                 for kind, part in parser.feed(text):
-                    if kind == "content" or thought_tokens:
+                    if kind == "content" or visible_thought:
                         yield kind, part
             if choice.get("finish_reason") is not None:
                 finished = True
@@ -211,5 +219,5 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
     if not finished:
         raise RuntimeError("Upstream stream ended without completion")
     for kind, part in parser.feed("", final=True):
-        if kind == "content" or thought_tokens:
+        if kind == "content" or visible_thought:
             yield kind, part

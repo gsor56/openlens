@@ -65,7 +65,7 @@ class UpstreamIntegration(unittest.IsolatedAsyncioTestCase):
         state = (await self.client.get("/health")).json()
         self.assertEqual((state["model_id"], state["model"], state["model_provider"]), ("upstream", "gpu-model", "upstream"))
         self.assertEqual(state["default_model"], "gpu")
-        self.assertEqual({model["id"] for model in state["models"]}, {"gpu", "fast"})
+        self.assertEqual({model["id"] for model in state["models"] if model.get("provider") != "nvidia"}, {"gpu", "fast"})
         self.assertEqual(self.calls, [])
         events = await self.collect("hi")
         self.assertEqual("".join(event["content"] for event in events if event["type"] == "token"), "Hello from the GPU fixture.")

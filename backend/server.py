@@ -36,6 +36,7 @@ from . import inference, research
 from .gpu import GPU, GPU_MODEL, KaggleConfig
 from .model_catalog import DEFAULT_MODEL, ModelSpec
 from .model_runtime import ModelRuntime
+from .nvidia import PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels
 from .presence import Presence, PresenceFrame, SESSION_PATTERN, STALE_SEC
 from .tools.python_sandbox import CODE_LIMIT, MAX_RUNS, PythonSandbox
 
@@ -44,6 +45,7 @@ API_SECRET = os.getenv("API_SECRET", os.getenv("OPENLENS_API_SECRET", ""))
 UPSTREAM = inference.Upstream.from_env()
 model_runtime = ModelRuntime(LLAMA_URL, managed=os.getenv("OPENLENS_MANAGED_MODELS") == "1")
 gpu = GPU(KaggleConfig.from_env())
+nvidia_models = NvidiaModels()
 python_sandbox = PythonSandbox()
 SERVER_STARTED = time.monotonic()
 MAX_JOBS = min(100, max(1, int(os.getenv("MAX_JOBS", "100"))))
@@ -106,7 +108,7 @@ class EnqueueRequest(BaseModel):
     use_browser: bool = True
     deep_read: bool = False
     agent_mode: bool = False
-    model: Literal["gpu", "fast"] = "gpu"
+    model: str = Field(default="gpu", max_length=128, pattern=r"^(?:fast|gpu|nvidia:[a-z0-9_.-]+/[a-z0-9_.-]+)$")
     use_python: bool = False
     temperature: float = Field(default=0.2, ge=0, le=0.2)
     client_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_.:-]+$")
@@ -499,15 +501,34 @@ async def fit_context(client: httpx.AsyncClient, history: list[dict], context: s
 
 async def model_completion(client: httpx.AsyncClient, messages: list[dict], prompt: str, *, upstream=None, **options):
     tracked = upstream is not None and upstream.relay
+    hosted = upstream is not None and upstream.service == "nvidia"
+    if hosted:
+        nvidia_models.reserve(upstream.model)
     if tracked:
         gpu.inflight += 1
         gpu.last_inference = time.monotonic()
     try:
         stream = (inference.upstream_completion(client, upstream, messages, **options) if upstream
                   else inference.completion(client, LLAMA_URL, prompt, **options))
+        answered = False
         async with contextlib.aclosing(stream) as chunks:
-            async for chunk in chunks:
-                yield chunk
+            async for kind, content in chunks:
+                if hosted and kind == "content" and content.strip():
+                    answered = True
+                yield kind, content
+        if hosted and not answered:
+            raise nvidia_models.interrupted(upstream.model)
+    except httpx.HTTPStatusError as error:
+        if hosted:
+            response = error.response
+            raise nvidia_models.rejected(upstream.model, response.status_code, response.headers.get("retry-after", "")) from None
+        raise
+    except (httpx.TimeoutException, NvidiaError):
+        raise
+    except (httpx.RequestError, RuntimeError, ValueError):
+        if hosted:
+            raise nvidia_models.interrupted(upstream.model) from None
+        raise
     finally:
         if tracked:
             gpu.inflight -= 1
@@ -1027,8 +1048,10 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     citations = None
     emitted = False
     read_sources = sources
+    hosted = job.upstream is not None and job.upstream.service == "nvidia"
     try:
-        async with asyncio.timeout(AGENT_FINAL_SEC if agent else 45 if job.upstream and job.upstream.relay else None):
+        timeout = 65 if hosted else 45 if job.upstream and job.upstream.relay else None
+        async with asyncio.timeout(AGENT_FINAL_SEC if agent else timeout):
             messages, selected, prompt = await fit_context(client, history, context, tuple(blocks),
                 budget=prompt_budget, model=job.model, thinking=bool(thought_budget), upstream=job.upstream)
             if agent and sources and not selected:
@@ -1070,7 +1093,9 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
                 await stream_answer(job, client, read_sources, retrieval_attempted, began, agent=agent)
                 return
         deadline = isinstance(error, (TimeoutError, httpx.TimeoutException))
-        if not (agent and deadline or routed_gpu and (agent or emitted)):
+        if hosted and deadline and not emitted and not agent:
+            raise nvidia_models.interrupted(job.upstream.model, deadline=True) from None
+        if not (deadline and (agent or hosted and emitted) or routed_gpu and (agent or emitted)):
             raise
         message = "Answer deadline reached." if deadline else "GPU generation ended early."
         await emit(job, "status", phase="agent", message=message + (" Showing the partial answer."
@@ -1088,6 +1113,8 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
 
 
 def served_model(job: Job) -> str:
+    if job.upstream and job.upstream.service == "nvidia":
+        return NVIDIA_PREFIX + job.upstream.model
     return ("gpu" if job.upstream.relay else "upstream") if job.upstream else "fast"
 
 
@@ -1234,6 +1261,9 @@ class QueueManager:
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise
+            except NvidiaError as error:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await emit(job, "error", message=str(error))
             except Exception:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await emit(job, "error", message="The backend could not complete this request. Check model readiness or try again.")
@@ -1343,7 +1373,8 @@ async def health():
             "model_provider": "kaggle" if gpu.route else "upstream" if UPSTREAM else "local", "default_model": "gpu",
             "model_loading": "fast" if model_runtime.target else None, "model_error": model_runtime.error,
             "models": [{"id": "gpu", "name": GPU_MODEL, "ready": bool(gpu.route)},
-                       {"id": "fast", "name": DEFAULT_MODEL.name, "ready": fast_ready}],
+                       {"id": "fast", "name": DEFAULT_MODEL.name, "ready": fast_ready}, *nvidia_models.views()],
+            "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}
@@ -1446,6 +1477,11 @@ async def websocket_presence(websocket: WebSocket):
 @app.post("/enqueue", dependencies=[Depends(authorize)])
 async def enqueue(payload: EnqueueRequest, request: Request):
     upstream = (gpu.route or UPSTREAM) if payload.model == "gpu" else None
+    if payload.model.startswith(NVIDIA_PREFIX):
+        try:
+            upstream = nvidia_models.route(payload.model)
+        except NvidiaError as error:
+            raise HTTPException(error.status_code, str(error)) from None
     if upstream is None and model_runtime.managed and not model_runtime.ready:
         raise HTTPException(503, model_runtime.error or "Fast CPU is warming up. Try again shortly.")
     # Do not trust arbitrary X-Forwarded-For/CF headers. Configure trusted proxies
