@@ -1619,7 +1619,7 @@ async def bound_request_body(request: Request, call_next):
     return await call_next(request)
 
 
-origins = [s.strip() for s in os.getenv("ALLOWED_ORIGINS", os.getenv("CORS_ORIGINS", "https://gsor56.github.io,http://127.0.0.1:8765,http://localhost:8765")).split(",") if s.strip()]
+origins = [s.strip() for s in os.getenv("ALLOWED_ORIGINS", os.getenv("CORS_ORIGINS", "https://openlens.cv,https://gsor56.github.io,http://127.0.0.1:8765,http://localhost:8765")).split(",") if s.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=["GET", "POST", "DELETE"],
                    allow_headers=["Authorization", "Content-Type"],

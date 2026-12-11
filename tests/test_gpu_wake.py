@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from backend import gpu, server
@@ -15,6 +16,33 @@ CONFIG = gpu.KaggleConfig(token="fixture-account-token", kernel="owner/openlens-
     qwen3_dataset="owner/qwen3-30b-a3b-gguf", qwen4_dataset="owner/qwen4-35b-a3b-gguf")
 TUNNEL = "https://wake-fixture.trycloudflare.com"
 WORKER_KEY = "ephemeral-inference-key-for-wake-testing"
+
+
+class WakeLaunch(unittest.IsolatedAsyncioTestCase):
+    async def test_loopback_metrics_accepts_name_or_origin_but_not_other_urls(self):
+        for value, origin in [(TUNNEL[8:], TUNNEL), (TUNNEL, TUNNEL), (TUNNEL + "/path", None),
+                              ("http://localhost", None), (None, None)]:
+            with self.subTest(value=value):
+                def metrics(request):
+                    self.assertEqual(str(request.url), "http://127.0.0.1:49312/quicktunnel")
+                    return httpx.Response(200, json={"hostname": value})
+                client = httpx.AsyncClient(transport=httpx.MockTransport(metrics))
+                with patch.object(gpu.httpx, "AsyncClient", return_value=client):
+                    if origin:
+                        self.assertEqual(await gpu.quick_tunnel_origin(), origin)
+                    else:
+                        with self.assertRaises(gpu.WakePushError):
+                            await gpu.quick_tunnel_origin()
+
+    async def test_exit_zero_does_not_mask_kernel_rejection(self):
+        gpu.check_push_result(0, b"Kernel version 7 successfully pushed. Please check progress at Kaggle.")
+        for code, output, reason in [(0, b"Kernel push error: fixture-credential", "did not confirm"),
+                                     (0, b"not valid dataset sources\nKernel version 7 successfully pushed.", "private datasets"),
+                                     (1, b"403 Client Error: Forbidden", "account access"),
+                                     (1, b"Kernel push error: weekly quota", "quota")]:
+            with self.subTest(code=code, reason=reason), self.assertRaisesRegex(gpu.WakePushError, reason) as error:
+                gpu.check_push_result(code, output)
+            self.assertNotIn("fixture-credential", str(error.exception))
 
 
 class WakeCredentials(unittest.IsolatedAsyncioTestCase):

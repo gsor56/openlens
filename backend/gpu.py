@@ -134,30 +134,68 @@ def stage_kernel(config: KaggleConfig, directory: Path, wake_token: str = "") ->
 async def push_kernel(config: KaggleConfig, wake_token: str) -> None:
     executable = shutil.which("kaggle")
     if not executable:
-        raise RuntimeError("Kaggle CLI is not installed on the router.")
+        raise WakePushError("The Kaggle CLI is not installed on the router.")
     env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "LD_LIBRARY_PATH", "LANG", "SSL_CERT_FILE")
            if key in os.environ}
     with tempfile.TemporaryDirectory(prefix="openlens-kaggle-") as temporary:
         directory = Path(temporary)
         if config.quick_tunnel and not config.router:
-            async with httpx.AsyncClient(timeout=3, trust_env=False, follow_redirects=False) as client:
-                response = await client.get("http://127.0.0.1:49312/quicktunnel")
-                hostname = response.raise_for_status().json().get("hostname")
-            if not isinstance(hostname, str) or not TUNNEL.fullmatch("https://" + hostname):
-                raise ValueError("The local Quick Tunnel has not advertised its address.")
-            config = replace(config, router="https://" + hostname)
-        await asyncio.to_thread(stage_kernel, config, directory, wake_token)
-        env.update(KAGGLE_API_TOKEN=config.token, KAGGLE_CONFIG_DIR=temporary, HOME=temporary)
-        process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary, "--timeout", "7200",
-            env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            config = replace(config, router=await quick_tunnel_origin())
         try:
-            if await asyncio.wait_for(process.wait(), 75):
-                raise RuntimeError("Kaggle rejected the kernel push.")
+            await asyncio.to_thread(stage_kernel, config, directory, wake_token)
+        except (OSError, ValueError) as error:
+            raise WakePushError("The private Kaggle payload could not be staged.") from error
+        env.update(KAGGLE_API_TOKEN=config.token, KAGGLE_CONFIG_DIR=temporary, HOME=temporary)
+        try:
+            process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary, "--timeout", "7200",
+                env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        except OSError as error:
+            raise WakePushError("The Kaggle CLI could not start on the router.") from error
+        try:
+            async with asyncio.timeout(75):
+                output = b""
+                while chunk := await process.stdout.read(4096):
+                    output = (output + chunk)[-8192:]
+                returncode = await process.wait()
+                check_push_result(returncode, output)
+        except TimeoutError as error:
+            raise WakePushError("Kaggle did not confirm the push within 75 seconds.") from error
         finally:
             if process.returncode is None:
                 with suppress(ProcessLookupError):
                     process.kill()
                 await process.wait()
+
+
+class WakePushError(RuntimeError):
+    pass
+
+
+async def quick_tunnel_origin() -> str:
+    message = "The router's Quick Tunnel did not advertise a valid public address."
+    try:
+        async with httpx.AsyncClient(timeout=3, trust_env=False, follow_redirects=False) as client:
+            response = await client.get("http://127.0.0.1:49312/quicktunnel")
+            hostname = response.raise_for_status().json()["hostname"]
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+        raise WakePushError(message) from error
+    origin = "https://" + hostname.removeprefix("https://") if isinstance(hostname, str) else ""
+    if not TUNNEL.fullmatch(origin):
+        raise WakePushError(message)
+    return origin
+
+
+def check_push_result(returncode: int, output: bytes) -> None:
+    normalized = output.lower()
+    if b"not valid dataset sources" in normalized:
+        raise WakePushError("Kaggle did not accept the configured private datasets.")
+    if not returncode and re.search(rb"(?m)^kernel version (?:\d+ )?successfully pushed\.", normalized):
+        return
+    if re.search(rb"\b(?:quota|resource exhausted|resource_exhausted)\b", normalized):
+        raise WakePushError("Kaggle reported a quota or capacity limit.")
+    if re.search(rb"\b(?:401|403)\s+client error\b|\b(?:unauthorized|permission denied|not authenticated)\b", normalized):
+        raise WakePushError("Kaggle denied the kernel push. Check the router's account access.")
+    raise WakePushError("Kaggle did not confirm the kernel push. Check the private kernel and Dataset access.")
 
 
 @dataclass(frozen=True)
@@ -240,14 +278,18 @@ class GPU:
             return True
 
     async def push(self, attempt: float, config: KaggleConfig, wake_token: str) -> None:
+        logger = logging.getLogger("uvicorn.error")
         try:
             await push_kernel(config, wake_token)
-        except (OSError, RuntimeError, ValueError, httpx.HTTPError, TimeoutError):
+            logger.info("Kaggle push accepted: model=%s, %.1fs", config.model_id, time.monotonic() - attempt)
+        except (OSError, RuntimeError, ValueError, httpx.HTTPError, TimeoutError) as error:
+            failure = str(error) if isinstance(error, WakePushError) else "The router could not prepare the Kaggle wake."
+            logger.warning("Kaggle wake failed: model=%s, %.1fs, %s", config.model_id, time.monotonic() - attempt, failure)
             async with self.lock:
                 if self.waking_since == attempt:
                     self.waking_since = None
                     self.grant = None
-                    self.failure = "Kaggle could not start. Check the private kernel, Dataset access and quota."
+                    self.failure = failure
 
     async def healthy(self, upstream: Upstream, *, verify_stream=False) -> bool:
         stage = "model inventory"

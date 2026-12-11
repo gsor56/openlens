@@ -4,6 +4,7 @@ Run: python -m unittest discover -s tests -v
 """
 import asyncio
 import json
+import os
 import time
 import unittest
 from contextlib import asynccontextmanager
@@ -295,6 +296,17 @@ class QueueIntegration(unittest.IsolatedAsyncioTestCase):
             response = await self.client.options("/enqueue", headers={"Origin": "https://denied.example.invalid",
                                                                       "Access-Control-Request-Method": "POST"})
             self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+
+    async def test_public_domain_can_discover_and_enqueue_by_default(self):
+        if "ALLOWED_ORIGINS" in os.environ or "CORS_ORIGINS" in os.environ:
+            self.skipTest("Default origins are overridden by this environment.")
+        headers = {"Origin": "https://openlens.cv"}
+        health = await self.client.get("/health", headers=headers)
+        self.assertEqual(health.headers["Access-Control-Allow-Origin"], headers["Origin"])
+        preflight = await self.client.options("/enqueue", headers={**headers,
+            "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"})
+        self.assertEqual(preflight.status_code, 200)
+        self.assertEqual(preflight.headers["Access-Control-Allow-Origin"], headers["Origin"])
 
     async def test_unavailable_model_emits_error_without_invented_tokens(self):
         self.model_ready = False

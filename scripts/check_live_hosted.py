@@ -12,7 +12,7 @@ import httpx
 from playwright.async_api import async_playwright, expect
 
 
-SITE = "https://gsor56.github.io/openlens"
+SITE = "https://openlens.cv"
 HUB = SITE + "/architecture/"
 PROMPTS = {
     "code": "Write a short complete multi-line Python function named square_sum(values) that returns the sum of squares. Include one assert example. Output just one Python code block.",
@@ -117,7 +117,10 @@ async def turn(browser, endpoint, row, kind):
 async def main(args):
     async with httpx.AsyncClient(timeout=15) as client:
         endpoint = (await client.get(SITE + "/config.json", params={"qa": time.time_ns()})).raise_for_status().json()["endpoint"]
-        health = (await client.get(endpoint + "/health", headers={"Origin": "https://gsor56.github.io"})).raise_for_status().json()
+        response = (await client.get(endpoint + "/health", headers={"Origin": SITE})).raise_for_status()
+        if response.headers.get("access-control-allow-origin") != SITE:
+            raise SystemExit("Router does not allow the current public site; no turns submitted.")
+        health = response.json()
     if health["status"] != "ok":
         raise SystemExit("Router is not healthy; no turns submitted.")
     models = [row for row in health["models"] if row["id"] in (args.model or []) or

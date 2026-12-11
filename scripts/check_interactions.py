@@ -276,6 +276,8 @@ async def check_research_controls(browser, origin):
             elif command['action'] == 'resume':
                 events.put_nowait({'type': 'control', 'state': 'running'})
             elif command['action'] == 'finish':
+                events.put_nowait({'type': 'status', 'phase': 'agent', 'issue': 'planner',
+                                   'message': 'The model did not return a usable action.'})
                 events.put_nowait({'type': 'token', 'content': 'The host has 4 GB RAM [Source 1].'})
                 events.put_nowait({'type': 'sources', 'sources': [{'url': target['location'], 'index': 1, 'title': 'Resource budget'}]})
                 events.put_nowait({'type': 'done'})
@@ -309,6 +311,7 @@ async def check_research_controls(browser, origin):
         await expect(page.locator('#research-feedback')).to_have_text('The agent is researching.')
         await page.locator('#research-finish').click()
         await expect(page.locator('.source-chip')).to_have_attribute('href', target['location'])
+        await expect(page.locator('#research-feedback')).to_have_text('Research ended with a limitation: the planner could not complete a step.')
         await expect(page.locator('.conversation-limit')).to_contain_text('2-message limit')
         await expect(page.locator('#send-button')).to_be_disabled()
         assert [command['action'] for command in commands] == ['pause', 'steer', 'read', 'resume', 'finish'], commands
