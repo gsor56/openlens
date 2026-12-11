@@ -63,6 +63,8 @@ TRUST_CLOUDFLARE_HEADERS = os.getenv("TRUST_CLOUDFLARE_HEADERS", "0") == "1"
 MAX_OUTPUT = 512
 HOSTED_CODE_TOKENS = max(4096, limit("HOSTED_CODE_TOKENS", 4096, 8192))
 HOSTED_CODE_SEC = 210
+HOSTED_RESEARCH_TOKENS = 4096
+HOSTED_RESEARCH_SEC = 150
 CONTEXT_TOKENS = 4096
 PROMPT_BUDGET = 3400  # leaves output and template overhead in a 4096 context
 ESTIMATED_CHARS_PER_TOKEN = 3.5
@@ -630,7 +632,8 @@ async def model_completion(client, messages, prompt, *, upstream=None, provider_
             await emit(provider_job, "status", phase="completion", finish_reason=outcome.reason,
                        max_tokens=max(256, options["answer_tokens"] + options["thought_tokens"]),
                        message="Hosted planner finished." if planner else "Hosted response received.")
-        answer = "".join(visible).strip()
+        transcript = "".join(visible)
+        answer = transcript.strip()
         if outcome.declined:
             raise NvidiaError(422, "The hosted service declined this request.")
         if planner:
@@ -649,9 +652,12 @@ async def model_completion(client, messages, prompt, *, upstream=None, provider_
             raise NvidiaError(502, "The hosted response ended before the answer was complete.")
         if isinstance(provider_job, Job):
             await emit(provider_job, "status", phase="continuation", message="Requesting the missing answer from the same model…")
-        request_messages = [*messages, *([{"role":"assistant", "content":answer[-12000:]}] if answer else []),
-                            {"role":"user", "content":"Continue from the first missing line. Deliver the actual answer directly in this chat. Do not repeat the introduction, call tools, or promise future work."}]
-        if answer:
+        split = bool(answer and (outcome.reason == "length" or fences % 2))
+        resume = ("Continue from the exact next character. Do not repeat the prefix, restart the code block, or add an introduction. Finish the open artifact first."
+                  if split else "Deliver the actual answer directly in this chat. Do not repeat the introduction, call tools, or promise future work.")
+        request_messages = [*messages, *([{"role": "assistant", "content": transcript[-12000:]}] if answer else []),
+                            {"role": "user", "content": resume}]
+        if answer and not split:
             yield "content", "\n"
 
 
@@ -1162,6 +1168,9 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     hosted = hosted_route(job.upstream)
     coding = hosted and not agent and coding_request(job.payload.messages)
     history = [message.model_dump() for message in job.payload.messages[-(1 if agent or simple else 8):]]
+    if hosted and agent and sources:
+        history[-1]["content"] += ("\nWrite the answer now. After each supported point, copy the exact numbered "
+                                   "[Source N] marker from its evidence. Do not make another plan.")
     preferred = job.agent.preferred_target if agent and job.agent else ""
     ordered = sorted(sources, key=lambda source: source.get("target_key") != preferred) if preferred else sources
     compact = AGENT_EVIDENCE_CHARS // len(sources) if sources and (agent or rankings) else 0
@@ -1174,9 +1183,10 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         blocks[0:0] = [PromptBlock(result[:460]) for result in reversed(job.tool_results)]
     gpu_thinking = bool(job.upstream and job.upstream.relay and not simple and
                         (agent or job.tool_results or len(question) > 160 or re.search(r"\b(analy[sz]e|compare|debug|reason|why)\b", question, re.I)))
-    thought_budget = 128 if gpu_thinking else ANSWER_THINK_TOKENS if agent else 0
-    answer_budget = (HOSTED_CODE_TOKENS if coding else 48 if simple else 144 if rankings else
-                     AGENT_ANSWER_OUTPUT if agent and not job.upstream else 1024 if hosted and agent else MAX_OUTPUT)
+    thought_budget = 128 if gpu_thinking else ANSWER_THINK_TOKENS if agent and not hosted else 0
+    answer_budget = (HOSTED_CODE_TOKENS if coding else HOSTED_RESEARCH_TOKENS if hosted and agent else
+                     48 if simple else 144 if rankings else AGENT_ANSWER_OUTPUT if agent and not job.upstream else
+                     2048 if hosted else MAX_OUTPUT)
     output_budget = thought_budget + answer_budget
     prompt_budget = ((1400 if job.upstream or job.tool_results else AGENT_ANSWER_PROMPT) if agent else PROMPT_BUDGET if hosted else
                      min(PROMPT_BUDGET, CONTEXT_TOKENS - output_budget - 64))
@@ -1186,13 +1196,14 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     read_sources = sources
     try:
         timeout = HOSTED_CODE_SEC if coding else 65 if hosted else 45 if job.upstream and job.upstream.relay else None
-        timeout = AGENT_FINAL_SEC if agent else timeout
+        if agent:
+            timeout = HOSTED_RESEARCH_SEC if hosted else AGENT_FINAL_SEC
         async with asyncio.timeout(timeout + MAX_RATE_WAIT if hosted else timeout):
             messages, selected, prompt = await fit_context(client, history, context, tuple(blocks),
                 budget=prompt_budget, model=job.model, thinking=bool(thought_budget), upstream=job.upstream)
             if coding:
                 messages = [*messages[:-1], {**messages[-1], "content": messages[-1]["content"] +
-                            "\nDeliver the complete implementation directly in the reply, with a fenced code block. No tools are available. Do not stop at a plan."}]
+                            "\nDeliver the complete runnable implementation first in a fenced code block. For an unspecified demo, build one focused example in under 80 lines (about 1200 tokens), not a showcase with extra features. For a page, use a single complete HTML document unless asked otherwise. No tools are available. Do not stop at a plan."}]
             if agent and sources and not selected:
                 await research_excerpt_answer(job, sources)
                 return
@@ -1618,7 +1629,8 @@ async def health():
             "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
             "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS,
                         "hosted_requests_per_minute": nvidia_models.per_minute, "max_rate_wait_sec": MAX_RATE_WAIT,
-                        "hosted_code_tokens": HOSTED_CODE_TOKENS, "hosted_code_deadline_sec": HOSTED_CODE_SEC},
+                        "hosted_code_tokens": HOSTED_CODE_TOKENS, "hosted_code_deadline_sec": HOSTED_CODE_SEC,
+                        "hosted_research_tokens": HOSTED_RESEARCH_TOKENS},
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}

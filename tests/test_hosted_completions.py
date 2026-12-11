@@ -74,6 +74,19 @@ class HostedCompletions(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("return n*n",answer)
                 self.assertEqual(len(requests),expected)
 
+    async def test_continuation_preserves_mid_identifier_and_whitespace(self):
+        registry = nvidia.NvidiaModels(key="fixture-key")
+        selection = nvidia.PREFIX + "moonshotai/kimi-k3.1-pro"
+        prefix = "```python\ndef square(value):\n    return val"
+        replies = iter([stream(completion({"content": prefix}, "length")),
+                        stream(completion({"content": "ue * value\n```"}, "stop"))])
+        with patch.object(server, "nvidia_models", registry):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(replies))) as client:
+                tokens = server.model_completion(client, [{"role": "user", "content": "Write square."}], "",
+                    upstream=registry.route(selection), thought_tokens=0, answer_tokens=4096, temperature=.2, coding=True)
+                answer = "".join([text async for kind, text in tokens if kind == "content"])
+                self.assertEqual(answer, prefix + "ue * value\n```")
+
     async def test_reasoning_only_planner_never_poisons_the_synthesis_route(self):
         registry=nvidia.NvidiaModels(key="fixture-key"); choice=nvidia.PREFIX+"moonshotai/kimi-k3.1-pro"
         def service(request):
@@ -141,3 +154,28 @@ class HostedCompletions(unittest.IsolatedAsyncioTestCase):
         events=[job.events.get_nowait() for _ in range(job.events.qsize())]
         self.assertIn("[Source 1]","".join(e["content"] for e in events if e["type"]=="token"))
         self.assertEqual(events[-1]["sources"][0]["url"],"https://example.org/docs")
+
+    async def test_every_hosted_route_synthesizes_visible_cited_content(self):
+        registry = nvidia.NvidiaModels(key="fixture-key")
+        for row in registry.views():
+            if not row["ready"] or row["capability"] != "chat":
+                continue
+            payload = server.EnqueueRequest(messages=[server.Message(role="user", content="Inspect the CPU budget.")],
+                                            client_id="research-fixture", model=row["id"])
+            job = server.Job("id", "owner", "ip", payload, upstream=registry.route(row["id"]))
+            source = {"index": 1, "url": "https://example.org/budget", "text": "The router has four units.", "title": "Budget"}
+
+            def service(request):
+                body = json.loads(request.content)
+                self.assertGreaterEqual(body["max_tokens"], 4096)
+                self.assertFalse(body.get("chat_template_kwargs", {}).get("enable_thinking"))
+                self.assertIn("[Source 1]", body["messages"][-1]["content"])
+                return stream(completion({"content": "The router has four units [Source 1]."}, "stop"))
+
+            with self.subTest(model=row["id"]), patch.object(server, "nvidia_models", registry):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
+                    await server.stream_answer(job, client, [source], True, server.time.monotonic(), agent=True)
+                events = [job.events.get_nowait() for _ in range(job.events.qsize())]
+                self.assertEqual("".join(event["content"] for event in events if event["type"] == "token"),
+                                 "The router has four units [Source 1].")
+                self.assertEqual(events[-1]["sources"][0]["url"], source["url"])

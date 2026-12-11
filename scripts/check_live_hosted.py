@@ -75,9 +75,13 @@ async def turn(browser, endpoint, row, kind):
             await page.locator("#research-toggle").check()
         await page.locator("#prompt").fill(PROMPTS[kind])
         started = time.monotonic()
-        async with page.expect_request(lambda req: req.method == "POST" and req.url == endpoint + "/enqueue") as enqueue:
+        async with page.expect_response(lambda res: res.request.method == "POST" and res.url == endpoint + "/enqueue") as enqueue:
             await page.locator("#send-button").click()
-        payload = (await enqueue.value).post_data_json
+        ticket = await enqueue.value
+        report["http"] = ticket.status
+        if not ticket.ok:
+            raise ValueError(f"Enqueue returned HTTP {ticket.status}")
+        payload = ticket.request.post_data_json
         assert payload["model"] == row["id"] and payload["agent_mode"] == (kind == "research") and not payload["auto_route"]
         await expect(page.locator("#send-button")).to_have_attribute("aria-label", "Send message", timeout=350000)
         answer = "".join(parts)
@@ -96,6 +100,8 @@ async def turn(browser, endpoint, row, kind):
             cited = {int(number) for number in re.findall(r"\[Source (\d+)\]", answer)}
             sources = {item["index"]: item["url"] for item in report["sources"]}
             report["excerpts"] = "excerpts from the sources read" in answer.lower()
+            report["mode"] = ("excerpts_only" if answer.startswith("The model did not finish a summary.") else
+                              "answer_plus_excerpts" if "(not cited by the model)" in answer else "cited_answer")
             report["topology"] = all(name in answer.lower() for name in ("github pages", "altare", "kaggle"))
             report["budget"] = bool(re.search(r"4[,.]?096|4\s*(?:GB|GiB)|125\s*%|1\.25|15[,.]?360", answer, re.I))
             valid = bool(cited and cited <= sources.keys() and HUB in sources.values() and

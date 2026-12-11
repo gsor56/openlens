@@ -44,7 +44,7 @@ flowchart LR
 Install server dependencies only on the Linux host. The existing Altare target has 4,096 MB RAM, 125% CPU, 15,360 MB of disk, and no GPU. Do not download either GPU GGUF to Altare or the laptop; publish only source and public discovery in GitHub.
 
 1. Start the CPU fallback on the Linux server with `bash backend/install.sh` then `bash backend/start.sh`. An already provisioned host can use `boot.sh` without recompiling. On the existing Altare Node template, use the Files API to upload the allowlisted runtime files, run read-back verification, and restart through the panel. GitHub push alone does not deploy Altare.
-2. Run `python kaggle_gpu/upload_model_dataset.py --owner OWNER --model qwen4-35b-a3b --publish` **inside Kaggle**, from a checkout containing the kernel and its `models.json`. First request gated repository access on Hugging Face and grant the private publishing notebook a read-only `HF_TOKEN` with that access. The helper verifies 33,102,024,960 bytes and SHA-256, stages `/tmp/dataset_stage` (outside the 20 GB output area), and calls `kaggle datasets create` with private visibility. Ensure sufficient scratch space and private Dataset quota. For Qwen3, use `--model qwen3-30b-a3b`; its 18,556,686,304-byte private Dataset is already READY. Do not publish it again.
+2. Both private production datasets are READY: Qwen3 is 18,556,686,304 bytes and Qwen4 is 33,102,024,960 bytes. **Do not republish them.** For a new deployment only, run `python kaggle_gpu/upload_model_dataset.py --owner OWNER --model qwen4-35b-a3b --publish` inside Kaggle with authorized read access to the weights. The helper checks size and SHA-256, stages in `/tmp/dataset_stage`, and creates a private dataset. Attach both inputs; the worker opens only the selected GGUF.
 3. Prepare the private script kernel. Attach the Dataset, select **GPU T4 ×2**, enable internet, add `GPU_SHARED_SECRET` to Kaggle Secrets, and grant only this kernel access. The runtime rejects allocations other than two T4s. The router's push command stages the public kernel slug, mount slug, and public router origin only; it never embeds either secret in the upload.
 4. Use a stable HTTPS hostname for Altare before enabling Kaggle. With a Quick Tunnel, its URL changes after a restart. Verify public `/health`, then update `config.json` and the kernel's router origin; stop any worker that can no longer reach the old URL. Confirm a real private Dataset mount, successful registration and streamed GPU answer before relying on automatic wake.
 
@@ -65,6 +65,7 @@ Install server dependencies only on the Linux host. The existing Altare target h
 | `UPSTREAM_BASE_URL`, `UPSTREAM_API_KEY`, `UPSTREAM_MODEL` | Optional operator-managed inference for the default route when Kaggle is unavailable; Fast still selects local CPU |
 | `NVIDIA_API_KEY` | Optional server-only NVIDIA Build trial key. On Altare, `scripts/altare_ops.py --env PRIVATE_ENV provision-nvidia` provisions only this key in the runtime secret file. Restart the router to load it. |
 | `NVIDIA_REQUESTS_PER_MINUTE`, `NVIDIA_REQUESTS_PER_DAY` | Shared router limits on NVIDIA requests, defaults 40 per minute and 250 per rolling day. Research shares this budget; chat shows cancellable waits up to 65 seconds. |
+| `HOSTED_CODE_TOKENS` | Output allowance for hosted coding, default 4096, range 4096–8192. Local CPU context is unchanged. Hosted Research synthesis has a separate 4096-token allowance. |
 
 Never put credentials in a commit, `config.json`, or frontend assets. Keep Altare/GitHub administrative credentials in the private control workspace. See [infrastructure notes](backend/INFRASTRUCTURE.md) and [the backend contract](docs/BACKEND.md) for further configuration, timeouts, and failure handling.
 
@@ -86,6 +87,8 @@ python scripts/capture_screenshots.py
 ```
 
 Tests and screenshots use deterministic fixtures unless explicitly marked live. Verify CPU with real Altare health and token events, and verify GPU separately through Kaggle device logs, register/unregister, and a streamed turn for each exact GPU model. GPU quotas, wake time, and availability depend on the hosting providers.
+
+For an opt-in production check, `python scripts/check_live_hosted.py code --all` sends one real coding turn through the Pages model picker for each ready hosted chat, checks the actual route with Auto off, and parses (never runs) the emitted function. Use `research --all` for cited Architecture Hub answers or `threejs --model nvidia:moonshotai/kimi-k3.1-pro` for the original Kimi report. `--output report.json` saves timings and source URLs, not prompts, credentials or generated code. These checks consume quota; planner calls, transient retries and the one allowed answer continuation all share the same quota as ordinary chat.
 
 ## Privacy and Licensing
 
