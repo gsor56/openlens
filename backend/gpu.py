@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
 import hashlib
 import hmac
@@ -34,6 +34,7 @@ WAKE_TOKEN_TTL = 600
 BOOT_DEADLINE = 1200
 BOOT_ESTIMATE = 90
 IDLE_TIMEOUT = 900
+VERIFY_INFERENCE_SEC = 60
 
 
 def https_origin(origin: str) -> bool:
@@ -306,10 +307,11 @@ class GPU:
                 if not health.is_success or not verify_stream:
                     return health.is_success
                 stage = "authenticated inference"
-                async with asyncio.timeout(75):
+                async with asyncio.timeout(VERIFY_INFERENCE_SEC), aclosing(upstream_completion(
+                        client, upstream, [{"role": "user", "content": "Reply with OK."}], thought_tokens=0,
+                        answer_tokens=16, temperature=0.2, read_timeout=VERIFY_INFERENCE_SEC)) as chunks:
                     answered = False
-                    async for kind, delta in upstream_completion(client, upstream, [{"role":"user", "content":"Reply with OK."}],
-                                                                 thought_tokens=0, answer_tokens=24, temperature=0.2):
+                    async for kind, delta in chunks:
                         answered |= kind == "content" and bool(delta.strip())
                     return answered
         except (httpx.HTTPError, ValueError, AttributeError, TypeError, TimeoutError, RuntimeError):

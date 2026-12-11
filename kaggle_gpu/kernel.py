@@ -2,8 +2,10 @@
 
 import asyncio
 from contextlib import nullcontext, suppress
+import errno
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -36,6 +38,9 @@ TUNNEL_PATTERN = re.compile(rb"https://[a-z0-9-]+\.trycloudflare\.com\b")
 IDLE_SEC = 900
 THINK_BUDGET = 128
 COLD_LOAD_SEC = 600
+WARMUP_SEC = 90
+SCRATCH_RESERVE = 2_000_000_000
+QWEN4_SCRATCH_MIN = 35_000_000_000
 LOCAL = "http://127.0.0.1:8080"
 RELAY = "http://127.0.0.1:8081"
 
@@ -75,8 +80,50 @@ def model_path(root: Path, dataset: str, input_root: Path = Path("/kaggle/input"
     return download_weights(root, SPEC)
 
 
+def prefetch_weights(path: Path) -> int:
+    buffer = bytearray(8 * 1024 * 1024)
+    total = 0
+    with path.open("rb", buffering=0) as weights:
+        if hasattr(os, "posix_fadvise"):
+            with suppress(OSError):
+                os.posix_fadvise(weights.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        while count := weights.readinto(buffer):
+            total += count
+    return total
+
+
+def stage_weights(root: Path, source: Path, model_id: str, spec: dict) -> tuple[Path, bool]:
+    if source.is_relative_to(root):
+        return source, True
+    free = shutil.disk_usage(root).free
+    required = max(spec["size"] + SCRATCH_RESERVE, QWEN4_SCRATCH_MIN if model_id == "qwen4-35b-a3b" else 0)
+    print(f"Scratch disk free: {free:,} bytes; staging threshold: {required:,} bytes.", flush=True)
+    started = time.monotonic()
+    if free >= required:
+        target = root / "model.gguf"
+        print("Copying the mounted GGUF to local scratch.", flush=True)
+        try:
+            shutil.copyfile(source, target)
+        except OSError as error:
+            if error.errno not in {errno.ENOSPC, errno.EDQUOT}:
+                raise
+            target.unlink(missing_ok=True)
+            print("Scratch copy ran out of space; falling back to sequential prefetch.", flush=True)
+        else:
+            if not valid_file(target, spec):
+                raise RuntimeError("Local GGUF staging failed its size or magic check.")
+            print(f"Local GGUF staged in {time.monotonic() - started:.1f}s.", flush=True)
+            return target, True
+    print("Prefetching the mounted GGUF sequentially; inference will use non-mapped eager loading.", flush=True)
+    count = prefetch_weights(source)
+    if count != spec["size"]:
+        raise RuntimeError("The mounted GGUF did not provide the expected file size.")
+    print(f"GGUF prefetch read {count:,} bytes in {time.monotonic() - started:.1f}s.", flush=True)
+    return source, False
+
+
 def download_weights(root: Path, spec: dict) -> Path:
-    if shutil.disk_usage(root).free < spec["size"] + 1_500_000_000:
+    if shutil.disk_usage(root).free < spec["size"] + SCRATCH_RESERVE:
         raise RuntimeError("Insufficient disk for the selected GGUF and runtime reserve.")
     token = False
     if spec["gated"]:
@@ -258,30 +305,70 @@ async def drain(process) -> None:
         pass
 
 
-def model_flags(model_id: str) -> list[str]:
+def model_flags(model_id: str, *, local_weights: bool = True) -> list[str]:
     flags = ["-ngl", "99", "--tensor-split", "1,1", "-c", str(MODELS[model_id]["context"]),
-             "--parallel", "1", "--no-warmup", "--jinja", "--cache-prompt", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+             "--parallel", "1", "--no-warmup", "--jinja", "--cache-prompt", "--flash-attn", "auto",
+             "-ctk", "q8_0", "-ctv", "q8_0", "--load-mode", "mmap" if local_weights else "none", "--lazy-mode", "off"]
     if model_id == "qwen4-35b-a3b":
-        flags.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU",
+        flags.extend(["-ot", "per_layer_token_embd=CPU", "--spec-type", "none",
                       "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--presence-penalty", "1.0"])
     return flags
 
 
-async def report_cuda_stages(process) -> None:
+def report_gpu_memory() -> None:
+    try:
+        sample = subprocess.run(["nvidia-smi", "--query-gpu=index,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                                check=True, capture_output=True, text=True, timeout=10)
+        usage = [tuple(map(int, line.split(","))) for line in sample.stdout.splitlines() if line.strip()]
+        if len(usage) != 2:
+            raise ValueError("Expected two GPU memory samples.")
+        print("GPU memory used/total: " + "; ".join(f"GPU {index}: {used}/{total} MiB" for index, used, total in usage), flush=True)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print("GPU memory sample unavailable.", flush=True)
+
+
+async def warm_up(client, headers: dict, model: str) -> None:
+    started = time.monotonic()
+    async with asyncio.timeout(WARMUP_SEC):
+        response = await client.post(LOCAL + "/v1/chat/completions", headers=headers, timeout=WARMUP_SEC, json={
+            "model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 8,
+            "temperature": 0.2, "chat_template_kwargs": {"enable_thinking": False}, "stream": False})
+        response.raise_for_status()
+        result = response.json()
+        if not (result["choices"][0]["message"].get("content") or "").strip():
+            raise RuntimeError("GPU warm-up returned no answer; not registering.")
+    rate = (result.get("timings") or {}).get("predicted_per_second")
+    speed = f"{rate:.3f} tok/s" if isinstance(rate, (float, int)) and math.isfinite(rate) and rate > 0 else "unavailable"
+    print(f"Local warm-up passed in {time.monotonic() - started:.3f}s; timings.predicted_per_second={speed}.", flush=True)
+
+
+async def report_cuda_stages(process, boot_complete: asyncio.Event) -> None:
     stages = {b"ggml_cuda_init": "CUDA device initialization", b"llama_model_loader:": "reading GGUF metadata",
               b"load_tensors:": "loading tensors", b"offloaded": "layers offloaded", b"server is listening": "listening",
               b"out of memory": "device out of memory", b"invalid argument": "invalid runtime argument"}
-    tail = b""
+    problems = re.compile(r"cuda(?: error|Error|Malloc)|out of memory|quantized V cache|invalid argument|"
+                          r"(?:fail|error|unsupported).*?(?:mtp|draft|speculative|flash.attn|compute capability|load|buffer)|"
+                          r"(?:mtp|draft|speculative|flash.attn).*?(?:fail|error|unsupported)", re.I)
+    tail, details = b"", 0
     while chunk := await process.stdout.read(4096):
-        text = tail + chunk.lower()
+        if boot_complete.is_set():
+            continue
+        text = tail + chunk
         for needle in tuple(stages):
-            if needle in text:
+            if needle in text.lower():
                 print("CUDA stage: " + stages.pop(needle), flush=True)
-        tail = text[-32:]
+        *lines, tail = text.split(b"\n")
+        for row in lines:
+            line = row.decode("utf-8", "replace").strip()
+            if details < 8 and problems.search(line):
+                safe = re.sub(r"https?://\S+|/proc/\S+|[A-Za-z0-9_-]{32,}", "[redacted]", line)
+                print("CUDA diagnostic: " + safe[:320], flush=True)
+                details += 1
+        tail = tail[-512:]
 
 
 async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: str) -> None:
-    weights = model_path(root, dataset)
+    weights, local_weights = stage_weights(root, model_path(root, dataset), MODEL_ID, SPEC)
     server_bin, tunnel_bin, env = binaries(root)
     install_deps(root, "fastapi>=0.115,<1", "uvicorn>=0.35,<1", "httpx>=0.28,<1", "websockets>=15,<17")
     import httpx
@@ -295,6 +382,7 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
     llama = tunnel = relay_task = tunnel_log = llama_log = None
     lease = ""
     activity = Activity()
+    boot_complete = asyncio.Event()
     loop = asyncio.get_running_loop()
     owner = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, owner.cancel)
@@ -302,17 +390,17 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
         stage = "CUDA cold load"
         started = time.monotonic()
         try:
-            print(f"Loading {MODEL_ID} from the private input (deadline {COLD_LOAD_SEC}s).", flush=True)
+            print(f"Loading {MODEL_ID} from {'local scratch' if local_weights else 'the private mount'} (deadline {COLD_LOAD_SEC}s).", flush=True)
             with os.fdopen(os.memfd_create("openlens-key"), "w+b") as keyfile:
                 os.fchmod(keyfile.fileno(), 0o600)
                 keyfile.write((worker_key + "\n").encode("ascii"))
                 keyfile.seek(0)
                 llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
-                    "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID),
+                    "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID, local_weights=local_weights),
                     "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET),
                     "--api-key-file", f"/proc/self/fd/{keyfile.fileno()}", pass_fds=(keyfile.fileno(),),
                     env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            llama_log = asyncio.create_task(report_cuda_stages(llama))
+            llama_log = asyncio.create_task(report_cuda_stages(llama, boot_complete))
             next_report = started + 45
             async with asyncio.timeout(COLD_LOAD_SEC):
                 while True:
@@ -332,13 +420,9 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
             ready.raise_for_status()
             if not any(model.get("id") == MODEL for model in ready.json().get("data", [])):
                 raise RuntimeError("CUDA llama-server did not advertise the expected model.")
-            warm = await client.post(LOCAL + "/v1/chat/completions", headers=bearer, timeout=210, json={
-                "model": MODEL, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 32,
-                "temperature": 0.2, "chat_template_kwargs": {"enable_thinking": False}, "stream": False})
-            warm.raise_for_status()
-            if not (warm.json()["choices"][0]["message"].get("content") or "").strip():
-                raise RuntimeError("GPU warm-up returned no answer; not registering.")
-            print(f"Local warm-up passed at {time.monotonic()-started:.1f}s.", flush=True)
+            await asyncio.to_thread(report_gpu_memory)
+            await warm_up(client, bearer, MODEL)
+            boot_complete.set()
             stage = "relay bind"
             relay = RelayServer(uvicorn.Config(relay_app(client, worker_key, activity), host="127.0.0.1", port=8081,
                 access_log=False, log_level="warning", timeout_graceful_shutdown=2,

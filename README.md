@@ -34,7 +34,7 @@ flowchart LR
   D[Private Kaggle Dataset] --> K
 ```
 
-- **Qwen4 35B (32K)** is the default preference; **Qwen3 30B (16K)** is independently selectable. Neither a Dataset nor a successful notebook preflight makes a model Live. One private worker loads one GGUF. A different selection never evicts it: the router reports the actual fallback, normally Fast CPU. The matching GPU takes over on subsequent turns only after authenticated inference succeeds.
+- **Qwen4 35B (16K)** is the default preference; **Qwen3 30B (16K)** is independently selectable. Neither a Dataset nor a successful notebook preflight makes a model Live. One private worker loads one GGUF. A different selection never evicts it: the router reports the actual fallback, normally Fast CPU. The matching GPU takes over on subsequent turns only after authenticated inference succeeds.
 - **Research** enables Search and Read pages together. The model chooses up to three actions and uses retrieved excerpts. Use Take over to pick a discovered source, add a short instruction, resume, or finish. Sources are inspectable; citation markers are not proof that every claim is accurate.
 - **Streaming** sends task activity, actual model-provided thinking when available, and answer deltas over WebSocket, with SSE and JSON event-window fallbacks. Live Markdown, code copy, edit/resend, regenerate, Stop, and user-controlled scrolling work without changing model routing.
 - **Presence** counts visible, interacted, non-WebDriver page sessions as an estimate, not unique people or authentication. It sends no chat text or account identifiers. Sessions and in-flight jobs expire from server RAM; chat history remains in the browser and can be cleared.

@@ -12,7 +12,7 @@
   mistralai:['Mistral AI','spark'],moonshotai:['Moonshot AI','orbit'],'perplexity-ai':['Perplexity','prism'],
   poolside:['Poolside','ripple'],snowflake:['Snowflake','snow'],'stepfun-ai':['StepFun','step'],
   thinkingmachines:['Thinking Machines','fold'],'z-ai':['Z.ai','glitch']};
- const gpuSlides=[{id:'qwen4-35b-a3b',name:'Qwen4 35B',size:'35B',context:'32K',maker:'qwen',accent:'#7363f5',halo:'#4ed3c7'},
+ const gpuSlides=[{id:'qwen4-35b-a3b',name:'Qwen4 35B',size:'35B',context:'16K',maker:'qwen',accent:'#7363f5',halo:'#4ed3c7'},
   {id:'qwen3-30b-a3b',name:'Qwen3 30B',size:'30B',context:'16K',maker:'qwen',accent:'#7655ef',halo:'#55bbdb'}];
  const qwen=gpuSlides[0];
  const qwenStates={setup:['Pending','Not live in OpenLens yet. Fast CPU answers in the meantime.'],

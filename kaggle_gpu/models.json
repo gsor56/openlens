@@ -6,7 +6,7 @@
     "filename": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
     "size": 33102024960,
     "sha256": "8cc81078927708fca0b07a3d65d98a763e367a932a91a7450887a960cf578771",
-    "context": 32768,
+    "context": 16384,
     "gated": true
   },
   "qwen3-30b-a3b": {

@@ -1,8 +1,11 @@
 import asyncio
+from contextlib import redirect_stdout
 from dataclasses import replace
+import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -121,11 +124,86 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
             exec(compile((target / "kernel.py").read_text(encoding="utf-8"), "kernel.py", "exec"), namespace)
             self.assertEqual(namespace["SPEC"]["filename"], "Qwen4-35B-A3B-abliterated-Mix-33G.gguf")
             flags = namespace["model_flags"](gpu.QWEN4)
-            for flag, expected in (("-c", "32768"), ("--lazy-mode", "on"), ("-ot", "per_layer_token_embd=CPU"), ("--presence-penalty", "1.0")):
+            for flag, expected in (("-c", "16384"), ("--lazy-mode", "off"), ("-ot", "per_layer_token_embd=CPU"),
+                                   ("--presence-penalty", "1.0"), ("--spec-type", "none"), ("--flash-attn", "auto"),
+                                   ("-ctk", "q8_0"), ("-ctv", "q8_0")):
                 self.assertEqual(flags[flags.index(flag)+1], expected)
         self.assertEqual(kernel.cuda_release([{"tag_name":"v1.1.1"},{"tag_name":"b99999","assets":[]}]), (kernel.LLAMA,kernel.ARTIFACTS))
         assets = [{"name":name.replace(kernel.LLAMA, "b99999"), "digest":"sha256:"+digest} for name,digest in kernel.ARTIFACTS.items()]
         self.assertEqual(kernel.cuda_release([{"tag_name":"b99999","assets":assets}])[0], "b99999")
+
+    def test_weight_staging_copies_to_scratch_or_prefetches_without_mmap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            scratch = base / "scratch"
+            scratch.mkdir()
+            source = base / "fixture.gguf"
+            source.write_bytes(b"GGUFsome weights")
+            spec = {"size": source.stat().st_size}
+            for free in (36_000_000_000, 34_999_999_999):
+                with self.subTest(free=free), patch.object(kernel.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
+                     patch.object(kernel, "prefetch_weights", wraps=kernel.prefetch_weights) as prefetch, redirect_stdout(io.StringIO()):
+                    staged, local = kernel.stage_weights(scratch, source, gpu.QWEN4, spec)
+                    if free >= kernel.QWEN4_SCRATCH_MIN:
+                        prefetch.assert_not_called()
+                        self.assertEqual(staged, scratch / "model.gguf")
+                        self.assertEqual(staged.read_bytes(), source.read_bytes())
+                        self.assertTrue(local)
+                    else:
+                        prefetch.assert_called_once_with(source)
+                        self.assertEqual(staged, source)
+                        self.assertFalse(local)
+                    for model_id in (gpu.QWEN4, gpu.QWEN3):
+                        flags = kernel.model_flags(model_id, local_weights=local)
+                        self.assertEqual(flags[flags.index("--load-mode") + 1], "mmap" if local else "none")
+                        self.assertEqual(flags[flags.index("-c") + 1], "16384")
+
+    async def test_local_warmup_caps_output_and_requires_final_text(self):
+        for content in ("OK", ""):
+            def handle(request):
+                self.assertEqual(str(request.url), kernel.LOCAL + "/v1/chat/completions")
+                self.assertEqual(request.headers["Authorization"], "Bearer " + SECRET)
+                body = json.loads(request.content)
+                self.assertEqual(body["messages"], [{"role": "user", "content": "Reply OK"}])
+                self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+                self.assertEqual(body["max_tokens"], 8)
+                self.assertFalse(body["stream"])
+                return httpx.Response(200, json={"choices": [{"message": {"content": content, "reasoning_content": "think"}}],
+                                                "timings": {"predicted_per_second": 22.625}})
+
+            with self.subTest(content=content), redirect_stdout(io.StringIO()) as output:
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    auth = {"Authorization": "Bearer " + SECRET}
+                    if content:
+                        await kernel.warm_up(client, auth, gpu.GPU_MODELS[gpu.QWEN4]["name"])
+                        self.assertIn("predicted_per_second=22.625 tok/s", output.getvalue())
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "no answer"):
+                            await kernel.warm_up(client, auth, gpu.GPU_MODELS[gpu.QWEN4]["name"])
+
+    async def test_registration_probes_each_model_with_short_non_thinking_payload(self):
+        for model_id in (gpu.QWEN4, gpu.QWEN3):
+            name = gpu.GPU_MODELS[model_id]["name"]
+            def http_check(request):
+                self.assertEqual(request.headers["authorization"], "Bearer " + SECRET)
+                body = {"data": [{"id": name}]} if request.url.path.endswith("models") else {"status": "ok"}
+                return httpx.Response(200, json=body)
+
+            async def frames(upstream, body, headers):
+                self.assertEqual(upstream.model, name)
+                self.assertEqual(headers["Authorization"], "Bearer " + SECRET)
+                self.assertEqual(body["messages"], [{"role": "user", "content": "Reply with OK."}])
+                self.assertEqual(body["max_tokens"], 16)
+                self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+                self.assertTrue(body["stream"])
+                yield json.dumps({"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]})
+
+            client = httpx.AsyncClient(transport=httpx.MockTransport(http_check))
+            with self.subTest(model_id=model_id), patch.object(gpu.httpx, "AsyncClient", return_value=client), \
+                 patch.object(inference, "relay_frames", frames):
+                _, status = await gpu.GPU(CONFIG).register(TUNNEL, model_id, shared=SECRET)
+                self.assertEqual(status, 200)
+        self.assertEqual(gpu.VERIFY_INFERENCE_SEC, 60)
 
     async def test_health_alone_cannot_register_a_worker(self):
         engine = gpu.GPU(CONFIG)
