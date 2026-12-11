@@ -120,12 +120,13 @@ only the hosting control plane can do that. Resume checks with a real public
 
 Prepare the private Dataset and attach it to the kernel before enabling wake.
 The exact environment contract and staging order are in [the README](../README.md#deploy-on-altare-and-kaggle).
-Use a stable Altare URL: the kernel needs the same router to register and check
-idle presence. Workers receive their secret from Kaggle Secrets, not the
-router’s upload. The existing host’s normal bootstrap installs the optional
-Kaggle CLI only when `KAGGLE_API_TOKEN` is set. Resolve missing kernel, Dataset,
-credentials or quota with manual-only wake first. A synthetic fixture does not
-prove CUDA driver compatibility, real two-T4 allocation, or kernel shutdown.
+Prefer a stable Altare URL for worker registration and presence checks. The
+router can discover a Quick Tunnel via local metrics, but restarting Altare
+still invalidates old discovery URLs. The bootstrap installs the pinned Kaggle
+CLI and its undeclared `six` dependency when wake credentials are configured.
+An unattended worker receives an expiring registration token in its private
+revision; Kaggle Secrets are only for manual pairing. A fixture does not prove
+real two-T4 allocation, CUDA compatibility, or a registered inference route.
 
 On the Node template, `scripts/altare_ops.py --env <private-env> upload` uploads
 only the runtime allowlist, including the GPU/presence modules and kernel

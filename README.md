@@ -45,19 +45,19 @@ Install server dependencies only on the Linux host. The existing Altare target h
 
 1. Start the CPU fallback on the Linux server with `bash backend/install.sh` then `bash backend/start.sh`. An already provisioned host can use `boot.sh` without recompiling. On the existing Altare Node template, use the Files API to upload the allowlisted runtime files, run read-back verification, and restart through the panel. GitHub push alone does not deploy Altare.
 2. Both private production datasets are READY: Qwen3 is 18,556,686,304 bytes and Qwen4 is 33,102,024,960 bytes. **Do not republish them.** For a new deployment only, run `python kaggle_gpu/upload_model_dataset.py --owner OWNER --model qwen4-35b-a3b --publish` inside Kaggle with authorized read access to the weights. The helper checks size and SHA-256, stages in `/tmp/dataset_stage`, and creates a private dataset. Attach both inputs; the worker opens only the selected GGUF.
-3. Prepare the private script kernel. Attach the Dataset, select **GPU T4 ×2**, enable internet, add `GPU_SHARED_SECRET` to Kaggle Secrets, and grant only this kernel access. The runtime rejects allocations other than two T4s. The router's push command stages the public kernel slug, mount slug, and public router origin only; it never embeds either secret in the upload.
-4. Use a stable HTTPS hostname for Altare before enabling Kaggle. With a Quick Tunnel, its URL changes after a restart. Verify public `/health`, then update `config.json` and the kernel's router origin; stop any worker that can no longer reach the old URL. Confirm a real private Dataset mount, successful registration and streamed GPU answer before relying on automatic wake.
+3. Prepare the private script kernel with both datasets, **GPU T4 ×2** and internet. Use `scripts/altare_ops.py --env PRIVATE_ENV provision-wake` to provision the Kaggle account credential on Altare only. A router wake stages the selected model, router origin and an expiring single-use registration token in a private revision. It does not use Kaggle UI Secrets. Only a manual notebook run needs `GPU_SHARED_SECRET` in Kaggle Secrets.
+4. Prefer a stable HTTPS hostname for Altare. With a Quick Tunnel, Altare discovers its current hostname from loopback metrics before each wake; the public site still needs a verified `config.json` update after a rotation. Confirm a real private Dataset mount, successful registration and a streamed answer on the exact GPU model before relying on automatic wake.
 
 | Altare variable | Value or purpose |
 | --- | --- |
-| `CORS_ORIGINS` | Comma-separated trusted frontend origins, e.g. `https://gsor56.github.io`, without a path |
+| `CORS_ORIGINS` | Comma-separated trusted frontend origins without paths. Include `https://openlens.cv` if overriding the built-in list for production. |
 | `ALTARE_PUBLIC_URL` | Stable HTTPS router origin, without a path |
 | `KAGGLE_KERNEL_SLUG` | `OWNER/openlens-gpu` or the chosen private kernel slug |
 | `DEFAULT_GPU_MODEL` | Default request preference: `qwen4-35b-a3b` unless set to `qwen3-30b-a3b`. |
 | `GPU_MODEL_ID`, `KAGGLE_MODEL_DATASET` | Worker target and its private input slug. For the verified 30B input use `qwen3-30b-a3b` and `OWNER/qwen3-30b-a3b-gguf`. |
-| `KAGGLE_QWEN3_DATASET`, `KAGGLE_QWEN4_DATASET` | Optional model-specific inputs for targeted wakes of the same worker. Never attach the other model’s Dataset as this model’s input. |
-| `KAGGLE_API_TOKEN` | Kaggle account API token authorized to push that kernel; backend environment only |
-| `GPU_SHARED_SECRET` | Same 32–128 character URL-safe random value on Altare and in that kernel's Kaggle Secrets |
+| `KAGGLE_QWEN3_DATASET`, `KAGGLE_QWEN4_DATASET` | Model-specific inputs attached to the same private worker; only the selected GGUF loads. |
+| `KAGGLE_API_TOKEN` | Kaggle account API token authorized to push the private kernel; Altare environment or private runtime settings only |
+| `GPU_SHARED_SECRET` | Optional pairing secret for manual worker registration (32–128 URL-safe characters, matching between Altare and Kaggle). Never required by an unattended worker. |
 | `KAGGLE_AUTO_WAKE` | Default `1`; set `0` for manual-only wake while validating credentials/quota |
 | `ENABLE_PYTHON_SANDBOX` | Default `0`; set `1` only to probe supported Linux isolation; failure leaves the tool unavailable |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Optional named-tunnel credential for stable discovery; not a GitHub Pages secret |

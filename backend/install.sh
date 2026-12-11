@@ -19,8 +19,12 @@ install_kaggle() {
     chmod 700 runtime/secrets
     chmod 600 runtime/secrets/.kaggle-wake.json
   fi
-  if [[ ( -n "${KAGGLE_API_TOKEN:-}" || -f runtime/secrets/.kaggle-wake.json ) && ! -x .venv/bin/kaggle ]] && ! uv pip install --python .venv/bin/python 'kaggle==2.2.5'; then
-    echo '[OpenLens] Could not install the optional Kaggle CLI. Fast CPU installation will continue.'
+  if [[ -n "${KAGGLE_API_TOKEN:-}" || -f runtime/secrets/.kaggle-wake.json ]]; then
+    if [[ ! -x .venv/bin/kaggle ]] || ! .venv/bin/python -c 'import six' >/dev/null 2>&1; then
+      if ! uv pip install --python .venv/bin/python 'kaggle==2.2.5' 'six==1.17.0'; then
+        echo '[OpenLens] Could not install the optional Kaggle CLI. Fast CPU installation will continue.'
+      fi
+    fi
   fi
 }
 if [[ "${1:-}" == --models-only ]]; then

@@ -63,11 +63,11 @@ Source-free direct chat does not fake a context wrapper. With retrieved evidence
 | --- | --- |
 | `GET /api/live/stats` | Public snapshot: `active_humans`, `pages`, `gpu`, `router`, and `heartbeat_sec` |
 | `GET /api/gpu/status` | Public GPU state, configured wake availability, boot/uptime/idle seconds and cooldown, no tunnel URL |
-| `POST /api/gpu/wake` | `{"session_id":"...","model":"qwen4-35b-a3b"}` (model optional); requires verified current presence or configured API authorization |
-| `POST /api/gpu/register` | `{"url":"https://....trycloudflare.com","model":"Qwen3-30B-A3B-abliterated"}` plus `X-GPU-Secret`; accepts either catalog alias, checks `/v1/models`, health and a completed authenticated relay reply, then returns an opaque lease |
-| `POST /api/gpu/unregister` | `{"lease":"..."}` plus `X-GPU-Secret`; prevents stale workers unregistering another worker |
+| `POST /api/gpu/wake` | `{"session_id":"...","model":"qwen4-35b-a3b"}` (model optional); requires current verified presence or configured operator authorization |
+| `POST /api/gpu/register` | `{"url":"https://....trycloudflare.com","model":"qwen3-30b-a3b","worker_api_key":"..."}` with `X-Wake-Token` for unattended runs or `X-GPU-Secret` for manual runs. Checks model inventory, health and authenticated inference before returning a lease. |
+| `POST /api/gpu/unregister` | `{"lease":"..."}` with the worker's Bearer key (or the manual pairing secret). An old lease cannot remove a new worker. |
 
-Clients send heartbeats every 15 seconds; the server drops stale sessions after 35 seconds. Visible, interacted, non-WebDriver sessions count toward six continuous seconds of prewarm eligibility. This is a client-side heuristic, not abuse-resistant identity. One async lock and a 180-second push cooldown prevent ordinary duplicate starts. Waking expires after ten minutes; the 90-second UI copy is only an estimate. The worker starts its idle shutdown at 15 minutes without inference when no verified sessions remain, unregisters, and cleans up its child processes. The router health-checks the lease and returns to fallback on failure. GPU inference uses a separately authorized WebSocket relay; neither browser nor static hosting receives the secret.
+Clients send heartbeats every 15 seconds; the server drops stale sessions after 35 seconds. Six continuous seconds of visible, interacted, non-WebDriver presence can trigger prewarm. This is a heuristic, not authentication. One lock and a 180-second cooldown prevent ordinary duplicate pushes. Altare holds only a digest of the 600-second, model-bound wake token. Successful registration consumes it under the lock; expired and replayed grants are rejected. Both datasets attach to the private revision, but the worker loads only the selected model and generates its own inference key. The key authorizes the WebSocket relay and is never sent to the browser. With no humans or inference for 15 minutes the worker unregisters and stops its children. The router health-checks the lease and falls back on failure. The 90-second boot estimate is not a guarantee.
 
 ## Deployment Limits
 
