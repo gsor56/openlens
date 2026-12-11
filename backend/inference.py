@@ -169,8 +169,16 @@ async def upstream_frames(client: httpx.AsyncClient, upstream: Upstream, body: d
         break
 
 
+@dataclass
+class Finish:
+    reason: str = ""
+    tool_requested: bool = False
+    declined: bool = False
+
+
 async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, messages: list[dict], *,
-                              thought_tokens: int, answer_tokens: int, temperature: float, schema: dict | None = None):
+                              thought_tokens: int, answer_tokens: int, temperature: float, schema: dict | None = None,
+                              outcome: Finish | None = None):
     options = sampling(thought_tokens, temperature)
     headers = {"Accept": "text/event-stream", "Accept-Encoding": "identity"}
     if upstream.api_key:
@@ -183,7 +191,7 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
     if not hosted:
         body.update(temperature=options["temperature"], top_p=options["top_p"])
     if hosted and upstream.model == "moonshotai/kimi-k3.1-pro":
-        body["chat_template_kwargs"] = {"enable_thinking": bool(thought_tokens)}
+        body["chat_template_kwargs"] = {"enable_thinking": bool(thought_tokens) and schema is None}
     if upstream.relay:
         if upstream.model == GPU_MODELS[QWEN4]["name"] and thought_tokens:
             options.update(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=1.0)
@@ -197,11 +205,13 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
             body["response_format"] = ({"type": "json_object", "schema": schema} if upstream.relay
                                        else {"type": "json_object"})
     parser = TaggedThought()
+    result = outcome if outcome is not None else Finish()
     finished = False
     async with aclosing(upstream_frames(client, upstream, body, headers)) as frames:
         async for data in frames:
             if data == "[DONE]":
                 finished = True
+                result.reason = result.reason or "done"
                 break
             event = json.loads(data)
             if event.get("error"):
@@ -211,6 +221,8 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                 continue
             choice = choices[0]
             delta = choice.get("delta") or {}
+            result.tool_requested |= bool(delta.get("tool_calls") or delta.get("function_call"))
+            result.declined |= bool(delta.get("refusal"))
             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
             if visible_thought and isinstance(reasoning, str) and reasoning:
                 yield "thinking", reasoning
@@ -219,7 +231,11 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                 for kind, part in parser.feed(text):
                     if kind == "content" or visible_thought:
                         yield kind, part
-            if choice.get("finish_reason") is not None:
+            reason = choice.get("finish_reason")
+            if isinstance(reason, str) and reason.strip():
+                result.reason = reason if reason in {"stop", "length", "tool_calls", "function_call", "content_filter", "eos", "end_turn"} else "other"
+                result.tool_requested |= result.reason in {"tool_calls", "function_call"}
+                result.declined |= result.reason == "content_filter"
                 finished = True
                 break
     if not finished:

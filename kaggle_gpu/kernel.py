@@ -34,6 +34,7 @@ TUNNEL_SHA256 = "97bb3b02d23a5980fc9c15a1a270e692da1923f103f920d5b16d4931d5ab55e
 TUNNEL_PATTERN = re.compile(rb"https://[a-z0-9-]+\.trycloudflare\.com\b")
 IDLE_SEC = 900
 THINK_BUDGET = 128
+COLD_LOAD_SEC = 600
 LOCAL = "http://127.0.0.1:8080"
 RELAY = "http://127.0.0.1:8081"
 
@@ -258,7 +259,7 @@ async def drain(process) -> None:
 
 def model_flags(model_id: str) -> list[str]:
     flags = ["-ngl", "99", "--tensor-split", "1,1", "-c", str(MODELS[model_id]["context"]),
-             "--parallel", "1", "--jinja", "--cache-prompt", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+             "--parallel", "1", "--no-warmup", "--jinja", "--cache-prompt", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
     if model_id == "qwen4-35b-a3b":
         flags.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU",
                       "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--presence-penalty", "1.0"])
@@ -268,7 +269,7 @@ def model_flags(model_id: str) -> list[str]:
 async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
     weights = model_path(root, dataset)
     server_bin, tunnel_bin, env = binaries(root)
-    install_deps(root, "fastapi>=0.115,<1", "uvicorn>=0.32,<1", "httpx>=0.28,<1", "websockets>=15,<17")
+    install_deps(root, "fastapi>=0.115,<1", "uvicorn>=0.35,<1", "httpx>=0.28,<1", "websockets>=15,<17")
     import httpx
     import uvicorn
 
@@ -288,47 +289,62 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
     owner = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, owner.cancel)
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(180, connect=5)) as client:
+        stage = "CUDA cold load"
+        started = time.monotonic()
         try:
+            print(f"Loading {MODEL_ID} from the private input (deadline {COLD_LOAD_SEC}s).", flush=True)
             llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
                 "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID),
                 "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET), "--api-key-file", str(keyfile),
                 env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.STDOUT)
-            async with asyncio.timeout(180):
+            next_report = started + 45
+            async with asyncio.timeout(COLD_LOAD_SEC):
                 while True:
                     if llama.returncode is not None:
-                        raise RuntimeError("CUDA llama-server exited before readiness.")
+                        raise RuntimeError(f"CUDA llama-server exited before readiness (code {llama.returncode}).")
                     with suppress(httpx.HTTPError):
                         if (await client.get(LOCAL + "/health", headers=bearer, timeout=2)).is_success:
                             break
+                    if time.monotonic() >= next_report:
+                        print(f"CUDA load still running at {time.monotonic()-started:.0f}s.", flush=True)
+                        next_report = time.monotonic() + 45
                     await asyncio.sleep(1)
+            print(f"CUDA ready at {time.monotonic()-started:.1f}s; verifying model and warm-up.", flush=True)
+            stage = "local warm-up"
             ready = await client.get(LOCAL + "/v1/models", headers=bearer, timeout=5)
             ready.raise_for_status()
             if not any(model.get("id") == MODEL for model in ready.json().get("data", [])):
                 raise RuntimeError("CUDA llama-server did not advertise the expected model.")
-            warm = await client.post(LOCAL + "/v1/chat/completions", headers=bearer, timeout=150, json={
+            warm = await client.post(LOCAL + "/v1/chat/completions", headers=bearer, timeout=210, json={
                 "model": MODEL, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 32,
                 "temperature": 0.2, "chat_template_kwargs": {"enable_thinking": False}, "stream": False})
             warm.raise_for_status()
             if not (warm.json()["choices"][0]["message"].get("content") or "").strip():
                 raise RuntimeError("GPU warm-up returned no answer; not registering.")
+            print(f"Local warm-up passed at {time.monotonic()-started:.1f}s.", flush=True)
+            stage = "relay bind"
             relay = RelayServer(uvicorn.Config(relay_app(client, secret, activity), host="127.0.0.1", port=8081,
                 access_log=False, log_level="warning", timeout_graceful_shutdown=2,
-                ws="websockets", ws_max_size=48_000, ws_max_queue=2, ws_per_message_deflate=False))
+                ws="websockets-sansio", ws_max_size=48_000, ws_max_queue=2, ws_per_message_deflate=False))
             relay_task = asyncio.create_task(relay.serve())
             async with asyncio.timeout(15):
                 while not relay.started:
                     if relay_task.done():
                         raise RuntimeError("GPU relay failed to bind.")
                     await asyncio.sleep(0.1)
+            stage = "tunnel creation"
             tunnel = await asyncio.create_subprocess_exec(str(tunnel_bin), "tunnel", "--no-autoupdate",
                 "--protocol", "http2", "--url", RELAY, env=env, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT)
-            url = await asyncio.wait_for(tunnel_url(tunnel), 45)
+            url = await asyncio.wait_for(tunnel_url(tunnel), 75)
             tunnel_log = asyncio.create_task(drain(tunnel))
+            stage = "router registration"
+            print("Tunnel created. Checking authenticated inference with the router.", flush=True)
             for _ in range(12):
                 with suppress(httpx.HTTPError):
                     response = await client.post(router + "/api/gpu/register", json={"url": url, "model": MODEL},
-                                                 headers=auth, timeout=40)
+                                                 headers=auth, timeout=100)
+                    print(f"Registration HTTP {response.status_code} at {time.monotonic()-started:.1f}s.", flush=True)
                     if response.is_success:
                         lease = response.json()["lease"]
                         break
@@ -339,6 +355,7 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
                 raise RuntimeError("Could not register the healthy tunnel with Altare.")
             activity.last = time.monotonic()
             print(f"Registered {MODEL_ID} with OpenLens.", flush=True)
+            stage = "serving"
             last_router_contact = time.monotonic()
             while llama.returncode is None and tunnel.returncode is None and not relay_task.done():
                 async with asyncio.timeout(10):
@@ -356,6 +373,9 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
                 if time.monotonic() - last_router_contact > 120 and activity.expired(0):
                     break
                 await asyncio.sleep(15)
+        except (TimeoutError, httpx.TimeoutException) as error:
+            print(f"Timed out during {stage} after {time.monotonic()-started:.1f}s: {type(error).__name__}.", flush=True)
+            raise
         finally:
             if lease:
                 with suppress(httpx.HTTPError):
@@ -372,7 +392,7 @@ def main() -> None:
     if not Path("/kaggle/working").is_dir():
         raise SystemExit("This kernel is for Kaggle, not a local machine.")
     router = os.environ.get("ALTARE_PUBLIC_URL", DEPLOYMENT.get("ALTARE_PUBLIC_URL", "")).rstrip("/")
-    dataset = (os.environ.get("KAGGLE_MODEL_DATASET") or DEPLOYMENT.get("KAGGLE_MODEL_DATASET") or
+    dataset = (os.environ.get("KAGGLE_MODEL_DATASET") or DEPLOYMENT.get("datasets", {}).get(MODEL_ID) or DEPLOYMENT.get("KAGGLE_MODEL_DATASET") or
                os.environ.get("KAGGLE_MODEL_KERNEL") or DEPLOYMENT.get("KAGGLE_MODEL_KERNEL", ""))
     parsed = urlsplit(router)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in {None, 443}

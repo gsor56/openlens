@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import hmac
 import ipaddress
+import logging
 import json
 import os
 import re
@@ -60,6 +61,8 @@ WS_HANDSHAKE_SEC = 4.0
 SSE_OPEN = ": openlens " + " " * 2048 + "\n\n"
 TRUST_CLOUDFLARE_HEADERS = os.getenv("TRUST_CLOUDFLARE_HEADERS", "0") == "1"
 MAX_OUTPUT = 512
+HOSTED_CODE_TOKENS = max(4096, limit("HOSTED_CODE_TOKENS", 4096, 8192))
+HOSTED_CODE_SEC = 210
 CONTEXT_TOKENS = 4096
 PROMPT_BUDGET = 3400  # leaves output and template overhead in a 4096 context
 ESTIMATED_CHARS_PER_TOKEN = 3.5
@@ -264,8 +267,7 @@ class Job:
     @property
     def uses_tools(self):
         payload = self.payload
-        return not self.image and (payload.use_python or payload.research_enabled or
-                                   payload.use_browser and needs_search(payload.messages[-1].content))
+        return not self.image and (payload.use_python or payload.research_enabled or needs_retrieval(payload))
 
 
 async def authorize(request: Request):
@@ -524,8 +526,8 @@ async def provider_wait_status(job: Job, seconds: int):
         await emit(job, "status", phase="provider_resume", message="Hosted capacity available. Continuing…")
 
 
-async def model_completion(client: httpx.AsyncClient, messages: list[dict], prompt: str, *, upstream=None,
-                           provider_job: Job | None = None, provider_timeout: float | None = None, **options):
+async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt: str, *, upstream=None,
+                        provider_job: Job | None = None, provider_timeout: float | None = None, outcome=None, **options):
     tracked = upstream is not None and upstream.relay
     hosted = hosted_route(upstream)
     wait_deadline = nvidia_models.clock() + MAX_RATE_WAIT if hosted else None
@@ -537,16 +539,14 @@ async def model_completion(client: httpx.AsyncClient, messages: list[dict], prom
         for attempt in range(2 if hosted else 1):
             if hosted:
                 await nvidia_models.admit(upstream.model, on_wait=on_wait, deadline=wait_deadline)
-            stream = (inference.upstream_completion(client, upstream, messages, **options) if upstream
+            stream = (inference.upstream_completion(client, upstream, messages, outcome=outcome, **options) if upstream
                       else inference.completion(client, LLAMA_URL, prompt, **options))
-            answered = streamed = False
+            streamed = False
             try:
                 async with asyncio.timeout(provider_timeout if hosted else None):
                     async with contextlib.aclosing(stream) as chunks:
                         async for kind, content in chunks:
                             streamed = True
-                            if hosted and kind == "content" and content.strip():
-                                answered = True
                             yield kind, content
             except httpx.HTTPStatusError as error:
                 if not hosted:
@@ -556,19 +556,88 @@ async def model_completion(client: httpx.AsyncClient, messages: list[dict], prom
                 if response.status_code == 429 and attempt == 0 and not streamed:
                     continue
                 raise issue from None
-            if hosted and not answered:
-                raise nvidia_models.interrupted(upstream.model)
             return
     except (httpx.TimeoutException, NvidiaError):
         raise
     except (httpx.RequestError, RuntimeError, ValueError):
         if hosted:
+            if options.get("schema") is not None:
+                raise ValueError("Planner stream did not complete.") from None
             raise nvidia_models.interrupted(upstream.model) from None
         raise
     finally:
         if tracked:
             gpu.inflight -= 1
             gpu.last_inference = time.monotonic()
+
+
+def coding_request(messages) -> bool:
+    text = messages[-1].content.strip()
+    if re.fullmatch(r"(?:create|continue|go ahead|do it|build it|implement it|write it|yes)[.! ]*", text, re.I):
+        text = next((message.content for message in reversed(messages[:-1]) if message.role == "user"), text)
+    return bool(re.search(r"\b(?:code|html|css|java(?:script)?|typescript|3js|three\.?js|webgl|python|function|class|script|sql|regex|algorithm|program|website|webpage|page|component|app|rust|jsx)\b", text, re.I)
+                and re.search(r"\b(?:generate|create|build|write|implement|code|fix|debug|refactor|complete|design|make|develop|give|show|return|output)\b", text, re.I))
+
+
+def intro_only(text: str) -> bool:
+    return (len(text) < 1100 and not re.search(r"```|<\w+[ >]|[{};]|^\s*(?:def |import |class |SELECT |function |const )", text, re.M)
+            and bool(re.search(r"\b(?:I(?:['’]ll| will| am going to)|let me|I can (?:create|build|write))\b", text, re.I)))
+
+
+def needs_retrieval(payload: EnqueueRequest) -> bool:
+    question = payload.messages[-1].content
+    return (payload.use_browser and needs_search(question) and not (coding_request(payload.messages) and
+            not re.search(r"https?://|\b(?:search|browse|latest|today|current|documentation|verify|citations?)\b", question, re.I)))
+
+
+async def model_completion(client, messages, prompt, *, upstream=None, provider_job=None, provider_timeout=None,
+                           coding=False, **options):
+    hosted = hosted_route(upstream)
+    request_messages = messages
+    planner = options.get("schema") is not None
+    fences = 0
+    for turn in range(2):
+        outcome = inference.Finish()
+        visible = []
+        size = 0
+        async with contextlib.aclosing(model_attempt(client, request_messages, prompt, upstream=upstream,
+                provider_job=provider_job, provider_timeout=provider_timeout, outcome=outcome, **options)) as stream:
+            async for kind, delta in stream:
+                if hosted and kind == "content":
+                    size += len(delta)
+                    if size > 96_000:
+                        raise NvidiaError(502, "The hosted answer exceeded the response size limit.")
+                    visible.append(delta)
+                yield kind, delta
+        if not hosted:
+            return
+        if isinstance(provider_job, Job):
+            await emit(provider_job, "status", phase="completion", finish_reason=outcome.reason,
+                       max_tokens=max(256, options["answer_tokens"] + options["thought_tokens"]),
+                       message="Hosted planner finished." if planner else "Hosted response received.")
+        answer = "".join(visible).strip()
+        if outcome.declined:
+            raise NvidiaError(422, "The hosted service declined this request.")
+        if planner:
+            if not answer or outcome.tool_requested or outcome.reason in {"length", "other"}:
+                raise ValueError("Planner did not return a complete decision.")
+            return
+        fences += answer.count("```")
+        incomplete = outcome.tool_requested or outcome.reason == "length" or (coding and (intro_only(answer) or fences % 2))
+        if not incomplete:
+            if not answer:
+                raise nvidia_models.interrupted(upstream.model)
+            if outcome.reason == "other":
+                raise NvidiaError(502, "The hosted service ended the response unexpectedly.")
+            return
+        if turn:
+            raise NvidiaError(502, "The hosted response ended before the answer was complete.")
+        if isinstance(provider_job, Job):
+            await emit(provider_job, "status", phase="continuation", message="Requesting the missing answer from the same model…")
+        request_messages = [*messages, *([{"role":"assistant", "content":answer[-12000:]}] if answer else []),
+                            {"role":"user", "content":"Continue from the first missing line. Deliver the actual answer directly in this chat. Do not repeat the introduction, call tools, or promise future work."}]
+        if answer:
+            yield "content", "\n"
 
 
 def is_arithmetic(text: str) -> bool:
@@ -711,6 +780,10 @@ async def workspace_event(job: Job, run: AgentRun, *, kind: str, title: str, tar
 async def agent_tool(job: Job, run: AgentRun, manager: "QueueManager", decision: AgentDecision,
                      question: str, step: int):
     action, args = decision.action, decision.args
+
+    async def activity(message):
+        await emit(job, "status", phase="agent", step=step, message=message)
+
     if action == "run_python" and available_action(run, decision):
         run.python_runs += 1
         run.attempted.add(("python", args.code))
@@ -720,9 +793,6 @@ async def agent_tool(job: Job, run: AgentRun, manager: "QueueManager", decision:
         await workspace_event(job, run, kind="python", title=f"Python · {result.status}", excerpt=result.output[:2000])
         await activity(f"Python finished: {result.status.replace('_', ' ')}.")
         return
-
-    async def activity(message):
-        await emit(job, "status", phase="agent", step=step, message=message)
 
     if action == "web_search" and not run.web_closed:
         query = " ".join(args.query.split())
@@ -866,6 +936,10 @@ async def planned_action(job: Job, run: AgentRun, client: httpx.AsyncClient,
             raise
     except (TimeoutError, httpx.TimeoutException):
         await emit(job, "status", phase="agent", step=step, message="Model decision timed out.")
+    except NvidiaError as error:
+        if error.status_code == 422:
+            raise
+        await emit(job, "status", phase="agent", step=step, message="Hosted planning unavailable; using existing leads.")
     except (ValueError, TypeError, KeyError, IndexError, RuntimeError, httpx.HTTPError) as error:
         if job.upstream and job.upstream.relay and isinstance(error, httpx.RequestError):
             gpu.route_failed(job.upstream)
@@ -891,6 +965,13 @@ async def run_research(job: Job, manager: "QueueManager", client: httpx.AsyncCli
             for step in range(1, MAX_STEPS + 1):
                 decision = await manual_choice(job, run, step)
                 origin = "steered" if decision else "model"
+                if decision is None and not run.finish and not run.pause_requested and hosted_route(job.upstream):
+                    if step == 1 and any(seeded):
+                        decision = next_read(run, provided_only=True)
+                        origin = "provided"
+                    elif run.evidence and nvidia_models.rate_delay(nvidia_models.clock()) > 0:
+                        await emit(job, "status", phase="agent", message="Using the pages already read; reserving the next hosted request for the answer.")
+                        break
                 while decision is None and not run.finish:
                     if not run.pause_requested:
                         decision = await planned_action(job, run, client, question, step)
@@ -1063,6 +1144,8 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         if FRESH_VERSION.search(" ".join(question.split())):
             context += " For latest versions, give only the exact version and date stated in the cited excerpt."
     simple = simple_identity(question)
+    hosted = hosted_route(job.upstream)
+    coding = hosted and not agent and coding_request(job.payload.messages)
     history = [message.model_dump() for message in job.payload.messages[-(1 if agent or simple else 8):]]
     preferred = job.agent.preferred_target if agent and job.agent else ""
     ordered = sorted(sources, key=lambda source: source.get("target_key") != preferred) if preferred else sources
@@ -1077,21 +1160,24 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     gpu_thinking = bool(job.upstream and job.upstream.relay and not simple and
                         (agent or job.tool_results or len(question) > 160 or re.search(r"\b(analy[sz]e|compare|debug|reason|why)\b", question, re.I)))
     thought_budget = 128 if gpu_thinking else ANSWER_THINK_TOKENS if agent else 0
-    answer_budget = 48 if simple else 144 if rankings else AGENT_ANSWER_OUTPUT if agent and not job.upstream else MAX_OUTPUT
+    answer_budget = (HOSTED_CODE_TOKENS if coding else 48 if simple else 144 if rankings else
+                     AGENT_ANSWER_OUTPUT if agent and not job.upstream else 1024 if hosted and agent else MAX_OUTPUT)
     output_budget = thought_budget + answer_budget
-    prompt_budget = ((1400 if job.upstream or job.tool_results else AGENT_ANSWER_PROMPT) if agent else
+    prompt_budget = ((1400 if job.upstream or job.tool_results else AGENT_ANSWER_PROMPT) if agent else PROMPT_BUDGET if hosted else
                      min(PROMPT_BUDGET, CONTEXT_TOKENS - output_budget - 64))
     phase_start = time.monotonic()
     citations = None
     emitted = False
     read_sources = sources
-    hosted = hosted_route(job.upstream)
     try:
-        timeout = 65 if hosted else 45 if job.upstream and job.upstream.relay else None
+        timeout = HOSTED_CODE_SEC if coding else 65 if hosted else 45 if job.upstream and job.upstream.relay else None
         timeout = AGENT_FINAL_SEC if agent else timeout
         async with asyncio.timeout(None if hosted else timeout):
             messages, selected, prompt = await fit_context(client, history, context, tuple(blocks),
                 budget=prompt_budget, model=job.model, thinking=bool(thought_budget), upstream=job.upstream)
+            if coding:
+                messages = [*messages[:-1], {**messages[-1], "content": messages[-1]["content"] +
+                            "\nDeliver the complete implementation directly in the reply, with a fenced code block. No tools are available. Do not stop at a plan."}]
             if agent and sources and not selected:
                 await research_excerpt_answer(job, sources)
                 return
@@ -1106,7 +1192,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
             generation_began = time.monotonic()
             async with contextlib.aclosing(model_completion(
                     client, messages, prompt, upstream=job.upstream, thought_tokens=thought_budget, answer_tokens=answer_budget,
-                    temperature=job.payload.temperature, provider_job=job, provider_timeout=timeout)) as tokens:
+                    temperature=job.payload.temperature, provider_job=job, provider_timeout=timeout, coding=coding)) as tokens:
                 async for kind, token in tokens:
                     if kind == "thinking":
                         await emit(job, "thinking", phase="answer", content=token)
@@ -1120,6 +1206,12 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
                                    elapsed_ms=round((time.monotonic() - began) * 1000))
                     await emit(job, "token", content=token)
                     emitted = True
+    except NvidiaError as error:
+        if not (agent and read_sources and error.status_code in {429, 502, 503}):
+            raise
+        await emit(job, "status", phase="agent", message="Hosted synthesis unavailable. Showing excerpts from the sources already read.")
+        await research_excerpt_answer(job, read_sources, after_model=emitted)
+        return
     except (TimeoutError, httpx.HTTPError, RuntimeError, ValueError) as error:
         routed_gpu = job.upstream and job.upstream.relay
         if routed_gpu:
@@ -1128,6 +1220,8 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
             if not emitted and model_runtime.ready:
                 return await stream_cpu_fallback(job, client, read_sources, retrieval_attempted, began, agent)
         deadline = isinstance(error, (TimeoutError, httpx.TimeoutException))
+        if coding and deadline:
+            raise NvidiaError(504, "The hosted coding deadline expired; any visible code is incomplete.") from None
         if hosted and deadline and not emitted and not agent:
             raise nvidia_models.interrupted(job.upstream.model, deadline=True) from None
         if not (deadline and (agent or hosted and emitted) or routed_gpu and (agent or emitted)):
@@ -1223,7 +1317,7 @@ async def generate(job: Job, manager: "QueueManager"):
     if job.image:
         await generate_image(job, question)
         return
-    retrieval_attempted = payload.use_browser and needs_search(question)
+    retrieval_attempted = needs_retrieval(payload)
     verify_python = bool(PYTHON_RELEASE_QUESTION.fullmatch(question.strip()))
     broad_trends = bool(research.BROAD_TRENDS.fullmatch(" ".join(question.split())))
     async with httpx.AsyncClient(trust_env=False) as client:
@@ -1381,7 +1475,8 @@ class QueueManager:
         except (NvidiaError, images.ImageError) as error:
             with contextlib.suppress(TimeoutError):
                 await emit(job, "error", message=str(error))
-        except Exception:
+        except Exception as error:
+            logging.getLogger("uvicorn.error").warning("Job failed: route=%s research=%s type=%s", job.slot, job.payload.research_enabled, type(error).__name__)
             with contextlib.suppress(TimeoutError):
                 await emit(job, "error", message="The backend could not complete this request. Check model readiness or try again.")
 
@@ -1507,7 +1602,8 @@ async def health():
                        {"id": "fast", "name": DEFAULT_MODEL.name, "ready": fast_ready}, *nvidia_models.views()],
             "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
             "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS,
-                        "hosted_requests_per_minute": nvidia_models.per_minute, "max_rate_wait_sec": MAX_RATE_WAIT},
+                        "hosted_requests_per_minute": nvidia_models.per_minute, "max_rate_wait_sec": MAX_RATE_WAIT,
+                        "hosted_code_tokens": HOSTED_CODE_TOKENS},
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}
@@ -1531,6 +1627,7 @@ async def gpu_status():
 @app.post("/api/gpu/register", dependencies=[Depends(require_gpu_secret)])
 async def gpu_register(payload: GPURegistration):
     lease, status = await gpu.register(payload.url, payload.model)
+    logging.getLogger("uvicorn.error").info("GPU registration: model=%s HTTP=%d", MODEL_IDS.get(payload.model, "unknown"), status)
     if not lease:
         raise HTTPException(status, "The GPU registration was invalid, occupied, or not healthy.")
     presence.broadcast()

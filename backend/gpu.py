@@ -7,6 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -26,7 +27,7 @@ PAIRING_FILE = ROOT.parent / "runtime" / "secrets" / ".gpu-shared-secret"
 SLUG = re.compile(r"[a-zA-Z0-9_-]{2,64}/[a-zA-Z0-9_-]{2,96}")
 TUNNEL = re.compile(r"https://[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com")
 WAKE_COOLDOWN = 180
-BOOT_DEADLINE = 600
+BOOT_DEADLINE = 1200
 BOOT_ESTIMATE = 90
 IDLE_TIMEOUT = 900
 
@@ -92,11 +93,15 @@ class KaggleConfig:
 
 def stage_kernel(config: KaggleConfig, directory: Path) -> None:
     metadata = json.loads((ROOT / "kernel-metadata.json").read_text(encoding="utf-8"))
-    metadata.update(id=config.kernel, dataset_sources=[config.dataset] if config.dataset else [],
+    datasets = list(dict.fromkeys(slug for slug in (config.dataset, config.qwen3_dataset, config.qwen4_dataset) if slug))
+    if any(not SLUG.fullmatch(slug) for slug in datasets):
+        raise ValueError("Invalid private GPU dataset slug.")
+    metadata.update(id=config.kernel, dataset_sources=datasets,
                     kernel_sources=[config.model_kernel] if config.model_kernel and not config.dataset else [])
     source = (ROOT / "kernel.py").read_text(encoding="utf-8")
     public = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset,
-              "GPU_MODEL_ID": checked_id(config.model_id), "models": GPU_MODELS}
+              "GPU_MODEL_ID": checked_id(config.model_id), "models": GPU_MODELS,
+              "datasets": {key: config.for_model(key).dataset for key in GPU_MODELS}}
     if not config.dataset:
         public["KAGGLE_MODEL_KERNEL"] = config.model_kernel
     if source.count("DEPLOYMENT = {}") != 1:
@@ -197,6 +202,8 @@ class GPU:
                     self.failure = "Kaggle could not start. Check the private kernel, Dataset access and quota."
 
     async def healthy(self, upstream: Upstream, *, verify_stream=False) -> bool:
+        stage = "model inventory"
+        started = time.monotonic()
         try:
             async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5) as client:
                 headers = {"Authorization": "Bearer " + upstream.api_key}
@@ -204,10 +211,12 @@ class GPU:
                 if not response.is_success or not any(isinstance(item, dict) and item.get("id") == upstream.model
                                                        for item in response.json().get("data", [])):
                     return False
+                stage = "worker health"
                 health = await client.get(upstream.base_url.removesuffix("/v1") + "/health", headers=headers)
                 if not health.is_success or not verify_stream:
                     return health.is_success
-                async with asyncio.timeout(18):
+                stage = "authenticated inference"
+                async with asyncio.timeout(75):
                     answered = False
                     async for kind, delta in upstream_completion(client, upstream, [{"role":"user", "content":"Reply with OK."}],
                                                                  thought_tokens=0, answer_tokens=24, temperature=0.2):
@@ -215,6 +224,9 @@ class GPU:
                     return answered
         except (httpx.HTTPError, ValueError, AttributeError, TypeError, TimeoutError, RuntimeError):
             return False
+        finally:
+            if verify_stream:
+                logging.getLogger("uvicorn.error").info("GPU registration probe: %s, last stage %s, %.1fs", upstream.model, stage, time.monotonic()-started)
 
     async def register(self, url: str, model: str) -> tuple[str, int]:
         if not TUNNEL.fullmatch(url) or model not in MODEL_IDS:
@@ -226,6 +238,7 @@ class GPU:
             if self.waking_since is not None and MODEL_IDS[model] != self.target:
                 return "", 409
             if not await self.healthy(upstream, verify_stream=True):
+                self.failure = "Worker reached the router, but its authenticated model or inference check did not pass."
                 return "", 503
             now = time.monotonic()
             self.registered = Registration(upstream, secrets.token_urlsafe(32), now)

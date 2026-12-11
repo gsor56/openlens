@@ -48,7 +48,7 @@ watch() {
     sleep 3
   done
 }
-watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers --ws websockets --ws-max-size 4096 --ws-max-queue 4 --ws-per-message-deflate false --timeout-graceful-shutdown 5 & PIDS+=("$!")
+watch api .venv/bin/python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers --ws websockets-sansio --ws-max-size 4096 --ws-max-queue 4 --ws-per-message-deflate false --timeout-graceful-shutdown 5 & PIDS+=("$!")
 watch status .venv/bin/python backend/status.py & PIDS+=("$!")
 TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-${CLOUDFLARED_TOKEN:-}}"
 if [[ -n "$TOKEN" ]]; then
