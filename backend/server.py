@@ -33,7 +33,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from . import images, inference, research
-from .gpu import GPU, KaggleConfig
+from .gpu import GPU, WAKE_LEDGER_FILE, WAKE_OPERATOR_ONLY_FILE, KaggleConfig
+from .gpu_wake import STORAGE_ERRORS
 from .gpu_catalog import GPU_MODELS, MODEL_IDS
 from .model_catalog import DEFAULT_MODEL, ModelSpec
 from .model_runtime import ModelRuntime
@@ -45,7 +46,7 @@ LLAMA_URL = os.getenv("LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
 API_SECRET = os.getenv("API_SECRET", os.getenv("OPENLENS_API_SECRET", ""))
 UPSTREAM = inference.Upstream.from_env()
 model_runtime = ModelRuntime(LLAMA_URL, managed=os.getenv("OPENLENS_MANAGED_MODELS") == "1")
-gpu = GPU(KaggleConfig.from_env())
+gpu = GPU(KaggleConfig.from_env(), ledger_path=WAKE_LEDGER_FILE, operator_only_path=WAKE_OPERATOR_ONLY_FILE)
 nvidia_models = NvidiaModels()
 python_sandbox = PythonSandbox()
 SERVER_STARTED = time.monotonic()
@@ -1670,34 +1671,61 @@ async def gpu_status():
     return presence.snapshot()["gpu"]
 
 
+def gpu_response_headers() -> dict[str, str]:
+    return {"X-OpenLens-GPU-Router": "wake-v2", "X-OpenLens-GPU-Request-Id": secrets.token_hex(8)}
+
+
 @app.post("/api/gpu/register")
-async def gpu_register(payload: GPURegistration, request: Request):
+async def gpu_register(payload: GPURegistration, request: Request, response: Response):
+    headers = gpu_response_headers()
+    request_id = headers["X-OpenLens-GPU-Request-Id"]
     scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
-    lease, status = await gpu.register(payload.url, payload.model, wake_token=request.headers.get("x-wake-token"),
-        shared=request.headers.get("x-gpu-secret", ""),
-        worker_key=payload.worker_api_key.get_secret_value() if payload.worker_api_key is not None else None,
-        bearer=bearer if scheme.lower() == "bearer" else "")
     model_id = payload.model if payload.model in GPU_MODELS else MODEL_IDS.get(payload.model, "unknown")
-    logging.getLogger("uvicorn.error").info("GPU registration: model=%s HTTP=%d", model_id, status)
+    logger = logging.getLogger("uvicorn.error")
+    try:
+        lease, status = await gpu.register(payload.url, payload.model, wake_token=request.headers.get("x-wake-token"),
+            shared=request.headers.get("x-gpu-secret", ""),
+            worker_key=payload.worker_api_key.get_secret_value() if payload.worker_api_key is not None else None,
+            bearer=bearer if scheme.lower() == "bearer" else "")
+    except STORAGE_ERRORS as error:
+        logger.error("GPU registration unavailable: model=%s request=%s storage=%s", model_id, request_id, type(error).__name__)
+        raise HTTPException(503, "GPU wake state is unavailable.", headers=headers) from None
+    logger.info("GPU registration: model=%s HTTP=%d request=%s", model_id, status, request_id)
     if not lease:
-        raise HTTPException(status, "The GPU registration was invalid, occupied, or not healthy.")
+        raise HTTPException(status, "The GPU registration was invalid, occupied, or not healthy.", headers=headers)
     presence.broadcast()
+    response.headers.update(headers)
     return {"state": "live", "lease": lease}
 
 
 @app.post("/api/gpu/claim", status_code=204)
 async def gpu_claim(payload: GPUClaim, request: Request):
-    if not await gpu.claim(payload.model, request.headers.get("x-wake-token", ""), payload.worker_api_key.get_secret_value()):
-        raise HTTPException(403, "Invalid or expired wake credential.")
-    logging.getLogger("uvicorn.error").info("GPU boot claimed: model=%s", payload.model)
-    return Response(status_code=204)
+    headers = gpu_response_headers()
+    request_id = headers["X-OpenLens-GPU-Request-Id"]
+    logger = logging.getLogger("uvicorn.error")
+    try:
+        reason = await gpu.claim(payload.model, request.headers.get("x-wake-token", ""), payload.worker_api_key.get_secret_value())
+    except STORAGE_ERRORS as error:
+        logger.error("GPU boot claim unavailable: model=%s request=%s storage=%s", payload.model, request_id, type(error).__name__)
+        raise HTTPException(503, "GPU wake state is unavailable.", headers=headers) from None
+    if reason:
+        logger.warning("GPU boot claim rejected: model=%s request=%s reason=%s", payload.model, request_id, reason)
+        raise HTTPException(403, "Invalid or expired wake credential.", headers=headers)
+    logger.info("GPU boot claimed: model=%s request=%s", payload.model, request_id)
+    presence.broadcast()
+    return Response(status_code=204, headers=headers)
 
 
 @app.post("/api/gpu/unregister")
 async def gpu_unregister(payload: GPULease, request: Request):
     scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
-    if not await gpu.unregister(payload.lease, bearer=bearer if scheme.lower() == "bearer" else "",
-                                shared=request.headers.get("x-gpu-secret", "")):
+    try:
+        released = await gpu.unregister(payload.lease, bearer=bearer if scheme.lower() == "bearer" else "",
+                                        shared=request.headers.get("x-gpu-secret", ""))
+    except STORAGE_ERRORS as error:
+        logging.getLogger("uvicorn.error").error("GPU unregister unavailable: storage=%s", type(error).__name__)
+        raise HTTPException(503, "GPU wake state is unavailable.") from None
+    if not released:
         raise HTTPException(403, "Invalid worker credential or lease.")
     presence.broadcast()
     return presence.snapshot()["gpu"]
@@ -1707,8 +1735,11 @@ async def gpu_unregister(payload: GPULease, request: Request):
 async def gpu_wake(payload: GPUWake, request: Request):
     if API_SECRET:
         await authorize(request)
-    elif not gpu.config.verify(request.headers.get("x-gpu-secret", "")) and not (payload.session_id and presence.verified(payload.session_id)):
-        raise HTTPException(403, "Interact with this visible OpenLens page before waking the GPU.")
+    elif not gpu.config.verify(request.headers.get("x-gpu-secret", "")):
+        if gpu.operator_only:
+            raise HTTPException(403, "Public GPU wakes are paused during operator validation.")
+        if not (payload.session_id and presence.verified(payload.session_id)):
+            raise HTTPException(403, "Interact with this visible OpenLens page before waking the GPU.")
     if not gpu.config.for_model(payload.model or gpu.config.default_model).can_wake:
         raise HTTPException(503, "Kaggle prewarm is not configured on this router.")
     started = await gpu.wake(model_id=payload.model)

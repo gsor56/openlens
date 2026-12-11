@@ -1,11 +1,10 @@
-"""In-memory Kaggle wake, tunnel lease, and inference availability."""
+"""Kaggle wake, tunnel lease, and inference availability."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
-import hashlib
 import hmac
 import json
 import logging
@@ -16,25 +15,26 @@ import secrets
 import shutil
 import tempfile
 import time
+from time import time as wall_time
 from urllib.parse import urlsplit
 
 import httpx
 
 from .inference import Upstream, upstream_completion
 from .gpu_catalog import GPU_MODELS, MODEL_IDS, QWEN3, QWEN4, ROOT, checked_id
+from .gpu_wake import KERNEL_TIMEOUT, KEY, STORAGE_ERRORS, WAKE_TOKEN_TTL, WakeLedger, WakeState
 
 GPU_MODEL = GPU_MODELS[QWEN3]["name"]
 PAIRING_FILE = ROOT.parent / "runtime" / "secrets" / ".gpu-shared-secret"
 WAKE_CONFIG_FILE = PAIRING_FILE.with_name(".kaggle-wake.json")
-KEY = re.compile(r"[A-Za-z0-9_-]{32,128}")
+WAKE_LEDGER_FILE = PAIRING_FILE.with_name("wake_tokens.sqlite3")
+WAKE_OPERATOR_ONLY_FILE = PAIRING_FILE.with_name("gpu-wake-operator-only")
 SLUG = re.compile(r"[a-zA-Z0-9_-]{2,64}/[a-zA-Z0-9_-]{2,96}")
 TUNNEL = re.compile(r"https://[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com")
-WAKE_COOLDOWN = 180
-WAKE_TOKEN_TTL = 600
-BOOT_DEADLINE = 1200
 BOOT_ESTIMATE = 90
 IDLE_TIMEOUT = 900
 VERIFY_INFERENCE_SEC = 60
+LOGGER = logging.getLogger("uvicorn.error")
 
 
 def https_origin(origin: str) -> bool:
@@ -148,7 +148,7 @@ async def push_kernel(config: KaggleConfig, wake_token: str) -> None:
             raise WakePushError("The private Kaggle payload could not be staged.") from error
         env.update(KAGGLE_API_TOKEN=config.token, KAGGLE_CONFIG_DIR=temporary, HOME=temporary)
         try:
-            process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary, "--timeout", "7200",
+            process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary, "--timeout", str(KERNEL_TIMEOUT),
                 env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         except OSError as error:
             raise WakePushError("The Kaggle CLI could not start on the router.") from error
@@ -206,37 +206,14 @@ class Registration:
     started: float = field(default_factory=time.monotonic)
 
 
-@dataclass
-class WakeGrant:
-    digest: bytes = field(repr=False)
-    model_id: str
-    expires_at: float
-    used: bool = False
-    claimed: tuple[bytes, float] | None = field(default=None, repr=False)
-
-    @property
-    def deadline(self) -> float:
-        return self.claimed[1] if self.claimed else self.expires_at
-
-    def accepts(self, token: str, model_id: str | None) -> bool:
-        return bool(not self.used and self.model_id == model_id and time.monotonic() < self.expires_at
-                    and KEY.fullmatch(token) and hmac.compare_digest(self.digest, hashlib.sha256(token.encode()).digest()))
-
-    def accepts_worker(self, key: str, model_id: str | None) -> bool:
-        return bool(self.claimed and self.model_id == model_id and time.monotonic() < self.deadline
-                    and KEY.fullmatch(key) and hmac.compare_digest(self.claimed[0], hashlib.sha256(key.encode()).digest()))
-
-
 class GPU:
-    def __init__(self, config: KaggleConfig):
+    def __init__(self, config: KaggleConfig, *, ledger_path: Path | None = None, operator_only_path: Path | None = None):
         self.config = config
         self.lock = asyncio.Lock()
+        self.wakes = WakeLedger(ledger_path)
+        self.operator_only_path = operator_only_path
         self.registered: Registration | None = None
-        self.waking_since: float | None = None
-        self.target = config.default_model
-        self.next_push = 0.0
         self.push_task: asyncio.Task | None = None
-        self.grant: WakeGrant | None = None
         self.failure = ""
         self.last_check = 0.0
         self.last_inference = 0.0
@@ -246,59 +223,87 @@ class GPU:
     def route(self) -> Upstream | None:
         return self.registered.upstream if self.registered else None
 
+    @property
+    def operator_only(self) -> bool:
+        if self.operator_only_path is None:
+            return False
+        try:
+            return self.operator_only_path.read_bytes().strip() != b"0"
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
     def status(self, humans: int = 0, *, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
-        waiting = self.waking_since is not None
+        timestamp = wall_time()
+        storage_ready = True
+        failure = self.failure
+        try:
+            wake = self.wakes.state(timestamp)
+        except STORAGE_ERRORS:
+            storage_ready = False
+            failure = "The router's GPU wake state is unavailable."
+            wake = WakeState(None, None, None, 0, 0)
+        waiting = wake.model_id is not None
         active = MODEL_IDS[self.route.model] if self.route else None
-        target = active or (self.target if waiting else self.config.default_model)
+        target = active or wake.model_id or self.config.default_model
+        operator_only = self.operator_only
+        blocked_until = max(wake.cooldown_until, wake.lease_until)
+        if not active and not waiting and not failure:
+            if wake.lease_until > timestamp:
+                failure = "The previous GPU worker still has a reservation."
+            elif wake.expired:
+                failure = ("The claimed worker did not finish startup before the boot deadline." if wake.expired == "boot"
+                           else "The one-time wake credential expired before the worker checked in.")
         presets = {}
         for key, spec in GPU_MODELS.items():
             can_wake = self.config.for_model(key).can_wake
             state = "live" if key == active else "waking" if waiting and key == target else "sleeping" if can_wake else "pending"
-            presets[key] = {"state": state, "wake_available": can_wake and not active and not waiting and now >= self.next_push, "context": spec["context"]}
+            presets[key] = {"state": state, "wake_available": can_wake and storage_ready and not operator_only and not active and not waiting
+                            and timestamp >= blocked_until, "context": spec["context"]}
         return {"state": "live" if self.registered else "waking" if waiting else "sleeping",
                 "model": GPU_MODELS[target]["name"], "active_model": self.route.model if self.route else None,
                 "model_id": target, "active_model_id": active, "default_model": self.config.default_model, "presets": presets,
                 "devices": "2× T4" if self.registered else None, "wake_available": presets[target]["wake_available"],
-                "boot_elapsed_sec": int(now - self.waking_since) if waiting else None,
+                "boot_elapsed_sec": max(0, int(timestamp - wake.issued_at)) if wake.issued_at is not None else None,
+                "boot_claimed": wake.boot_until is not None,
                 "boot_estimate_sec": BOOT_ESTIMATE,
                 "uptime_sec": max(0, int(now - self.registered.started)) if self.registered else None,
                 "idle_remaining_sec": max(0, min(IDLE_TIMEOUT, int(IDLE_TIMEOUT - (now - self.last_inference))))
                 if self.registered and not humans and not self.inflight else None,
-                "retry_after_sec": max(0, int(self.next_push - now + 0.999)), "notice": self.failure or None,
-                "automatic_wake": self.config.auto_wake and self.config.for_model(self.config.default_model).can_wake,
+                "retry_after_sec": max(0, int(blocked_until - timestamp + 0.999)) if not active else 0, "notice": failure or None,
+                "automatic_wake": self.config.auto_wake and not operator_only and self.config.for_model(self.config.default_model).can_wake,
                 "wake_token_ttl_sec": WAKE_TOKEN_TTL}
 
     async def wake(self, *, automatic=False, model_id=None) -> bool:
-        if self.registered or self.waking_since is not None:
-            return False
         config = self.config.for_model(model_id or self.config.default_model)
         async with self.lock:
-            now = time.monotonic()
-            if (not config.can_wake or (automatic and not config.auto_wake) or self.registered
-                    or self.waking_since is not None or now < self.next_push or (self.push_task and not self.push_task.done())):
+            if (not config.can_wake or (automatic and (not config.auto_wake or self.operator_only)) or self.registered
+                    or (self.push_task and not self.push_task.done())):
                 return False
-            self.next_push = now + WAKE_COOLDOWN
-            self.waking_since = now
-            self.failure = ""
-            self.target = config.model_id
             wake_token = secrets.token_urlsafe(32)
-            self.grant = WakeGrant(hashlib.sha256(wake_token.encode()).digest(), config.model_id, now + WAKE_TOKEN_TTL)
-            self.push_task = asyncio.create_task(self.push(now, config, wake_token))
+            try:
+                if not self.wakes.issue(wake_token, config.model_id, wall_time()):
+                    return False
+            except STORAGE_ERRORS as error:
+                self.failure = "The router could not persist the GPU wake credential."
+                LOGGER.error("Kaggle wake not submitted: model=%s storage=%s", config.model_id, type(error).__name__)
+                return False
+            self.failure = ""
+            self.push_task = asyncio.create_task(self.push(config, wake_token))
             return True
 
-    async def push(self, attempt: float, config: KaggleConfig, wake_token: str) -> None:
-        logger = logging.getLogger("uvicorn.error")
+    async def push(self, config: KaggleConfig, wake_token: str) -> None:
+        started = time.monotonic()
         try:
             await push_kernel(config, wake_token)
-            logger.info("Kaggle push accepted: model=%s, %.1fs", config.model_id, time.monotonic() - attempt)
+            LOGGER.info("Kaggle push accepted: model=%s, %.1fs", config.model_id, time.monotonic() - started)
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, TimeoutError) as error:
             failure = str(error) if isinstance(error, WakePushError) else "The router could not prepare the Kaggle wake."
-            logger.warning("Kaggle wake failed: model=%s, %.1fs, %s", config.model_id, time.monotonic() - attempt, failure)
+            LOGGER.warning("Kaggle wake not confirmed: model=%s, %.1fs, %s", config.model_id, time.monotonic() - started, failure)
             async with self.lock:
-                if self.waking_since == attempt:
-                    self.waking_since = None
-                    self.grant = None
+                if not self.registered:
                     self.failure = failure
 
     async def healthy(self, upstream: Upstream, *, verify_stream=False) -> bool:
@@ -329,29 +334,29 @@ class GPU:
             if verify_stream:
                 logging.getLogger("uvicorn.error").info("GPU registration probe: %s, last stage %s, %.1fs", upstream.model, stage, time.monotonic()-started)
 
-    async def claim(self, model_id: str, wake_token: str, worker_key: str) -> bool:
+    async def claim(self, model_id: str, wake_token: str, worker_key: str) -> str:
         async with self.lock:
-            grant = self.grant
-            if (self.registered or self.waking_since is None or not grant or not KEY.fullmatch(worker_key)
-                    or not grant.accepts(wake_token, model_id) or hmac.compare_digest(worker_key, wake_token)):
-                return False
-            grant.claimed = hashlib.sha256(worker_key.encode()).digest(), self.waking_since + BOOT_DEADLINE
-            grant.used = True
-            return True
+            reason = self.wakes.claim(model_id, wake_token, worker_key, wall_time())
+            if not reason:
+                self.failure = ""
+            return reason
 
     async def register(self, url: str, model: str, *, wake_token: str | None = None, shared: str = "",
                        worker_key: str | None = None, bearer: str = "") -> tuple[str, int]:
         model_id = model if model in GPU_MODELS else MODEL_IDS.get(model)
         async with self.lock:
-            grant = self.grant if wake_token is not None or bearer else None
             if wake_token is not None:
-                if shared or bearer or not grant or not grant.accepts(wake_token, model_id):
+                if shared or bearer:
                     return "", 403
             elif bearer:
-                if (shared or not grant or not worker_key or not grant.accepts_worker(bearer, model_id)
+                if (shared or not worker_key
                         or not hmac.compare_digest(worker_key.encode(), bearer.encode())):
                     return "", 403
             elif not self.config.verify(shared):
+                return "", 403
+            problem = self.wakes.check_registration(model_id, wake_token, bearer, wall_time())
+            if problem and problem not in {"wake_in_progress", "worker_already_registered"}:
+                LOGGER.info("GPU registration rejected: model=%s reason=%s", model_id or "unknown", problem)
                 return "", 403
             key = self.config.secret if worker_key is None and wake_token is None and not bearer else worker_key
             if not key or not KEY.fullmatch(key) or not TUNNEL.fullmatch(url) or not model_id:
@@ -361,51 +366,38 @@ class GPU:
             upstream = Upstream(url + "/v1", GPU_MODELS[model_id]["name"], key, relay=True)
             if self.registered:
                 return (self.registered.lease, 200) if self.registered.upstream == upstream else ("", 409)
-            if self.waking_since is not None and model_id != self.target:
+            if problem:
                 return "", 409
             if not await self.healthy(upstream, verify_stream=True):
                 self.failure = "Worker reached the router, but its authenticated model or inference check did not pass."
                 return "", 503
+            lease = secrets.token_urlsafe(32)
+            problem = self.wakes.register(model_id, wake_token, bearer, lease, key, wall_time())
+            if problem:
+                LOGGER.info("GPU registration rejected after probe: model=%s reason=%s", model_id, problem)
+                return "", 409 if problem in {"wake_in_progress", "worker_already_registered"} else 403
             now = time.monotonic()
-            if grant and (self.grant is not grant or now >= grant.deadline):
-                return "", 403
-            if self.grant:
-                self.grant.used = True
-                self.grant.claimed = None
-            self.registered = Registration(upstream, secrets.token_urlsafe(32), now)
-            self.waking_since = None
+            self.registered = Registration(upstream, lease, now)
             self.last_inference = self.last_check = now
             self.failure = ""
             return self.registered.lease, 200
 
     async def unregister(self, lease: str, *, bearer: str = "", shared: str = "") -> bool:
         async with self.lock:
-            if self.registered is None:
-                return self.config.verify(shared)
-            if (self.registered and hmac.compare_digest(lease.encode(), self.registered.lease.encode())
-                    and ((bearer and hmac.compare_digest(bearer.encode(), self.registered.upstream.api_key.encode()))
-                         or self.config.verify(shared))):
+            if self.wakes.unregister(lease, bearer, self.config.verify(shared), wall_time()):
                 self.registered = None
-                self.next_push = max(self.next_push, time.monotonic() + WAKE_COOLDOWN)
                 return True
             return False
 
     def route_failed(self, upstream: Upstream) -> None:
         if self.route is upstream:
             self.registered = None
-            self.next_push = max(self.next_push, time.monotonic() + WAKE_COOLDOWN)
             self.failure = "The GPU connection was lost. Fast CPU remains available when ready."
 
     async def monitor(self) -> None:
         while True:
             await asyncio.sleep(5)
             now = time.monotonic()
-            if self.waking_since is not None and self.grant and now >= self.grant.deadline:
-                self.next_push = max(self.next_push, self.waking_since + BOOT_DEADLINE)
-                self.waking_since = None
-                self.failure = ("The claimed worker did not finish startup before the boot deadline." if self.grant.claimed
-                                else "The one-time wake credential expired before verified registration.")
-                self.grant = None
             upstream = self.route
             if upstream and now - self.last_check >= 20:
                 self.last_check = now
@@ -413,7 +405,6 @@ class GPU:
                     self.route_failed(upstream)
 
     async def close(self) -> None:
-        self.grant = None
         if self.push_task:
             self.push_task.cancel()
             await asyncio.gather(self.push_task, return_exceptions=True)

@@ -21,8 +21,17 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 DEPLOYMENT = {}
+STAGED_WAKE = "WAKE_TOKEN" in DEPLOYMENT
+
+
+def deployment_setting(name, default=""):
+    if STAGED_WAKE:
+        return DEPLOYMENT.get(name, default)
+    return os.getenv(name, DEPLOYMENT.get(name, default))
+
+
 MODELS = DEPLOYMENT.get("models") or json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
-MODEL_ID = os.getenv("GPU_MODEL_ID", DEPLOYMENT.get("GPU_MODEL_ID", "qwen3-30b-a3b"))
+MODEL_ID = deployment_setting("GPU_MODEL_ID", "qwen3-30b-a3b")
 if MODEL_ID not in MODELS:
     raise ValueError("Unknown GPU_MODEL_ID.")
 SPEC = MODELS[MODEL_ID]
@@ -43,6 +52,30 @@ SCRATCH_RESERVE = 2_000_000_000
 QWEN4_SCRATCH_MIN = 35_000_000_000
 LOCAL = "http://127.0.0.1:8080"
 RELAY = "http://127.0.0.1:8081"
+ROUTER_HEADERS = {"User-Agent": "OpenLens-Kaggle/1.0"}
+DIAGNOSTIC_HEADERS = ("content-type", "server", "date", "cf-ray", "cf-mitigated", "x-openlens-gpu-router", "x-openlens-gpu-request-id")
+
+
+def log_router_response(label, response, *credentials):
+    if response.is_success:
+        print(f"{label} HTTP {response.status_code}.", flush=True)
+        return
+
+    def redact(value, limit):
+        for credential in credentials:
+            if credential:
+                value = value.replace(credential, "[redacted]")
+        return value[:limit] + (" [truncated]" if len(value) > limit else "")
+
+    diagnostics = {name: redact(response.headers[name], 256) for name in DIAGNOSTIC_HEADERS if name in response.headers}
+    if "x-openlens-gpu-router" in diagnostics:
+        origin = "OpenLens router"
+    elif "cf-mitigated" in diagnostics:
+        origin = "Cloudflare mitigation"
+    else:
+        origin = "unmarked response (proxy or pre-update router)"
+    body = redact(response.text, 2048)
+    print(f"{label} HTTP {response.status_code} via {origin}; headers={json.dumps(diagnostics)}; body={json.dumps(body)}", flush=True)
 
 
 def install_deps(root: Path, *packages: str) -> None:
@@ -398,10 +431,10 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
 
     bearer = {"Authorization": "Bearer " + worker_key}
     if "X-Wake-Token" in auth:
-        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=15) as claim_client:
+        async with httpx.AsyncClient(headers=ROUTER_HEADERS, trust_env=False, follow_redirects=False, timeout=20) as claim_client:
             response = await claim_client.post(router + "/api/gpu/claim", headers=auth,
                                                 json={"model": MODEL_ID, "worker_api_key": worker_key})
-            print(f"Boot claim HTTP {response.status_code}.", flush=True)
+            log_router_response("Boot claim", response, auth["X-Wake-Token"], worker_key)
             response.raise_for_status()
         auth = bearer
     weights, local_weights = stage_weights(root, model_path(root, dataset), MODEL_ID, SPEC)
@@ -415,7 +448,8 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
     owner = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, owner.cancel)
     flags = model_flags(MODEL_ID, local_weights=local_weights, qwen4_t4_compat=qwen4_t4_compat)
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(180, connect=5)) as client:
+    async with httpx.AsyncClient(headers=ROUTER_HEADERS, trust_env=False, follow_redirects=False,
+                                 timeout=httpx.Timeout(180, connect=5)) as client:
         stage = "CUDA cold load"
         started = time.monotonic()
         try:
@@ -479,7 +513,7 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
                 with suppress(httpx.HTTPError):
                     response = await client.post(router + "/api/gpu/register", json={"url": url, "model": MODEL_ID, "worker_api_key": worker_key},
                                                  headers=auth, timeout=100)
-                    print(f"Registration HTTP {response.status_code} at {time.monotonic()-started:.1f}s.", flush=True)
+                    log_router_response("Registration", response, worker_key, auth.get("X-GPU-Secret"))
                     if response.is_success:
                         lease = response.json()["lease"]
                         break
@@ -525,7 +559,8 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
 
 def registration_headers() -> dict:
     staged = DEPLOYMENT.pop("WAKE_TOKEN", None)
-    wake_token = os.environ.pop("WAKE_TOKEN", None) or staged
+    supplied = os.environ.pop("WAKE_TOKEN", None)
+    wake_token = staged if STAGED_WAKE else supplied
     if wake_token is not None:
         if not isinstance(wake_token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", wake_token):
             raise SystemExit("Invalid staged wake credential.")
@@ -544,9 +579,10 @@ def registration_headers() -> dict:
 def main() -> None:
     if not Path("/kaggle/working").is_dir():
         raise SystemExit("This kernel is for Kaggle, not a local machine.")
-    router = os.environ.get("ALTARE_PUBLIC_URL", DEPLOYMENT.get("ALTARE_PUBLIC_URL", "")).rstrip("/")
-    dataset = (os.environ.get("KAGGLE_MODEL_DATASET") or DEPLOYMENT.get("datasets", {}).get(MODEL_ID) or DEPLOYMENT.get("KAGGLE_MODEL_DATASET") or
-               os.environ.get("KAGGLE_MODEL_KERNEL") or DEPLOYMENT.get("KAGGLE_MODEL_KERNEL", ""))
+    router = deployment_setting("ALTARE_PUBLIC_URL").rstrip("/")
+    staged_dataset = DEPLOYMENT.get("datasets", {}).get(MODEL_ID)
+    dataset = ((staged_dataset if STAGED_WAKE else os.environ.get("KAGGLE_MODEL_DATASET") or staged_dataset)
+               or deployment_setting("KAGGLE_MODEL_DATASET") or deployment_setting("KAGGLE_MODEL_KERNEL"))
     parsed = urlsplit(router)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in {None, 443}
             or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+", dataset)):
