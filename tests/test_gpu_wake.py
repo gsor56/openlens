@@ -59,7 +59,7 @@ class WakeCredentials(unittest.IsolatedAsyncioTestCase):
     async def test_model_binding_atomic_replay_and_keyed_shutdown(self):
         engine = gpu.GPU(CONFIG)
         token = await self.issue(engine)
-        self.assertEqual(engine.grant.expires_at - engine.waking_since, 600)
+        self.assertEqual(engine.grant.expires_at, engine.waking_since + 600)
         with patch.object(engine, "healthy", new_callable=AsyncMock, return_value=True) as probe:
             for model, supplied, key, expected in [(gpu.QWEN4, token, WORKER_KEY, 403), (gpu.QWEN3, "wrong", WORKER_KEY, 403),
                     (gpu.QWEN3, None, WORKER_KEY, 403), (gpu.QWEN3, token, None, 422), (gpu.QWEN3, token, token, 422)]:
