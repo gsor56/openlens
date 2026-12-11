@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://innovation-small-dat-suzuki.trycloudflare.com",
+  "endpoint": "https://speaker-slots-emily-charitable.trycloudflare.com",
   "endpoints": [
-    "https://innovation-small-dat-suzuki.trycloudflare.com"
+    "https://speaker-slots-emily-charitable.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",
