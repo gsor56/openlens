@@ -1,5 +1,44 @@
 # OpenLens build status
 
+## Hosted completion rollout · 2026-12-11 UTC
+
+Runtime release `ff6b3db`. Altare accepted the last restart at 10:52:46 UTC. At 10:54:00 UTC the new tunnel `https://promoting-selection-blind-citizens.trycloudflare.com` passed `/health` and Pages-origin CORS; Pages discovery subsequently matched. Fast is available. Neither Kaggle preference is a verified live GPU. These observations supersede the historical snapshots below.
+
+**Live matrix.** All 13 selectable hosted **chat** models (including intermittent entries) returned a parseable multiline `square_sum` implementation on their requested route with Auto disabled. Generated code was inspected, not executed. Research ran through the real Pages picker and job WebSocket, not mocks: 13/13 finished with citations mapped to a source chip for the Architecture Hub; 12/13 were model-cited answers without an appended excerpt fallback. Times are seconds from submission to first visible answer text / `done`, not time to a status or reasoning frame.
+
+| Selected hosted model | Python code: first / done | Research: first / done | Research result |
+| --- | ---: | ---: | --- |
+| MiniMax M3.1 Flash | 4.078 / 4.953 | 45.032 / 46.438 | cited answer |
+| Mistral Large 4 | 8.093 / 18.109 | 115.641 / 123.344 | cited answer |
+| Kimi K3.1 Pro | 30.890 / 31.562 | 24.891 / 28.125 | cited answer |
+| Nemotron 3 Nano Omni | 3.140 / 3.750 | 12.266 / 13.688 | cited answer |
+| Nemotron 3 Ultra | 1.422 / 3.109 | 17.438 / 21.406 | cited answer |
+| Nemotron 3.5 Bolt | 1.391 / 1.500 | 2.609 / 3.562 | cited answer |
+| Nemotron 3.5 Lightning | 5.906 / 6.297 | 22.937 / 24.031 | cited answer |
+| Nemotron 3.5 Super VL | 1.500 / 1.984 | 6.047 / 7.156 | cited answer |
+| Laguna XS 2.1 | 1.140 / 2.203 | 75.906 / 78.156 | cited answer |
+| Step 5 Preview | 7.797 / 9.328 | 14.906 / 18.687 | cited answer |
+| Inkling 2 Mini | 1.578 / 1.781 | 7.187 / 7.828 | cited answer |
+| Inkling 2 Small | 4.234 / 5.844 | 47.454 / 52.516 | cited answer |
+| GLM 5.3 Flash | 147.485 / 148.141 | 181.437 / 181.469 | excerpts only |
+
+The coding matrix used the public API and WebSocket. Laguna's first response finished but did not pass the probe's fenced-Python AST check; GLM's first final-release probe failed to connect before enqueue. The table uses their successful Pages rechecks rather than silently counting those failed attempts. Before fixing the transport timeout, GLM returned zero characters in 56.047 s. It remains a slow/intermittent selection. A source match is not proof that every requested fact was included. The literal GitHub Pages/Altare/Kaggle coverage check missed at least one name on: Nemotron 3.5 Bolt. Failed Research checks: none.
+
+GLM's isolated Pages recheck returned its own cited summary: 164.094 s to first text, 166.813 s to completion, `finish_reason=stop`, no excerpt fallback. Across the matrix and this explicit recheck, all 13 hosted chats demonstrated model-written cited Research, but GLM did **not** do so on its first final-release attempt.
+
+**Reported failures and fixes.**
+
+- The shared hosted handler previously used a 512-token ordinary answer budget, accepted any non-null finish reason and discarded tool-call deltas. The old one-sentence Kimi incident was not captured; the original baseline returned 2,073 characters in 32.375 s, so its exact finish reason is unknown. Coding now gets 4,096 output tokens by default (up to 8,192), no tool schemas on plain coding, one bounded same-model continuation for an unfinished artifact, and a clear terminal error when it cannot complete. A split identifier no longer gains an invented newline. New short demos request compact, complete artifacts. The original `generate a page using 3JS` prompt produced a closed HTML document containing Three.js renderer/scene code on Kimi, 2,140 characters; 8.891 s first text / 24.547 s done, without a continuation.
+- A hidden 55 s HTTP read timeout overrode the longer application deadline. The transport now uses the phase deadline. All planner, synthesis, continuation and transient retry requests use the same per-router 40 RPM / default 250 per rolling day limiter, including 429 retries. `Retry-After` is honored; waits are bounded/cancellable. Unit tests exercise 429 and retries without deliberately exhausting live quota. No account rotation or limit bypass.
+- Kimi Research previously read two pages but returned zero answer characters in 37.672 s. A planner-only empty result could disable its own synthesis route. Planner failures are now isolated, supplied URLs open without a wasted hosted call, and synthesis has a separate 4,096-token budget rather than consuming its answer allowance on a second planning pass. Research can return explicitly labeled excerpts if synthesis really fails. A separate Python-tool bug called its activity helper before definition. The old presence socket traceback is not evidence the Research job socket failed. Live Fast CPU Research: 59.812 s / 78.500 s with the Architecture Hub source.
+- Separate image smoke check: hosted Bolt answered PONG in 1.350 s, but the Pages image turn displayed no image within 85 s. A distinct FLUX.2-only API turn reached the maker endpoint, which returned an error event and no image (1.641 s). The provider did not distinguish a declined request from unavailable GPU capacity. No placeholder, fallback text model or successful image claim.
+
+**Kaggle handoff.** `openlens-gpu` v3 ended at 211.44 s, consistent with the old 180 s cold-load timeout after setup; that old log did not identify the stage. The revised worker allows 600 s and records safe stage timings. The actual v4 run failed earlier: Kaggle's secret service returned HTTP 400 at `UserSecretsClient.get_secret("GPU_SHARED_SECRET")` (~1.12 s), before CUDA startup, a tunnel or router verification. This was not an observed Altare secret mismatch. The retained router log had zero registration/probe records at readback. The private **v6 quick-save** has the current router, Internet, T4 ×2, both exact READY private inputs, and Qwen3 selected; it did **not** start another run. From the private worker editor, attach the existing `GPU_SHARED_SECRET` to this notebook under **Add-ons → Secrets**, then **Save & Run All** from that editor. Do not put the value in code, chat, metadata or a Dataset. Verify `active_model_id=qwen3-30b-a3b` and a real non-fallback chat turn before announcing Live.
+
+Qwen4's private Dataset is READY: `Qwen4-35B-A3B-abliterated-Mix-33G.gguf`, 33,102,024,960 bytes. Qwen3's private input is 18,556,686,304 bytes. Both were verified via authenticated Dataset listings and kernel metadata; only one model loads. The staged Qwen4 arguments include `-c 32768 --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --presence-penalty 1.0`. The release selector returned `b13171` with both hash-pinned CUDA assets; the option names also exist in that tag's upstream CLI source. This is **not** proof of a Qwen4 allocation, memory fit or inference. Do not republish either Dataset.
+
+**Regression checks:** 111 Python tests ran, 110 passed and one Linux-specific test skipped. Playwright fixtures: 30 interaction checks and 9 capture checks passed. Python, shell and JavaScript syntax checks passed; verified 25 guides, 31 clean routes and 954 relative links/assets/fragments. Reproduce production checks using `scripts/check_live_hosted.py`; reports are opt-in because they use real quota.
+
 ## Two selectable Kaggle models · 2026-12-11 UTC
 
 - Live GitHub Pages check of release `0524374`: selecting Qwen4 yielded `model_id=fast, fallback=true` (5.216 s first text, 6.519 s done); selecting Qwen3 yielded the same actual CPU route (1.498 s first text, 1.630 s done). Both the picker and the Live dashboard showed Pending. The four maker logos matched their slides and the settings close icon was visible in dark mode. Hosted Bolt separately returned PONG in 1.368 s (1.351 s first text). A downloaded FLUX.2 WebP decoded to 512×512, 4,092 bytes; its image frame arrived in 3.365 s.
