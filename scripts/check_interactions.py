@@ -185,6 +185,9 @@ async def check_socket_chat(browser, origin):
         await page.locator('#prompt').fill('Which item is on the page?')
         await page.get_by_role('button', name='Send message').click()
         ws = await asyncio.wait_for(connections.get(), timeout=5)
+        for phase, label in [('provider_wait', 'Waiting for hosted capacity'), ('provider_resume', 'Hosted request resumed')]:
+            ws.send(json.dumps({'type': 'status', 'phase': phase, 'message': label}))
+            await expect(page.locator('.message.assistant:last-child summary').filter(has_text=label)).to_be_visible()
         for event in ({'type': 'status', 'message': 'Reading'}, {'type': 'token', 'content': 'Lunar garden [Source 1]'}):
             ws.send(json.dumps(event))
         content = page.locator('.message.assistant:last-child .message-content')

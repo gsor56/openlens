@@ -35,7 +35,7 @@ from . import images, inference, research
 from .gpu import GPU, GPU_MODEL, KaggleConfig
 from .model_catalog import DEFAULT_MODEL, ModelSpec
 from .model_runtime import ModelRuntime
-from .nvidia import PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit
+from .nvidia import MAX_RATE_WAIT, PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit
 from .presence import Presence, PresenceFrame, SESSION_PATTERN, STALE_SEC
 from .tools.python_sandbox import CODE_LIMIT, MAX_RUNS, PythonSandbox
 
@@ -510,30 +510,53 @@ async def fit_context(client: httpx.AsyncClient, history: list[dict], context: s
     raise RuntimeError("Unable to fit the model context window.")
 
 
-async def model_completion(client: httpx.AsyncClient, messages: list[dict], prompt: str, *, upstream=None, **options):
+def hosted_route(upstream) -> bool:
+    return upstream is not None and upstream.service == "nvidia"
+
+
+async def provider_wait_status(job: Job, seconds: int):
+    if seconds:
+        await emit(job, "status", phase="provider_wait", retry_after_sec=seconds,
+                   message=f"Hosted request limit reached. Retrying in about {seconds}s; you can stop anytime.")
+    else:
+        await emit(job, "status", phase="provider_resume", message="Hosted capacity available. Continuing…")
+
+
+async def model_completion(client: httpx.AsyncClient, messages: list[dict], prompt: str, *, upstream=None,
+                           provider_job: Job | None = None, provider_timeout: float | None = None, **options):
     tracked = upstream is not None and upstream.relay
-    hosted = upstream is not None and upstream.service == "nvidia"
-    if hosted:
-        nvidia_models.reserve(upstream.model)
+    hosted = hosted_route(upstream)
+    wait_deadline = nvidia_models.clock() + MAX_RATE_WAIT if hosted else None
+    on_wait = (lambda seconds: provider_wait_status(provider_job, seconds)) if provider_job else None
     if tracked:
         gpu.inflight += 1
         gpu.last_inference = time.monotonic()
     try:
-        stream = (inference.upstream_completion(client, upstream, messages, **options) if upstream
-                  else inference.completion(client, LLAMA_URL, prompt, **options))
-        answered = False
-        async with contextlib.aclosing(stream) as chunks:
-            async for kind, content in chunks:
-                if hosted and kind == "content" and content.strip():
-                    answered = True
-                yield kind, content
-        if hosted and not answered:
-            raise nvidia_models.interrupted(upstream.model)
-    except httpx.HTTPStatusError as error:
-        if hosted:
-            response = error.response
-            raise nvidia_models.rejected(upstream.model, response.status_code, response.headers.get("retry-after", "")) from None
-        raise
+        for attempt in range(2 if hosted else 1):
+            if hosted:
+                await nvidia_models.admit(upstream.model, on_wait=on_wait, deadline=wait_deadline)
+            stream = (inference.upstream_completion(client, upstream, messages, **options) if upstream
+                      else inference.completion(client, LLAMA_URL, prompt, **options))
+            answered = streamed = False
+            try:
+                async with asyncio.timeout(provider_timeout if hosted else None):
+                    async with contextlib.aclosing(stream) as chunks:
+                        async for kind, content in chunks:
+                            streamed = True
+                            if hosted and kind == "content" and content.strip():
+                                answered = True
+                            yield kind, content
+            except httpx.HTTPStatusError as error:
+                if not hosted:
+                    raise
+                response = error.response
+                issue = nvidia_models.rejected(upstream.model, response.status_code, response.headers.get("retry-after", ""))
+                if response.status_code == 429 and attempt == 0 and not streamed:
+                    continue
+                raise issue from None
+            if hosted and not answered:
+                raise nvidia_models.interrupted(upstream.model)
+            return
     except (httpx.TimeoutException, NvidiaError):
         raise
     except (httpx.RequestError, RuntimeError, ValueError):
@@ -639,7 +662,8 @@ async def agent_plan(client: httpx.AsyncClient, job: Job, run: AgentRun, questio
     async with contextlib.aclosing(model_completion(
             client, messages, prompt, upstream=job.upstream, thought_tokens=48 if job.upstream else PLAN_THINK_TOKENS,
             answer_tokens=256 if python_available else 96 if job.upstream else PLAN_ACTION_TOKENS,
-            temperature=job.payload.temperature, schema=decision_schema(actions))) as chunks:
+            temperature=job.payload.temperature, schema=decision_schema(actions), provider_job=job,
+            provider_timeout=AGENT_DECISION_SEC + (12 if job.model.thinking_only else 0))) as chunks:
         async for kind, text in chunks:
             if kind == "thinking":
                 await emit(job, "thinking", step=step, phase="planning", content=text)
@@ -828,7 +852,8 @@ async def planned_action(job: Job, run: AgentRun, client: httpx.AsyncClient,
                          question: str, step: int) -> AgentDecision | None:
     await emit(job, "status", phase="agent", step=step, message="Thinking about what to do next…")
     try:
-        async with asyncio.timeout(AGENT_DECISION_SEC + (12 if job.model.thinking_only else 0)):
+        async with asyncio.timeout(None if hosted_route(job.upstream) else
+                                   AGENT_DECISION_SEC + (12 if job.model.thinking_only else 0)):
             run.planner = asyncio.create_task(agent_plan(client, job, run, question, step))
             decision = await run.planner
             if available_action(run, decision) and (decision.action == "browse_url" or not pending_thin_lead(run, question)):
@@ -1058,10 +1083,11 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     citations = None
     emitted = False
     read_sources = sources
-    hosted = job.upstream is not None and job.upstream.service == "nvidia"
+    hosted = hosted_route(job.upstream)
     try:
         timeout = 65 if hosted else 45 if job.upstream and job.upstream.relay else None
-        async with asyncio.timeout(AGENT_FINAL_SEC if agent else timeout):
+        timeout = AGENT_FINAL_SEC if agent else timeout
+        async with asyncio.timeout(None if hosted else timeout):
             messages, selected, prompt = await fit_context(client, history, context, tuple(blocks),
                 budget=prompt_budget, model=job.model, thinking=bool(thought_budget), upstream=job.upstream)
             if agent and sources and not selected:
@@ -1078,7 +1104,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
             generation_began = time.monotonic()
             async with contextlib.aclosing(model_completion(
                     client, messages, prompt, upstream=job.upstream, thought_tokens=thought_budget, answer_tokens=answer_budget,
-                    temperature=job.payload.temperature)) as tokens:
+                    temperature=job.payload.temperature, provider_job=job, provider_timeout=timeout)) as tokens:
                 async for kind, token in tokens:
                     if kind == "thinking":
                         await emit(job, "thinking", phase="answer", content=token)
@@ -1127,7 +1153,7 @@ async def stream_cpu_fallback(job, client, sources, retrieval_attempted, began, 
 
 
 def route_id(upstream: inference.Upstream | None) -> str:
-    if upstream and upstream.service == "nvidia":
+    if upstream and upstream.service in {"nvidia", "maker_image"}:
         return NVIDIA_PREFIX + upstream.model
     return ("gpu" if upstream.relay else "upstream") if upstream else "fast"
 
@@ -1149,14 +1175,21 @@ async def announce_route(job: Job):
 
 async def generate_image(job: Job, text: str):
     route = job.upstream
-    nvidia_models.reserve(route.model, capability="image")
-    await emit(job, "status", phase="image", message="Generating an image…")
+    deadline = nvidia_models.clock() + MAX_RATE_WAIT
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(45, connect=6)) as client:
-            image = await images.generate(client, route, text)
-    except httpx.HTTPStatusError as error:
-        response = error.response
-        raise nvidia_models.rejected(route.model, response.status_code, response.headers.get("retry-after", "")) from None
+            for attempt in range(2):
+                await nvidia_models.admit(route.model, capability="image", deadline=deadline,
+                                          on_wait=lambda seconds: provider_wait_status(job, seconds))
+                await emit(job, "status", phase="image", message="Generating an image…")
+                try:
+                    image = await images.generate(client, route, text)
+                    break
+                except httpx.HTTPStatusError as error:
+                    response = error.response
+                    issue = nvidia_models.rejected(route.model, response.status_code, response.headers.get("retry-after", ""))
+                    if response.status_code != 429 or attempt:
+                        raise issue from None
     except (TimeoutError, httpx.TimeoutException):
         raise nvidia_models.interrupted(route.model, deadline=True) from None
     except httpx.RequestError:
@@ -1456,7 +1489,8 @@ async def health():
             "models": [{"id": "gpu", "name": GPU_MODEL, "ready": bool(gpu.route)},
                        {"id": "fast", "name": DEFAULT_MODEL.name, "ready": fast_ready}, *nvidia_models.views()],
             "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
-            "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS},
+            "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS,
+                        "hosted_requests_per_minute": nvidia_models.per_minute, "max_rate_wait_sec": MAX_RATE_WAIT},
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}
@@ -1567,7 +1601,7 @@ async def enqueue(payload: EnqueueRequest, request: Request):
         if explicit_image:
             upstream = nvidia_models.route(payload.model, capability="image")
         elif image:
-            upstream = next(nvidia_models.alternatives("image"), None)
+            upstream = next(nvidia_models.alternatives("image", allow_wait=True), None)
             if upstream is None:
                 raise NvidiaError(503, "No image generation model is available right now.")
         elif payload.model.startswith(NVIDIA_PREFIX):

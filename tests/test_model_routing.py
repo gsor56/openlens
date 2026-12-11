@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -114,6 +115,19 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(activity.expired(0, activity.last + 901))
         activity.inflight = True
         self.assertFalse(activity.expired(0, activity.last + 901))
+
+    def test_private_import_output_stages_and_mounts_without_a_second_download(self):
+        configuration = replace(CONFIG, dataset="", model_kernel="owner/openlens-model-import")
+        self.assertTrue(configuration.can_wake)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            gpu.stage_kernel(configuration, target)
+            metadata = json.loads((target / "kernel-metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["dataset_sources"], [])
+            self.assertEqual(metadata["kernel_sources"], [configuration.model_kernel])
+            mounted = target / "notebooks" / configuration.model_kernel / "model" / kernel.GGUF
+            with patch.object(kernel, "valid_file", side_effect=lambda path: path == mounted):
+                self.assertEqual(kernel.model_path(target, configuration.model_kernel, target), mounted)
 
 
 class RouterIntegration(unittest.TestCase):

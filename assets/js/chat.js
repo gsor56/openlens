@@ -436,7 +436,9 @@
       showRoute(liveRoute,answer.route);
      }
     }else status(event.message);
-    if(event.phase==='agent'||event.phase==='agent_decision')logResearch(event.message,event.step);
+    if(event.phase==='agent'||event.phase==='agent_decision'||event.phase==='provider_wait'||event.phase==='provider_resume')logResearch(event.message,event.step);
+    if(event.phase==='provider_wait')recordActivity(answer,'Waiting for hosted capacity',event.message);
+    if(event.phase==='provider_resume')recordActivity(answer,'Hosted request resumed',event.message);
     if(event.phase!=='model_route'&&/searching|reading |opening |running python|thinking about|scanning sections/i.test(event.message||''))recordActivity(answer,event.message);
    }
    if(event.type==='control'&&researchView){
@@ -496,8 +498,8 @@
     status('Loading image…');
     const response=await request(connection.base+'/artifacts/'+artifactId,{headers:connection.headers,cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
     const blob=await response.blob();
-    if(!['image/png','image/jpeg'].includes(blob.type)||!blob.size||blob.size>2*1024*1024)throw new Error('The router did not return an image.');
-    const extension=blob.type==='image/png'?'png':'jpg';
+    const extension=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[blob.type];
+    if(!extension||!blob.size||blob.size>2*1024*1024)throw new Error('The router did not return an image.');
     imageUrls.set(answer,{url:URL.createObjectURL(blob),extension});
     if(imageUrls.size>8){const oldest=imageUrls.keys().next().value;URL.revokeObjectURL(imageUrls.get(oldest).url);imageUrls.delete(oldest);}
     answer.generatedImage=true;answer.content='Generated an image.';
@@ -519,7 +521,7 @@
  async function loadDiscovery(refresh=false){discovery=await presence.discover(refresh);}
  async function loadModelCatalog(){
   try{
-   const response=await fetch('../backend/nvidia_models.json?v=3',{signal:AbortSignal.timeout(5000)});
+   const response=await fetch('../backend/nvidia_models.json?v=4',{signal:AbortSignal.timeout(5000)});
    if(!response.ok)return;
    const catalog=await response.json();
    for(const row of catalog.models||[]){

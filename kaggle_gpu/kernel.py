@@ -62,7 +62,8 @@ def valid_file(path: Path) -> bool:
 
 def model_path(root: Path, dataset: str, input_root: Path = Path("/kaggle/input")) -> Path:
     owner, slug = dataset.split("/", 1)
-    for mount in (input_root / slug, input_root / "datasets" / owner / slug, input_root / owner / slug):
+    for mount in (input_root / slug, input_root / "datasets" / owner / slug, input_root / "notebooks" / owner / slug,
+                  input_root / owner / slug):
         for candidate in (mount / GGUF, mount / "model" / GGUF):
             if valid_file(candidate):
                 print("Using the mounted private GGUF.", flush=True)
@@ -239,6 +240,7 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
             llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
                 "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", "--tensor-split", "1,1",
                 "-ngl", "99", "--ctx-size", "16384", "--parallel", "1", "--cache-prompt", "--flash-attn", "on",
+                "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
                 "--jinja", "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET), "--api-key-file", str(keyfile),
                 env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.STDOUT)
             async with asyncio.timeout(180):
@@ -253,6 +255,12 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
             ready.raise_for_status()
             if not any(model.get("id") == MODEL for model in ready.json().get("data", [])):
                 raise RuntimeError("CUDA llama-server did not advertise the expected model.")
+            warm = await client.post(LOCAL + "/v1/chat/completions", headers=bearer, timeout=150, json={
+                "model": MODEL, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 32,
+                "temperature": 0.2, "chat_template_kwargs": {"enable_thinking": False}, "stream": False})
+            warm.raise_for_status()
+            if not (warm.json()["choices"][0]["message"].get("content") or "").strip():
+                raise RuntimeError("GPU warm-up returned no answer; not registering.")
             relay = RelayServer(uvicorn.Config(relay_app(client, secret, activity), host="127.0.0.1", port=8081,
                 access_log=False, log_level="warning", timeout_graceful_shutdown=2,
                 ws="websockets", ws_max_size=48_000, ws_max_queue=2, ws_per_message_deflate=False))
@@ -314,11 +322,12 @@ def main() -> None:
     if not Path("/kaggle/working").is_dir():
         raise SystemExit("This kernel is for Kaggle, not a local machine.")
     router = os.environ.get("ALTARE_PUBLIC_URL", DEPLOYMENT.get("ALTARE_PUBLIC_URL", "")).rstrip("/")
-    dataset = os.environ.get("KAGGLE_MODEL_DATASET", DEPLOYMENT.get("KAGGLE_MODEL_DATASET", ""))
+    dataset = (os.environ.get("KAGGLE_MODEL_DATASET") or DEPLOYMENT.get("KAGGLE_MODEL_DATASET") or
+               os.environ.get("KAGGLE_MODEL_KERNEL") or DEPLOYMENT.get("KAGGLE_MODEL_KERNEL", ""))
     parsed = urlsplit(router)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in {None, 443}
             or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+", dataset)):
-        raise SystemExit("Configure the HTTPS Altare origin and private Dataset slug before starting.")
+        raise SystemExit("Configure the HTTPS Altare origin and private Kaggle input slug before starting.")
     from kaggle_secrets import UserSecretsClient
 
     secret = UserSecretsClient().get_secret("GPU_SHARED_SECRET")

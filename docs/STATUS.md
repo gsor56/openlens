@@ -1,5 +1,11 @@
 # OpenLens build status
 
+## Image generation, hosted quota and Kaggle pairing · 2026-12-11 UTC
+
+- Nine targeted hosted probes still returned 404. That does not establish deprecation. The new limit is 40 requests per rolling minute, 250 per rolling day, with visible cancellable waits and no replay after partial output. FLUX 3 remains disabled. A second public endpoint from the FLUX.2 maker returned a decoded 512×512 WebP through the adapter in 8.125 s before deployment.
+- Kaggle returned READY and private for the 18,556,686,304-byte 30B Dataset. A separate private preflight returned PONG on two 15,360 MiB Tesla T4s using the verified import output: 74.467 s to first text cold, 74.513 s total. This was not a public router turn. The router pairing key passed read-back; the production notebook still needs permission to read the corresponding Kaggle Secret.
+- Altare accepted the restart at 08:19:05 UTC. Six runtime files matched by read-back; Fast and Pages CORS passed at 08:19:18 UTC. The 100-test Python run passed with one skip; 30 browser interaction and nine capture checks passed (fixtures). No packages or weights were installed on the operator’s machine.
+
 ## Hosted routing, model showcase and privacy · 2026-12-11 UTC
 
 - The composer now says **Third-party models** and links to `/third-party-models/` for usage, data-sharing, retention, quotas and licensing. What’s New uses captured maker marks, auto-rotation, desktop drag, touch swipe, keyboard navigation, and one-time logo effects. Qwen3 30B remains pending; no Kaggle setup or weights were changed.

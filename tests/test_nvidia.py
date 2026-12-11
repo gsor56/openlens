@@ -1,7 +1,8 @@
+import asyncio
 import json
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 import httpx
@@ -29,7 +30,7 @@ class NvidiaRoutes(unittest.TestCase):
         unconfigured = nvidia.NvidiaModels(key="")
         views = {row["id"]: row for row in unconfigured.views()}
         self.assertEqual(views[nvidia.PREFIX + CHAT]["status"], "setup")
-        self.assertTrue(all(not row["ready"] for row in views.values()))
+        self.assertTrue(all(not row["ready"] for row in views.values() if row.get("transport") != "maker_image"))
         routes = nvidia.NvidiaModels(key=KEY)
         live = {row["id"]: row for row in routes.views()}
         intermittent = "nvidia:z-ai/glm-5.3-flash"
@@ -53,9 +54,10 @@ class NvidiaRoutes(unittest.TestCase):
             routes.reserve(CHAT)
         self.assertEqual(error.exception.status_code, 429)
         state = lambda model: next(row["status"] for row in routes.views() if row["id"] == nvidia.PREFIX + model)
-        self.assertEqual(state(CHAT), "busy")
-        now[0] += 60
         self.assertEqual(state(CHAT), "working")
+        self.assertFalse(routes.quota())
+        now[0] += 60
+        self.assertTrue(routes.quota())
         routes.rejected(CHAT, 404)
         self.assertEqual(state(CHAT), "unavailable")
         routes.rejected(CHAT, 410)
@@ -78,6 +80,58 @@ class NvidiaRoutes(unittest.TestCase):
 
 
 class NvidiaStream(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelling_during_rate_window_does_not_spend_an_attempt(self):
+        models = nvidia.NvidiaModels(key=KEY, clock=lambda: 100.0)
+        models.per_minute = 1
+        models.reserve(CHAT)
+        waiting = asyncio.Event()
+
+        async def on_wait(seconds):
+            self.assertEqual(seconds, 60)
+            waiting.set()
+
+        task = asyncio.create_task(models.admit(CHAT, on_wait=on_wait))
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(len(models.day), 1)
+
+    async def test_provider_429_waits_then_retries_before_streaming(self):
+        now = [100.0]
+        models = nvidia.NvidiaModels(key=KEY, clock=lambda: now[0])
+        attempts = []
+
+        async def sleep(seconds):
+            now[0] += seconds
+
+        def hosted(request):
+            attempts.append(now[0])
+            if len(attempts) == 1:
+                return httpx.Response(429, headers={"retry-after": "2"})
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"PONG"}}]}\n\ndata: [DONE]\n\n')
+
+        job = object()
+        progress = AsyncMock()
+        with patch.object(server, "nvidia_models", models), patch.object(server, "provider_wait_status", progress), \
+             patch.object(nvidia.asyncio, "sleep", sleep):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(hosted)) as client:
+                result = [part async for part in server.model_completion(client, [{"role": "user", "content": "Ping"}],
+                          "", upstream=models.route(nvidia.PREFIX + CHAT), provider_job=job,
+                          provider_timeout=1, thought_tokens=0, answer_tokens=48, temperature=.2)]
+        self.assertEqual(result, [("content", "PONG")])
+        self.assertEqual(attempts, [100.0, 102.0])
+        self.assertEqual([call.args for call in progress.await_args_list], [(job, 2), (job, 0)])
+
+    async def test_retry_after_beyond_wait_budget_is_not_retried_early(self):
+        models = nvidia.NvidiaModels(key=KEY, clock=lambda: 100.0)
+        models.rejected(CHAT, 429, "180")
+        with self.assertRaises(nvidia.NvidiaError) as raised:
+            await models.admit(CHAT)
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(models.retry_at, 280.0)
+        self.assertFalse(models.day)
+
     async def test_hosted_provider_gets_its_own_bearer_and_streams_answer(self):
         choices = [{"delta": {"reasoning_content": "checking"}},
                    {"delta": {"content": "Bonjour"}}, {"delta": {}, "finish_reason": "stop"}]

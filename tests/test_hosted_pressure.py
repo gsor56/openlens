@@ -1,6 +1,8 @@
 import asyncio
 import base64
 from contextlib import suppress
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -99,10 +101,10 @@ class PressureTests(unittest.IsolatedAsyncioTestCase):
 class ImageTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_accepts_only_an_actual_bounded_success_artifact(self):
         models = nvidia.NvidiaModels(key=KEY, catalog=image_catalog())
-        route = models.route(nvidia.PREFIX + FIRST_IMAGE, capability="image")
+        route = models.route(nvidia.PREFIX + SECOND_IMAGE, capability="image")
 
         def mock(request):
-            self.assertEqual(request.url.path, "/v1/genai/" + FIRST_IMAGE)
+            self.assertEqual(request.url.path, "/v1/genai/" + SECOND_IMAGE)
             self.assertEqual(request.headers["Authorization"], "Bearer " + KEY)
             self.assertNotIn(b"/image", request.content)
             return httpx.Response(200, json={"artifacts": [{"base64": base64.b64encode(PNG).decode(), "finishReason": "SUCCESS"}]})
@@ -113,6 +115,50 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
             images.decode_image(b'{"artifacts":[{"finishReason":"CONTENT_FILTERED"}]}')
         with self.assertRaises(images.ImageError):
             images.decode_image(b'{"artifacts":[{"finishReason":"SUCCESS","base64":"eHh4"}]}')
+
+    async def test_maker_image_uses_only_fixed_origin_and_never_sends_credentials(self):
+        models = nvidia.NvidiaModels(key="")
+        route = models.route(nvidia.PREFIX + FIRST_IMAGE, capability="image")
+        ticket = "a" * 32
+        file = images.MAKER_ORIGIN + "/gradio_api/file=/tmp/gradio/" + "b" * 64 + "/image.webp"
+        webp = (Path(__file__).parent / "fixtures" / "maker-single-frame.webp").read_bytes()
+        returned = [file]
+        fetched = []
+
+        def service(request):
+            self.assertNotIn("Authorization", request.headers)
+            fetched.append(str(request.url))
+            if str(request.url) == images.MAKER_CALL:
+                self.assertEqual(json.loads(request.content)["data"][0], "a yellow boat")
+                return httpx.Response(200, json={"event_id": ticket})
+            if str(request.url) == images.MAKER_CALL + "/" + ticket:
+                body = "event: heartbeat\r\ndata: null\r\n\r\nevent: complete\r\ndata: " + json.dumps([{"url": returned[0]}]) + "\r\n\r\n"
+                return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+            self.assertEqual(str(request.url), file)
+            return httpx.Response(200, content=webp, headers={"content-type":"image/webp"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
+            answer = await images.generate(client, route, "/image a yellow boat")
+            self.assertEqual((answer.data, answer.extension), (webp, "webp"))
+            for invalid in ("https://other.invalid/result.webp", images.MAKER_ORIGIN + "/gradio_api/file=/etc/passwd"):
+                returned[0] = invalid
+                with self.assertRaises(images.ImageError):
+                    await images.generate(client, route, "/image a yellow boat")
+                self.assertNotIn(invalid, fetched)
+
+    async def test_maker_and_chat_budgets_are_independent(self):
+        now = [100.0]
+        models = nvidia.NvidiaModels(key=KEY, clock=lambda: now[0])
+        models.rejected("nvidia/nemotron-3.5-bolt-e4b", 429, "180")
+        await models.admit(FIRST_IMAGE, capability="image")
+        self.assertEqual(len(models.image_day), 1)
+        self.assertFalse(models.day)
+        now[0] += 30
+        await models.admit(FIRST_IMAGE, capability="image")
+        self.assertEqual(models.retry_at, 280.0)
+        models.maker_enabled = False
+        with self.assertRaises(nvidia.NvidiaError):
+            models.route(nvidia.PREFIX + FIRST_IMAGE, capability="image")
 
     async def test_intent_and_explicit_image_preference_with_ephemeral_download(self):
         queue = server.QueueManager()

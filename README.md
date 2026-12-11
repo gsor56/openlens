@@ -62,13 +62,13 @@ Install server dependencies only on the Linux host. The existing Altare target h
 | `OPENLENS_API_SECRET` | Optional dedicated runtime secret for private job routes and manual GPU wake |
 | `UPSTREAM_BASE_URL`, `UPSTREAM_API_KEY`, `UPSTREAM_MODEL` | Optional operator-managed inference for the default route when Kaggle is unavailable; Fast still selects local CPU |
 | `NVIDIA_API_KEY` | Optional server-only NVIDIA Build trial key. On Altare, `scripts/altare_ops.py --env PRIVATE_ENV provision-nvidia` provisions only this key in the runtime secret file. Restart the router to load it. |
-| `NVIDIA_REQUESTS_PER_MINUTE`, `NVIDIA_REQUESTS_PER_DAY` | Shared router limits on NVIDIA requests, defaults 12 per minute and 250 per rolling day. Research can use more than one request. |
+| `NVIDIA_REQUESTS_PER_MINUTE`, `NVIDIA_REQUESTS_PER_DAY` | Shared router limits on NVIDIA requests, defaults 40 per minute and 250 per rolling day. Research shares this budget; chat shows cancellable waits up to 65 seconds. |
 
 Never put credentials in a commit, `config.json`, or frontend assets. Keep Altare/GitHub administrative credentials in the private control workspace. See [infrastructure notes](backend/INFRASTRUCTURE.md) and [the backend contract](docs/BACKEND.md) for further configuration, timeouts, and failure handling.
 
 The Third-party models group shows catalog availability. A 404 means unavailable, not necessarily deprecated. Opt-in **Auto** can use a ready compatible route when the selected one is busy and the router is under load. One coordinator keeps one Fast CPU slot and three hosted slots by default, with one active job per hosted model. Hosted routes receive the prompt and selected context; use Fast CPU with Auto off to keep text inference on the OpenLens server. See [usage and privacy](https://gsor56.github.io/openlens/third-party-models/).
 
-The image path accepts a clear image request or `/image <description>`, but does not send it to a text model. Only routes with verified final image bytes are enabled. The two FLUX routes currently return filtered artifacts, so production image generation remains unavailable.
+The image path accepts a clear image request or `/image <description>`, but does not send it to a text model. Only routes with verified final image bytes are enabled. FLUX.2 Klein uses the maker’s public demo on Hugging Face Spaces. Only the image prompt is sent. Its separate allowance is one request per 30 seconds and 20 per rolling day. Set `ENABLE_MAKER_IMAGES=0` to disable it. FLUX 3 remains unavailable.
 
 ## Verify
 

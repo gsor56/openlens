@@ -22,6 +22,7 @@ from .inference import Upstream
 
 GPU_MODEL = "Qwen3-30B-A3B-abliterated"
 ROOT = Path(__file__).resolve().parents[1] / "kaggle_gpu"
+PAIRING_FILE = ROOT.parent / "runtime" / "secrets" / ".gpu-shared-secret"
 SLUG = re.compile(r"[a-zA-Z0-9_-]{2,64}/[a-zA-Z0-9_-]{2,96}")
 TUNNEL = re.compile(r"https://[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com")
 WAKE_COOLDOWN = 180
@@ -47,12 +48,22 @@ class KaggleConfig:
     dataset: str = ""
     router: str = ""
     auto_wake: bool = True
+    model_kernel: str = ""
 
     @classmethod
     def from_env(cls):
-        return cls(os.getenv("GPU_SHARED_SECRET", ""), os.getenv("KAGGLE_API_TOKEN", ""),
+        secret = os.getenv("GPU_SHARED_SECRET", "")
+        if not secret and os.name == "posix" and PAIRING_FILE.is_file() and not PAIRING_FILE.is_symlink():
+            try:
+                with os.fdopen(os.open(PAIRING_FILE, os.O_RDONLY | os.O_NOFOLLOW), encoding="ascii") as handle:
+                    os.fchmod(handle.fileno(), 0o600)
+                    secret = handle.read(130).strip()
+            except (OSError, UnicodeError):
+                secret = ""
+        return cls(secret, os.getenv("KAGGLE_API_TOKEN", ""),
                    os.getenv("KAGGLE_KERNEL_SLUG", ""), os.getenv("KAGGLE_MODEL_DATASET", ""),
-                   os.getenv("ALTARE_PUBLIC_URL", "").rstrip("/"), os.getenv("KAGGLE_AUTO_WAKE", "1") == "1")
+                   os.getenv("ALTARE_PUBLIC_URL", "").rstrip("/"), os.getenv("KAGGLE_AUTO_WAKE", "1") == "1",
+                   os.getenv("KAGGLE_MODEL_KERNEL", ""))
 
     @property
     def can_register(self):
@@ -60,7 +71,7 @@ class KaggleConfig:
 
     @property
     def can_wake(self):
-        return bool(self.can_register and self.token and SLUG.fullmatch(self.kernel) and SLUG.fullmatch(self.dataset)
+        return bool(self.can_register and self.token and SLUG.fullmatch(self.kernel) and SLUG.fullmatch(self.dataset or self.model_kernel)
                     and https_origin(self.router))
 
     def verify(self, supplied: str):
@@ -69,9 +80,12 @@ class KaggleConfig:
 
 def stage_kernel(config: KaggleConfig, directory: Path) -> None:
     metadata = json.loads((ROOT / "kernel-metadata.json").read_text(encoding="utf-8"))
-    metadata.update(id=config.kernel, dataset_sources=[config.dataset])
+    metadata.update(id=config.kernel, dataset_sources=[config.dataset] if config.dataset else [],
+                    kernel_sources=[config.model_kernel] if config.model_kernel and not config.dataset else [])
     source = (ROOT / "kernel.py").read_text(encoding="utf-8")
     public = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset}
+    if not config.dataset:
+        public["KAGGLE_MODEL_KERNEL"] = config.model_kernel
     if source.count("DEPLOYMENT = {}") != 1:
         raise ValueError("Kernel deployment marker is missing or ambiguous.")
     (directory / "kernel.py").write_text(source.replace("DEPLOYMENT = {}", f"DEPLOYMENT = {public!r}", 1), encoding="utf-8")

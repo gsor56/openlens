@@ -23,7 +23,7 @@ RUNTIME_FILES = (
     "backend/research.py", "backend/inference.py", "backend/model_catalog.py", "backend/model_runtime.py",
     "backend/status.py", "backend/cpu_limit.py", "backend/requirements.txt",
     "backend/tools/python_sandbox.py", "kaggle_gpu/kernel.py", "kaggle_gpu/kernel-metadata.json",
-    "backend/gpu.py", "backend/presence.py", "backend/server.py", "backend/nvidia.py", "backend/nvidia_models.json",
+    "backend/gpu.py", "backend/presence.py", "backend/server.py", "backend/nvidia.py", "backend/nvidia_models.json", "backend/images.py",
 )
 
 
@@ -39,7 +39,7 @@ def config(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", required=True, help="Private control-plane .env; the file itself is never uploaded")
-    parser.add_argument("action", choices=["inspect", "upload", "verify", "logs", "status", "provision-nvidia"])
+    parser.add_argument("action", choices=["inspect", "upload", "verify", "logs", "status", "provision-nvidia", "provision-gpu"])
     parser.add_argument("--name", default="install", choices=["install", "bootstrap", "llama", "api", "tunnel"])
     args = parser.parse_args()
     env = config(args.env)
@@ -90,11 +90,12 @@ def main():
                 if result.get("content") != content:
                     raise SystemExit(f"Read-back mismatch: {name}")
             print(f"Verified {len(wanted)} remote runtime files.")
-    elif args.action == "provision-nvidia":
-        key = env.get("NVIDIA_API_KEY") or next((value for name, value in env.items()
-                                               if name.casefold() == "nvidia_api_key"), "")
-        if not re.fullmatch(r"nvapi-[a-zA-Z0-9_-]{16,500}", key):
-            raise SystemExit("The private .env has no valid NVIDIA_API_KEY.")
+    elif args.action in {"provision-nvidia", "provision-gpu"}:
+        gpu_key = args.action == "provision-gpu"
+        variable = "GPU_SHARED_SECRET" if gpu_key else "NVIDIA_API_KEY"
+        key = next((value for name, value in env.items() if name.casefold() == variable.casefold()), "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}" if gpu_key else r"nvapi-[A-Za-z0-9_-]{16,500}", key):
+            raise SystemExit(f"The private .env has no valid {variable}.")
         path = "/runtime/secrets"
         entries = api(prefix + "/files?" + urllib.parse.urlencode({"path": "/runtime"}))["items"]
         existing = next((entry for entry in entries if entry["name"] == "secrets"), None)
@@ -102,12 +103,23 @@ def main():
             api(prefix + "/files/directories", {"path": "/runtime", "name": "secrets"})
         elif existing.get("isFile") or existing.get("isSymlink"):
             raise SystemExit("Expected /runtime/secrets to be a real directory.")
-        secret_path = path + "/.nvidia-api-key"
+        secret_path = path + ("/.gpu-shared-secret" if gpu_key else "/.nvidia-api-key")
+        if gpu_key:
+            entries = api(prefix + "/files?" + urllib.parse.urlencode({"path": path}))["items"]
+            prior = next((entry for entry in entries if entry["name"] == ".gpu-shared-secret"), None)
+            if prior:
+                if not prior.get("isFile") or prior.get("isSymlink"):
+                    raise SystemExit("Expected the worker pairing key to be a regular file.")
+                contents = api(prefix + "/files/contents?" + urllib.parse.urlencode({"path": secret_path}))
+                if not hmac.compare_digest(contents.get("content", ""), key):
+                    raise SystemExit("A different worker pairing key is already present; not rotating it.")
+                print("Verified existing GPU_SHARED_SECRET on Altare without rotation.")
+                return
         api(prefix + "/files/write", {"path": secret_path, "content": key})
         result = api(prefix + "/files/contents?" + urllib.parse.urlencode({"path": secret_path}))
         if not hmac.compare_digest(result.get("content", ""), key):
-            raise SystemExit("The NVIDIA credential did not match during read-back; its value was withheld.")
-        print("Verified the NVIDIA key file on Altare. Restart separately to enable it.")
+            raise SystemExit(f"{variable} did not match during read-back; its value was withheld.")
+        print(f"Verified {variable} on Altare. Restart separately to enable it.")
     elif args.action == "status":
         result = api(prefix + "/files/contents?path=" + urllib.parse.quote("/runtime/status.json", safe=""))
         print(result["content"])
