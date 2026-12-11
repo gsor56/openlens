@@ -299,7 +299,7 @@
    paused:'You’re in control. Choose a discovered page or file, resume, or write the answer.',reading:'Reading your selection…',
    finishing:'Preparing the answer…',closed:'The agent is writing. The preview remains available.',complete:'Research complete.',
    stopped:'Research stopped.',failed:'Research did not complete.'};
-  $('#research-feedback').textContent=view.error||feedback[state]||'';
+  $('#research-feedback').textContent=view.error||(state==='complete'&&view.limitation)||feedback[state]||'';
   $('#research-pause').hidden=paused||pausePending||state==='reading';$('#research-pause').disabled=!active||state!=='running';
   $('#research-resume').hidden=!(paused||pausePending||state==='reading');$('#research-resume').disabled=!active||!(paused||pausePending||state==='reading');
   $('#research-finish').disabled=!active||!['running','pausing','paused','reading'].includes(state);
@@ -437,6 +437,9 @@
       showRoute(liveRoute,answer.route);
      }
     }else status(event.message);
+    if(researchView&&event.issue==='planner'&&!researchView.limitation)researchView.limitation='Research ended with a limitation: the planner could not complete a step.';
+    if(researchView&&event.issue==='evidence')researchView.limitation=event.message;
+    if(event.phase==='continuation'){logResearch(event.message);recordActivity(answer,'Continuing the answer',event.message);}
     if(event.phase==='agent'||event.phase==='agent_decision'||event.phase==='provider_wait'||event.phase==='provider_resume')logResearch(event.message,event.step);
     if(event.phase==='provider_wait')recordActivity(answer,'Waiting for hosted capacity',event.message);
     if(event.phase==='provider_resume')recordActivity(answer,'Hosted request resumed',event.message);

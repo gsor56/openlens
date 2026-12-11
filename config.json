@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://controller-sao-opinions-acquisition.trycloudflare.com",
+  "endpoint": "https://innovation-small-dat-suzuki.trycloudflare.com",
   "endpoints": [
-    "https://controller-sao-opinions-acquisition.trycloudflare.com"
+    "https://innovation-small-dat-suzuki.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",

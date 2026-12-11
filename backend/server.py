@@ -546,12 +546,19 @@ async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt:
                       **({"read_timeout": provider_timeout} if hosted else {}), **options) if upstream
                       else inference.completion(client, LLAMA_URL, prompt, **options))
             streamed = False
+            visible = False
             try:
                 async with asyncio.timeout(provider_timeout if hosted else None):
                     async with contextlib.aclosing(stream) as chunks:
                         async for kind, content in chunks:
                             streamed = True
+                            visible |= kind == "content" and bool(content)
                             yield kind, content
+            except (inference.TruncatedStream, httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout):
+                if not (hosted and visible and options.get("schema") is None and outcome is not None and not outcome.declined):
+                    raise
+                outcome.reason = "interrupted"
+                return
             except httpx.HTTPStatusError as error:
                 if not hosted:
                     raise
@@ -642,7 +649,7 @@ async def model_completion(client, messages, prompt, *, upstream=None, provider_
                 raise ValueError("Planner did not return a complete decision.")
             return
         fences += answer.count("```")
-        incomplete = outcome.tool_requested or outcome.reason == "length" or (coding and (not answer or intro_only(answer) or fences % 2))
+        incomplete = outcome.tool_requested or outcome.reason in {"length", "interrupted"} or (coding and (not answer or intro_only(answer) or fences % 2))
         if not incomplete:
             if not answer:
                 raise nvidia_models.interrupted(upstream.model)
@@ -653,7 +660,7 @@ async def model_completion(client, messages, prompt, *, upstream=None, provider_
             raise NvidiaError(502, "The hosted response ended before the answer was complete.")
         if isinstance(provider_job, Job):
             await emit(provider_job, "status", phase="continuation", message="Requesting the missing answer from the same model…")
-        split = bool(answer and (outcome.reason == "length" or fences % 2))
+        split = bool(answer and (outcome.reason in {"length", "interrupted"} or fences % 2))
         resume = ("Continue from the exact next character. Do not repeat the prefix, restart the code block, or add an introduction. Finish the open artifact first."
                   if split else "Deliver the actual answer directly in this chat. Do not repeat the introduction, call tools, or promise future work.")
         request_messages = [*messages, *([{"role": "assistant", "content": transcript[-12000:]}] if answer else []),
@@ -957,15 +964,15 @@ async def planned_action(job: Job, run: AgentRun, client: httpx.AsyncClient,
         if asyncio.current_task().cancelling():
             raise
     except (TimeoutError, httpx.TimeoutException):
-        await emit(job, "status", phase="agent", step=step, message="Model decision timed out.")
+        await emit(job, "status", phase="agent", issue="planner", step=step, message="Model decision timed out.")
     except NvidiaError as error:
         if error.status_code == 422:
             raise
-        await emit(job, "status", phase="agent", step=step, message="Hosted planning unavailable; using existing leads.")
+        await emit(job, "status", phase="agent", issue="planner", step=step, message="Hosted planning unavailable; using existing leads.")
     except (ValueError, TypeError, KeyError, IndexError, RuntimeError, httpx.HTTPError) as error:
         if job.upstream and job.upstream.relay and isinstance(error, httpx.RequestError):
             gpu.route_failed(job.upstream)
-        await emit(job, "status", phase="agent", step=step, message="The model did not return a usable action.")
+        await emit(job, "status", phase="agent", issue="planner", step=step, message="The model did not return a usable action.")
     finally:
         run.planner = None
     return None
@@ -1131,6 +1138,7 @@ async def trend_list_answer(job: Job, sources: list[dict]):
 
 
 async def research_excerpt_answer(job: Job, sources: list[dict], *, after_model: bool = False):
+    await emit(job, "status", phase="agent", issue="evidence", message="Showing source excerpts, not a model-cited summary." if sources else "No readable source was verified.")
     if not sources:
         await local_answer(job, f"I couldn't verify this from readable sources as of {utc_date()} UTC.", [])
         return
@@ -1150,10 +1158,12 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     if job.upstream and job.upstream.relay and job.upstream is not gpu.route:
         return await stream_cpu_fallback(job, client, sources, retrieval_attempted, began, agent)
     question = job.payload.messages[-1].content
+    hosted = hosted_route(job.upstream)
+    coding = hosted and coding_request(job.payload.messages)
     rankings = [source for source in sources if source.get("has_list_items")] if not agent and research.TREND_LIST.search(question) else []
     if rankings:
         sources = rankings
-    if agent and not sources and not job.tool_results and (retrieval_attempted or AGENT_URL.search(question) or FRESH_VERSION.search(question)):
+    if agent and not coding and not sources and not job.tool_results and (retrieval_attempted or AGENT_URL.search(question) or FRESH_VERSION.search(question)):
         await research_excerpt_answer(job, sources)
         return
     context = ""
@@ -1161,15 +1171,13 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
         context = f"Current UTC date: {utc_date()}. Preserve exact numbers and say what could not be verified."
         if research.LIST_REQUEST.search(question):
             context += " Give named items, not tracker descriptions. Preserve their scope. If none are verified, say so once."
-        if agent:
+        if agent and not coding:
             context += " In one or two concise paragraphs, cover each requested part with exact names and units."
         if FRESH_VERSION.search(" ".join(question.split())):
             context += " For latest versions, give only the exact version and date stated in the cited excerpt."
     simple = simple_identity(question)
-    hosted = hosted_route(job.upstream)
-    coding = hosted and not agent and coding_request(job.payload.messages)
-    history = [message.model_dump() for message in job.payload.messages[-(1 if agent or simple else 8):]]
-    if hosted and agent and sources:
+    history = [message.model_dump() for message in job.payload.messages[-(1 if (agent or simple) and not coding else 8):]]
+    if hosted and agent and sources and not coding:
         history[-1]["content"] += ("\nWrite the answer now. After each supported point, copy the exact numbered "
                                    "[Source N] marker from its evidence. Do not make another plan.")
     preferred = job.agent.preferred_target if agent and job.agent else ""
@@ -1197,15 +1205,21 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     read_sources = sources
     try:
         timeout = HOSTED_CODE_SEC if coding else 65 if hosted else 45 if job.upstream and job.upstream.relay else None
-        if agent:
+        if agent and not coding:
             timeout = HOSTED_RESEARCH_SEC if hosted else AGENT_FINAL_SEC
         async with asyncio.timeout(timeout + MAX_RATE_WAIT if hosted else timeout):
             messages, selected, prompt = await fit_context(client, history, context, tuple(blocks),
                 budget=prompt_budget, model=job.model, thinking=bool(thought_budget), upstream=job.upstream)
             if coding:
+                qualification = ""
+                if agent and not selected:
+                    await emit(job, "status", phase="agent", issue="evidence", message="No readable source was verified. Continuing with the implementation; external specifications are unverified.")
+                    qualification = " Do not invent specifications. Label illustrative values as such."
+                elif agent:
+                    qualification = " Cite supported external facts outside the code block."
                 messages = [*messages[:-1], {**messages[-1], "content": messages[-1]["content"] +
-                            "\nDeliver the complete runnable implementation first in a fenced code block. For an unspecified demo, build one focused example in under 80 lines (about 1200 tokens), not a showcase with extra features. For a page, use a single complete HTML document unless asked otherwise. No tools are available. Do not stop at a plan."}]
-            if agent and sources and not selected:
+                            "\nDeliver the complete runnable implementation first in a fenced code block. For an unspecified demo, build one focused example in under 80 lines (about 1200 tokens), not a showcase with extra features. For a page, use a single complete HTML document unless asked otherwise. No tools are available. Do not stop at a plan." + qualification}]
+            if agent and sources and not selected and not coding:
                 await research_excerpt_answer(job, sources)
                 return
             sources = selected
@@ -1234,7 +1248,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
                     await emit(job, "token", content=token)
                     emitted = True
     except NvidiaError as error:
-        if not (agent and read_sources and error.status_code in {429, 502, 503}):
+        if coding or not (agent and read_sources and error.status_code in {429, 502, 503}):
             raise
         await emit(job, "status", phase="agent", message="Hosted synthesis unavailable. Showing excerpts from the sources already read.")
         await research_excerpt_answer(job, read_sources, after_model=emitted)
@@ -1262,7 +1276,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     if citations:
         if tail := citations.filter("", final=True):
             await emit(job, "token", content=tail)
-        if agent and read_sources and not citations.cited:
+        if agent and read_sources and not citations.cited and not coding:
             await research_excerpt_answer(job, read_sources, after_model=emitted)
         elif agent:
             await emit(job, "sources", sources=[source_metadata(item) for item in sources if item["index"] in citations.cited])
@@ -1502,6 +1516,9 @@ class QueueManager:
         except (NvidiaError, images.ImageError) as error:
             with contextlib.suppress(TimeoutError):
                 await emit(job, "error", message=str(error))
+        except TimeoutError:
+            with contextlib.suppress(TimeoutError):
+                await emit(job, "error", message="The job reached its time limit. Any partial answer is incomplete.")
         except Exception as error:
             logging.getLogger("uvicorn.error").warning("Job failed: route=%s research=%s type=%s", job.slot, job.payload.research_enabled, type(error).__name__)
             with contextlib.suppress(TimeoutError):

@@ -18,6 +18,31 @@ def completion(delta, finish=None):
 
 
 class HostedCompletions(unittest.IsolatedAsyncioTestCase):
+    async def test_research_implementation_survives_empty_search_and_kimi_disconnect(self):
+        for selection in ("nvidia:moonshotai/kimi-k3.1-pro", "nvidia:minimaxai/minimax-m3.1-flash"):
+            registry = nvidia.NvidiaModels(key="fixture-key")
+            payload = server.EnqueueRequest(messages=[server.Message(role="user", content="Build a complete Three.js page simulating a car")],
+                model=selection, client_id="research-code", use_browser=True, deep_read=True, agent_mode=True)
+            job = server.Job("id", "owner", "ip", payload, upstream=registry.route(selection))
+            prefix = "```html\n<html><script>const wheelSpeed = speed * ra"
+            requests = []
+            def service(request):
+                body = json.loads(request.content)
+                requests.append(body)
+                if len(requests) == 1:
+                    self.assertIn("Do not invent specifications", body["messages"][-1]["content"])
+                    return httpx.Response(200, text="data: " + json.dumps({"choices":[completion({"content":prefix})]}) + "\n\n")
+                self.assertEqual(body["messages"][-2]["content"], prefix)
+                return stream(completion({"content":"tio;</script></html>\n```"}, "stop"))
+            with self.subTest(selection=selection), patch.object(server, "nvidia_models", registry):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
+                    await server.stream_answer(job, client, [], True, server.time.monotonic(), agent=True)
+                events = [job.events.get_nowait() for _ in range(job.events.qsize())]
+                self.assertEqual([event['finish_reason'] for event in events if event.get('phase')=='completion'], ['interrupted','stop'])
+                self.assertTrue(any(event.get('issue')=='evidence' for event in events))
+                self.assertIn('speed * ratio;</script></html>', ''.join(event['content'] for event in events if event['type']=='token'))
+                self.assertEqual(len(registry.minute), 2)
+
     async def test_every_selectable_chat_can_finish_code_after_an_intro(self):
         registry = nvidia.NvidiaModels(key="fixture-key")
         selected = [row for row in registry.views() if row["ready"] and row["capability"] == "chat"]

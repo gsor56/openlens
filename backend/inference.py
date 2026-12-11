@@ -175,6 +175,10 @@ class Finish:
     declined: bool = False
 
 
+class TruncatedStream(RuntimeError):
+    pass
+
+
 async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, messages: list[dict], *,
                               thought_tokens: int, answer_tokens: int, temperature: float, schema: dict | None = None,
                               outcome: Finish | None = None, read_timeout: float | None = None):
@@ -238,7 +242,7 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                 finished = True
                 break
     if not finished:
-        raise RuntimeError("Upstream stream ended without completion")
+        raise TruncatedStream("Upstream stream ended without completion")
     for kind, part in parser.feed("", final=True):
         if kind == "content" or visible_thought:
             yield kind, part
