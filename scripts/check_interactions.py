@@ -373,7 +373,7 @@ async def check_model_switcher(browser, origin):
         await expect(gpu).to_be_focused()
         await expect(gpu).to_have_attribute('aria-checked', 'true')
         await expect(gpu).to_contain_text('Waking')
-        await expect(gpu).to_contain_text('32K')
+        await expect(gpu).to_contain_text('16K')
         await page.keyboard.press('ArrowDown')
         await expect(menu.locator('[data-model=qwen3-30b-a3b]')).to_be_focused()
         await expect(menu.locator('[data-model=qwen3-30b-a3b]')).to_contain_text('Pending')
