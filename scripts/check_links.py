@@ -28,7 +28,7 @@ class Page(HTMLParser):
 
 def main():
     guides = {f'topics/{slug}/' for slug, *_ in TOPICS}
-    routes = {'', 'chat/', 'status/', 'live/', 'architecture/'} | guides
+    routes = {'', 'chat/', 'status/', 'live/', 'architecture/', 'third-party-models/'} | guides
     pages = [path for path in sorted(ROOT.rglob('*.html')) if path.parent in {ROOT, ROOT / 'topics'}
              or path.relative_to(ROOT).as_posix().removesuffix('index.html') in routes]
     errors = []

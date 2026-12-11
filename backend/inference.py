@@ -180,6 +180,8 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
             "max_tokens": max(256, budget) if hosted else budget}
     if not hosted:
         body.update(temperature=options["temperature"], top_p=options["top_p"])
+    if hosted and upstream.model == "moonshotai/kimi-k3.1-pro":
+        body["chat_template_kwargs"] = {"enable_thinking": bool(thought_tokens)}
     if upstream.relay:
         body.update(options, chat_template_kwargs={"enable_thinking": bool(thought_tokens)},
                     max_tokens=(GPU_SERVER_THINK_BUDGET if thought_tokens else 0) + answer_tokens, cache_prompt=True)

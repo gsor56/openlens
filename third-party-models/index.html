@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Third-party models: usage and privacy | OpenLens</title>
+<meta name="description" content="How OpenLens selects third-party models, what data they receive, and how to use Fast CPU instead.">
+<link rel="icon" href="../favicon.svg"><link rel="stylesheet" href="../assets/css/style.css"><link rel="stylesheet" href="../assets/css/topics.css">
+<script src="../assets/js/site.js" defer></script><script src="../assets/js/presence.js" defer></script></head>
+<body data-page="docs"><a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="brand-group"><button class="brand-orbit" id="motion-toggle" aria-label="Switch to dark theme" aria-pressed="false" title="Switch theme">&#9673;</button><a class="brand" href="../">OpenLens</a></div>
+<button class="nav-toggle" aria-label="Open menu" aria-expanded="false">&#9776;</button><nav aria-label="Main"><a href="../chat/">Chat</a><a href="../architecture/">Docs</a><a href="../live/">Live</a><a href="../status/">Status</a></nav></header>
+<main class="wrap topics-main" id="main">
+<p class="topic-breadcrumb"><a href="../architecture/">Architecture Hub</a> / Third-party models</p>
+<header class="guide-header"><span class="eyebrow">OPENLENS / USAGE &amp; PRIVACY</span><h1>Third-party models</h1><p class="topic-lead">Know who can process your turn, how Auto handles busy models, and when to choose Fast CPU.</p></header>
+<div class="guide-layout">
+<nav class="guide-toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#selection">Pick a model</a></li><li><a href="#data">What gets sent</a></li><li><a href="#retention">Retention and deletion</a></li><li><a href="#limits">Access and limits</a></li><li><a href="#images">Image generation</a></li></ol></nav>
+<article class="guide-content">
+<section id="selection"><h2>Pick a model</h2><p>In <a href="../chat/">Chat</a>, open the composer’s model menu. Models under <strong>Third-party models</strong> use external inference services. The maker on the model badge or What’s New banner identifies who made the model, not necessarily who operates the service.</p>
+<p><strong>Auto is off by default.</strong> With Auto on, a busy selection can switch to a compatible model with a free slot in OpenLens during heavier traffic. That can send a turn to an external service even if you selected Fast CPU. OpenLens cannot see an external provider’s queue. The assistant label shows the route that handled the turn.</p>
+<p>To keep text inference on the OpenLens server, select <strong>Fast CPU</strong> and leave <strong>Auto</strong> off. This is server-side inference, not on-device chat. Disable Search and Research if you also want to avoid sending retrieval queries to external services.</p></section>
+<section id="data"><h2>What gets sent</h2><div class="guide-table" tabindex="0" role="region" aria-label="Content sent by feature"><table><thead><tr><th scope="col">Feature</th><th scope="col">What can leave the OpenLens router</th></tr></thead><tbody>
+<tr><th scope="row">Hosted text</th><td>The current prompt, selected recent turns from this conversation, and the instructions needed to generate the reply.</td></tr>
+<tr><th scope="row">Search or Research</th><td>Queries to search services and page URLs to visited sites. If a hosted model is used, it can also receive selected excerpts, steering instructions, or relevant tool output.</td></tr>
+<tr><th scope="row">Hosted image</th><td>The latest image prompt, including any details you type into it. Ordinary image generation does not send the rest of the chat.</td></tr>
+</tbody></table></div><p>The shared model key stays on the router. Opening What’s New or filtering the picker does not send a prompt to a model. If you connect a custom endpoint in Settings, requests follow that endpoint’s terms instead.</p></section>
+<section id="retention"><h2>Retention and deletion</h2><p>OpenLens stores conversation history in your browser and keeps server-side job data temporarily in memory. It has no persistent cross-chat model memory. Clearing your history removes the browser copy; it does not undo a request already sent elsewhere.</p>
+<p>External providers handle their own retention, monitoring, data transfers, and deletion under their applicable terms. OpenLens does not verify a single retention period, training policy, or processing location across all hosted routes. Don’t submit credentials, confidential documents, or personal data you cannot share with an external processor.</p></section>
+<section id="limits"><h2>Access and limits</h2><p>Hosted routes share rate limits and trial quotas. Access, model versions, availability, and supported input types may change. <strong>Working</strong> records a successful test, not an uptime promise. <strong>Intermittent</strong> routes can be selected when ready but are not Auto fallbacks. <strong>API only</strong> and <strong>Specialized</strong> entries do not answer general chat prompts. An <strong>Unavailable</strong> route is not proof that the model was retired.</p>
+<p>Check the model maker’s terms and license before redistribution or production use; OpenLens’s license does not extend to model weights, hosting, or all output uses. Use material you have permission to share and verify important outputs independently.</p></section>
+<section id="images"><h2>Image generation</h2><p>When a working generator is listed, a clear request such as “Generate an image of a glass prism” or <code>/image a glass prism</code> uses an image route even if a text model is selected. Selecting a ready image model directly treats your prompt as an image description. Auto can use another ready image route under load; it does not substitute text for an image.</p>
+<p>Image models can decline requests or return no usable image. The picker does not enable an image route until a real output has been verified. Download generated images you want to keep: the router serves them temporarily, and the browser does not save the image bytes with conversation history.</p></section>
+<p class="guide-related"><a href="../chat/">Open Chat ↗</a> · <a href="../topics/privacy-and-storage/">Browser privacy and storage</a> · <a href="../topics/model-licenses/">Model licenses</a></p>
+</article></div>
+</main></body></html>

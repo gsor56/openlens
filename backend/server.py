@@ -28,15 +28,14 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import inference, research
+from . import images, inference, research
 from .gpu import GPU, GPU_MODEL, KaggleConfig
 from .model_catalog import DEFAULT_MODEL, ModelSpec
 from .model_runtime import ModelRuntime
-from .nvidia import PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels
+from .nvidia import PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit
 from .presence import Presence, PresenceFrame, SESSION_PATTERN, STALE_SEC
 from .tools.python_sandbox import CODE_LIMIT, MAX_RUNS, PythonSandbox
 
@@ -49,6 +48,8 @@ nvidia_models = NvidiaModels()
 python_sandbox = PythonSandbox()
 SERVER_STARTED = time.monotonic()
 MAX_JOBS = min(100, max(1, int(os.getenv("MAX_JOBS", "100"))))
+HOSTED_SLOTS = limit("HOSTED_SLOTS", 3, 4)
+AUTO_LOAD_THRESHOLD = max(2, limit("AUTO_LOAD_THRESHOLD", 3, 10))
 JOB_TTL = min(300, max(15, int(os.getenv("JOB_TTL", "300"))))
 MAX_CONVERSATION_MESSAGES = min(105, max(2, int(os.getenv("MAX_CONVERSATION_MESSAGES", "20"))))
 HEARTBEAT = 3.0
@@ -109,6 +110,7 @@ class EnqueueRequest(BaseModel):
     deep_read: bool = False
     agent_mode: bool = False
     model: str = Field(default="gpu", max_length=128, pattern=r"^(?:fast|gpu|nvidia:[a-z0-9_.-]+/[a-z0-9_.-]+)$")
+    auto_route: bool = False
     use_python: bool = False
     temperature: float = Field(default=0.2, ge=0, le=0.2)
     client_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_.:-]+$")
@@ -252,7 +254,16 @@ class Job:
     agent: AgentRun | None = None
     model: ModelSpec = DEFAULT_MODEL
     upstream: inference.Upstream | None = None
+    image: bool = False
+    auto_routed: bool = False
+    slot: str = ""
     tool_results: list[str] = field(default_factory=list)
+
+    @property
+    def uses_tools(self):
+        payload = self.payload
+        return not self.image and (payload.use_python or payload.research_enabled or
+                                   payload.use_browser and needs_search(payload.messages[-1].content))
 
 
 async def authorize(request: Request):
@@ -1007,8 +1018,7 @@ async def research_excerpt_answer(job: Job, sources: list[dict], *, after_model:
 async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict],
                         retrieval_attempted: bool, began: float, *, agent: bool = False):
     if job.upstream and job.upstream.relay and job.upstream is not gpu.route:
-        job.upstream = None
-        await announce_route(job)
+        return await stream_cpu_fallback(job, client, sources, retrieval_attempted, began, agent)
     question = job.payload.messages[-1].content
     rankings = [source for source in sources if source.get("has_list_items")] if not agent and research.TREND_LIST.search(question) else []
     if rankings:
@@ -1088,10 +1098,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
             if not isinstance(error, (TimeoutError, httpx.TimeoutException)):
                 gpu.route_failed(job.upstream)
             if not emitted and model_runtime.ready:
-                job.upstream = None
-                await announce_route(job)
-                await stream_answer(job, client, read_sources, retrieval_attempted, began, agent=agent)
-                return
+                return await stream_cpu_fallback(job, client, read_sources, retrieval_attempted, began, agent)
         deadline = isinstance(error, (TimeoutError, httpx.TimeoutException))
         if hosted and deadline and not emitted and not agent:
             raise nvidia_models.interrupted(job.upstream.model, deadline=True) from None
@@ -1112,19 +1119,50 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
             await emit(job, "sources", sources=[source_metadata(item) for item in sources if item["index"] in citations.cited])
 
 
+async def stream_cpu_fallback(job, client, sources, retrieval_attempted, began, agent):
+    async with job_lock:
+        job.upstream = None
+        await announce_route(job)
+        await stream_answer(job, client, sources, retrieval_attempted, began, agent=agent)
+
+
+def route_id(upstream: inference.Upstream | None) -> str:
+    if upstream and upstream.service == "nvidia":
+        return NVIDIA_PREFIX + upstream.model
+    return ("gpu" if upstream.relay else "upstream") if upstream else "fast"
+
+
 def served_model(job: Job) -> str:
-    if job.upstream and job.upstream.service == "nvidia":
-        return NVIDIA_PREFIX + job.upstream.model
-    return ("gpu" if job.upstream.relay else "upstream") if job.upstream else "fast"
+    return route_id(job.upstream)
 
 
 async def announce_route(job: Job):
     active = served_model(job)
     state = gpu.status()["state"]
-    fallback = job.payload.model == "gpu" and active != "gpu"
-    model = job.upstream.model if job.upstream else job.model.name
+    fallback = not job.image and not job.auto_routed and job.payload.model == "gpu" and active != "gpu"
+    row = nvidia_models.models.get(job.upstream.model, {}) if job.upstream else {}
+    model = row.get("name", job.upstream.model) if job.upstream else job.model.name
     await emit(job, "status", phase="model_route", model_id=active, model=model, gpu_state=state, fallback=fallback,
-               message=f"Using {model}" + (" while the Kaggle GPU is unavailable." if fallback else "."))
+               auto_routed=job.auto_routed, capability="image" if job.image else "chat", requested_model=job.payload.model,
+               message=f"Using {model}" + (" while the 30B model is unavailable." if fallback else "."))
+
+
+async def generate_image(job: Job, text: str):
+    route = job.upstream
+    nvidia_models.reserve(route.model, capability="image")
+    await emit(job, "status", phase="image", message="Generating an image…")
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(45, connect=6)) as client:
+            image = await images.generate(client, route, text)
+    except httpx.HTTPStatusError as error:
+        response = error.response
+        raise nvidia_models.rejected(route.model, response.status_code, response.headers.get("retry-after", "")) from None
+    except (TimeoutError, httpx.TimeoutException):
+        raise nvidia_models.interrupted(route.model, deadline=True) from None
+    except httpx.RequestError:
+        raise nvidia_models.interrupted(route.model) from None
+    await emit(job, "image", artifact_id=artifacts.put(image), media_type=image.media_type,
+               expires_in_sec=images.ARTIFACT_TTL)
 
 
 async def generate(job: Job, manager: "QueueManager"):
@@ -1132,9 +1170,10 @@ async def generate(job: Job, manager: "QueueManager"):
     sources = []
     began = time.monotonic()
     question = payload.messages[-1].content
-    if job.upstream and job.upstream.relay and job.upstream is not gpu.route:
-        job.upstream = None
     await announce_route(job)
+    if job.image:
+        await generate_image(job, question)
+        return
     retrieval_attempted = payload.use_browser and needs_search(question)
     verify_python = bool(PYTHON_RELEASE_QUESTION.fullmatch(question.strip()))
     broad_trends = bool(research.BROAD_TRENDS.fullmatch(" ".join(question.split())))
@@ -1211,7 +1250,7 @@ class QueueManager:
         self.ready = asyncio.Event()
         self.worker_task = None
         self.reaper_task = None
-        self.active_id = None
+        self.active: dict[str, Job] = {}
         self.average_seconds = 45.0  # initial estimate, updated from measured jobs
         self.salt = secrets.token_bytes(32)
 
@@ -1219,19 +1258,25 @@ class QueueManager:
     def heavy_load(self):
         return len(self.pending) > 5
 
+    @property
+    def active_id(self):
+        return next(iter(self.active), None)
+
     def position(self, job):
-        if job.id == self.active_id:
-            return 0
         try:
             return list(self.pending).index(job.id) + 1
         except ValueError:
             return 0
+
+    def estimated_wait(self, position):
+        return round((position - 1 + bool(self.active)) * self.average_seconds) if position else 0
 
     def remove(self, job):
         if self.jobs.pop(job.id, None) is None:
             return None
         with contextlib.suppress(ValueError):
             self.pending.remove(job.id)
+        self.ready.set()
         if job.events.empty():
             job.events.put_nowait(None)
         if job.task and not job.task.done():
@@ -1239,43 +1284,77 @@ class QueueManager:
             return job.task
         return None
 
+    def free(self, upstream):
+        slot = route_id(upstream)
+        occupied = [job.slot for job in self.active.values()]
+        if slot in occupied:
+            return False
+        return (sum(item != "fast" for item in occupied) < HOSTED_SLOTS if upstream else not job_lock.locked())
+
+    def claim(self, job: Job) -> bool:
+        if job.uses_tools and any(active.uses_tools for active in self.active.values()):
+            return False
+        preferred = (gpu.route or UPSTREAM) if job.payload.model == "gpu" and not job.image else job.upstream
+        if self.free(preferred):
+            job.upstream = preferred
+            return True
+        if not job.payload.auto_route or len(self.pending) + len(self.active) < AUTO_LOAD_THRESHOLD:
+            return False
+        alternatives = nvidia_models.alternatives("image" if job.image else "chat")
+        if not job.image:
+            ready = model_runtime.ready if model_runtime.managed else external_fast_ready
+            alternatives = (*alternatives, *(route for route in (gpu.route, UPSTREAM) if route),
+                            *((None,) if ready else ()))
+        for candidate in alternatives:
+            if self.free(candidate):
+                job.upstream = candidate
+                job.auto_routed = True
+                return True
+        return False
+
+    def finished(self, job: Job):
+        job.state = "done"
+        self.active.pop(job.id, None)
+        self.ready.set()
+
+    async def run_job(self, job: Job):
+        began = time.monotonic()
+        try:
+            async with asyncio.timeout(300):
+                if job.upstream and (not job.upstream.relay or job.upstream is gpu.route):
+                    await generate(job, self)
+                else:
+                    async with job_lock:
+                        job.upstream = None
+                        await generate(job, self)
+            await emit(job, "done")
+            self.average_seconds = 0.8 * self.average_seconds + 0.2 * (time.monotonic() - began)
+        except (NvidiaError, images.ImageError) as error:
+            with contextlib.suppress(TimeoutError):
+                await emit(job, "error", message=str(error))
+        except Exception:
+            with contextlib.suppress(TimeoutError):
+                await emit(job, "error", message="The backend could not complete this request. Check model readiness or try again.")
+
     async def worker(self):
         while True:
             await self.ready.wait()
-            if not self.pending:
-                self.ready.clear()
-                continue
-            job_id = self.pending.popleft()
-            job = self.jobs.get(job_id)
-            if not job:
-                continue
-            self.active_id = job_id
-            job.state = "active"
-            began = time.monotonic()
-            try:
-                async with job_lock:
-                    job.task = asyncio.create_task(generate(job, self))
-                    await asyncio.wait_for(job.task, timeout=300)
-                await emit(job, "done")
-                self.average_seconds = 0.8 * self.average_seconds + 0.2 * (time.monotonic() - began)
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-            except NvidiaError as error:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await emit(job, "error", message=str(error))
-            except Exception:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await emit(job, "error", message="The backend could not complete this request. Check model readiness or try again.")
-            finally:
-                job.state = "done"
-                self.active_id = None
-                if not self.pending:
-                    self.ready.clear()
+            self.ready.clear()
+            for job_id in tuple(self.pending):
+                job = self.jobs[job_id]
+                if not self.claim(job):
+                    continue
+                self.pending.remove(job_id)
+                job.slot = served_model(job)
+                job.state = "active"
+                self.active[job_id] = job
+                job.task = asyncio.create_task(self.run_job(job))
+                job.task.add_done_callback(lambda _, job=job: self.finished(job))
 
     async def reap(self):
         while True:
             await asyncio.sleep(2)
+            artifacts.prune()
             now = time.monotonic()
             for job in list(self.jobs.values()):
                 abandoned = job.delivery == "poll" and not job.poll_inflight and now - job.last_poll > POLL_LEASE_SEC
@@ -1285,6 +1364,7 @@ class QueueManager:
 
 
 manager = QueueManager()
+artifacts = images.ImageStore()
 external_fast_ready = None
 
 
@@ -1324,9 +1404,10 @@ async def lifespan(app):
     try:
         yield
     finally:
+        tasks = [manager.worker_task, manager.reaper_task, *services]
+        tasks.extend(job.task for job in manager.active.values() if job.task)
         for job in list(manager.jobs.values()):
             manager.remove(job)
-        tasks = [manager.worker_task, manager.reaper_task, *services]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1364,7 +1445,7 @@ async def health():
     ready = bool(primary or fast_ready)
     browser_available = os.getenv("BROWSER_AVAILABLE", "unknown")
     return {"status": "ok" if ready else "degraded", "model_ready": ready,
-            "queue_size": len(manager.pending), "active_jobs": int(manager.active_id is not None),
+            "queue_size": len(manager.pending), "active_jobs": len(manager.active),
             "heavy_load": manager.heavy_load,
             "mode": "fast_search" if manager.heavy_load or browser_available == "0" else "full_browser",
             "browser_available": {"1": True, "0": False}.get(browser_available),
@@ -1375,6 +1456,7 @@ async def health():
             "models": [{"id": "gpu", "name": GPU_MODEL, "ready": bool(gpu.route)},
                        {"id": "fast", "name": DEFAULT_MODEL.name, "ready": fast_ready}, *nvidia_models.views()],
             "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
+            "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS},
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}
@@ -1476,12 +1558,22 @@ async def websocket_presence(websocket: WebSocket):
 
 @app.post("/enqueue", dependencies=[Depends(authorize)])
 async def enqueue(payload: EnqueueRequest, request: Request):
+    explicit_image = nvidia_models.capability(payload.model) == "image"
+    image = explicit_image or images.requested(payload.messages[-1].content)
     upstream = (gpu.route or UPSTREAM) if payload.model == "gpu" else None
-    if payload.model.startswith(NVIDIA_PREFIX):
-        try:
+    try:
+        if payload.model.startswith(NVIDIA_PREFIX) and payload.model.removeprefix(NVIDIA_PREFIX) not in nvidia_models.models:
+            raise NvidiaError(422, "Unknown hosted model.")
+        if explicit_image:
+            upstream = nvidia_models.route(payload.model, capability="image")
+        elif image:
+            upstream = next(nvidia_models.alternatives("image"), None)
+            if upstream is None:
+                raise NvidiaError(503, "No image generation model is available right now.")
+        elif payload.model.startswith(NVIDIA_PREFIX):
             upstream = nvidia_models.route(payload.model)
-        except NvidiaError as error:
-            raise HTTPException(error.status_code, str(error)) from None
+    except NvidiaError as error:
+        raise HTTPException(error.status_code, str(error)) from None
     if upstream is None and model_runtime.managed and not model_runtime.ready:
         raise HTTPException(503, model_runtime.error or "Fast CPU is warming up. Try again shortly.")
     # Do not trust arbitrary X-Forwarded-For/CF headers. Configure trusted proxies
@@ -1496,15 +1588,25 @@ async def enqueue(payload: EnqueueRequest, request: Request):
         raise HTTPException(429, "The queue is full. Try again later.")
     if sum(j.ip_hash == ip_hash for j in pending) >= 10:
         raise HTTPException(429, "Too many pending requests from this network.")
-    job = Job(secrets.token_urlsafe(24), owner, ip_hash, payload, model=model_runtime.model, upstream=upstream)
+    job = Job(secrets.token_urlsafe(24), owner, ip_hash, payload, model=model_runtime.model, upstream=upstream, image=image)
     manager.jobs[job.id] = job
     manager.pending.append(job.id)
     position = manager.position(job)
     manager.ready.set()
     return {"job_id": job.id, "status": "queued", "position": position,
-            "estimated_wait_sec": round((position - 1 + int(manager.active_id is not None)) * manager.average_seconds),
-            "heavy_load": manager.heavy_load, "agent_mode": payload.research_enabled, "event_polling": True,
-            "websocket": True, "model_id": served_model(job), "gpu_state": gpu.status()["state"]}
+            "estimated_wait_sec": manager.estimated_wait(position),
+            "heavy_load": manager.heavy_load, "agent_mode": not image and payload.research_enabled, "event_polling": True,
+            "websocket": True, "model_id": served_model(job), "capability": "image" if image else "chat",
+            "gpu_state": gpu.status()["state"]}
+
+
+@app.get("/artifacts/{artifact_id}", dependencies=[Depends(authorize)])
+async def image_artifact(artifact_id: str):
+    image = artifacts.get(artifact_id)
+    if not image:
+        raise HTTPException(404, "Image expired or does not exist.")
+    return Response(image.data, media_type=image.media_type, headers={"Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff", "Content-Disposition": f'inline; filename="openlens.{image.extension}"'})
 
 
 async def next_event(job: Job, queue: QueueManager):
@@ -1518,7 +1620,7 @@ async def next_event(job: Job, queue: QueueManager):
             return None
         position = queue.position(job)
         return {"type": "queue", "position": position,
-                "eta_sec": round(max(0, position - 1 + int(queue.active_id is not None)) * queue.average_seconds),
+                "eta_sec": queue.estimated_wait(position),
                 "heavy_load": queue.heavy_load}
 
 

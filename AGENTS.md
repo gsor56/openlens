@@ -6,7 +6,7 @@ Read README.md and docs/STATUS.md first. Check current live state: the existence
 
 This repository is application source of truth. The user's original Windows control workspace contains private `.env` plus original briefs and a local work log. Application builds and QA live in system TEMP; model weights live only on the remote server. The user explicitly requested local handoff Markdown, so retain those documents. Delete temporary source only after remote code and deployment are verified; otherwise leave a precise recovery path.
 
-GitHub Pages serves the HTML/CSS/JavaScript frontend from directory indexes. `config.json` publishes backend discovery addresses, never credentials. The HTTPS tunnel reaches FastAPI on 8000. A single FIFO worker searches, reads pages over HTTP first, then calls Fast at 127.0.0.1:8080 or the leased Kaggle 30B relay. Browser delivery is WebSocket-first, with SSE and JSON event-window fallbacks. Browser history is localStorage; job and presence state are ephemeral server memory. Do not add persistent cross-chat memory.
+GitHub Pages serves the HTML/CSS/JavaScript frontend from directory indexes. `config.json` publishes discovery addresses, never credentials. The HTTPS tunnel reaches FastAPI on 8000. One coordinator owns the queue, serializes retrieval/tools, and dispatches to the one Fast slot or a small pool of hosted slots. Opt-in Auto only diverts a busy selection under load into a compatible ready slot; do not treat the slots as provider queue telemetry. Browser delivery is WebSocket-first. Browser chat history is localStorage; jobs, temporary image artifacts, and presence are ephemeral. Do not add persistent cross-chat memory.
 
 ## Proven environment facts
 
@@ -16,7 +16,7 @@ The discovered OpenLens server is a Node.js template in Singapore, 4096 MB RAM, 
 
 ## Resource and accuracy rules
 
-- Keep one uvicorn worker and one queue worker. Multiple process-local queues break ordering and duplicate protection.
+- Keep one uvicorn worker and one queue coordinator. Multiple process-local queues break ordering and duplicate protection. Limit hosted jobs per router and per model. Never enable a generator without verified final image bytes.
 - Keep local llama `--parallel 1`, q8_0 caches, 4096 context, and at most two compiler jobs. Fast uses `--load-mode none`. Non-thinking chat stays at <=0.2 temperature; Qwen3 thinking uses 0.6 / 0.95 / 20 / 1.05 (temperature / top-p / top-k / repeat penalty).
 - Prefer one inference slot to preserve a full 4096-token context. The briefs conflict (parallel1 versus2); do not silently halve per-slot context or double RAM to satisfy a number. Record the actual flags.
 - Preserve `asyncio.Semaphore(1)` browser serialization and close Chromium in finally. Queue >5 skips heavy page reads. This is a policy, not a proven 3x throughput improvement.

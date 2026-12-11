@@ -30,6 +30,9 @@
  freshChat.type='button';freshChat.textContent='Start a new conversation';freshChat.addEventListener('click',newChat);
  conversationNotice.append(limitLabel,freshChat);$('#composer').before(conversationNotice);
  const thoughtPanels=new WeakMap(), liveMarkdown=new WeakMap(), activityPanels=new WeakMap();
+ const imageUrls=new Map(), autoOption=$('#auto-option'), autoToggle=$('#auto-toggle');
+ autoToggle.checked=read('auto-route',false)===true;
+ autoToggle.addEventListener('change',()=>write('auto-route',autoToggle.checked));
  if(!Array.isArray(chats))chats=[];if(settings.endpointOverride===undefined){settings.endpointOverride=settings.provider==='openai'||Boolean(settings.endpoint&&!/\.trycloudflare\.com(?:[/:]|$)/i.test(settings.endpoint));}
  let clientId=read('client',null); if(!clientId){clientId=id();write('client',clientId);}
  function toast(text){$('#toast').textContent=text;$('#toast').hidden=false;setTimeout(()=>$('#toast').hidden=true,4000);}
@@ -128,13 +131,30 @@
   editing={chat:activeId,index};$('#edit-notice').hidden=false;$('#prompt').value=message.content;updateComposer();$('#prompt').focus();
  }
  function cancelEdit(clear=true){if(clear&&editing)$('#prompt').value='';editing=null;$('#edit-notice').hidden=true;}
+ function showRoute(node,route){
+  node.hidden=!route;
+  if(route)node.textContent=route.name+(route.auto?' · Auto':route.fallback?' · Fallback':'');
+ }
+ function showImage(article,message){
+  const asset=imageUrls.get(message);
+  if(!asset){
+   const notice=document.createElement('p');notice.className='generated-image-expired';notice.textContent='Image no longer in this session.';article.append(notice);return;
+  }
+  const figure=document.createElement('figure'), image=document.createElement('img'), download=document.createElement('a');
+  figure.className='generated-image';image.src=asset.url;image.alt='Generated image';image.decoding='async';
+  download.href=asset.url;download.download='openlens-image.'+asset.extension;download.textContent='Download image';
+  figure.append(image,download);article.append(figure);
+ }
  function messageElement(message,index){
   const article=document.createElement('article');article.className='message '+message.role;
   if(message.role==='user'){const bubble=document.createElement('div');bubble.className='user-bubble';bubble.textContent=message.content;article.append(bubble,messageActions(message,index));return article;}
   const label=document.createElement('div');label.className='assistant-label';label.innerHTML='<button type="button" class="brandmark assistant-orbit" aria-label="Pulse OpenLens dot"><span class="orbit-core" aria-hidden="true"></span></button> OpenLens ';article.append(label);
+  const route=document.createElement('span');route.className='assistant-route';showRoute(route,message.route);label.append(route);
   const thoughts=thoughtPanels.get(message);if(thoughts)article.append(thoughts.panel);
   const activity=activityPanels.get(message);if(activity)article.append(activity.panel);
-  const content=document.createElement('div');content.className='message-content';richText(content,answerText(message.content));article.append(content);
+  const content=document.createElement('div');content.className='message-content';
+  if(!message.generatedImage)richText(content,answerText(message.content));
+  article.append(content);if(message.generatedImage)showImage(article,message);
   if(message.sources?.length){
    const sources=document.createElement('div');sources.className='sources';
    message.sources.forEach(source=>{
@@ -398,6 +418,7 @@
   const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);
   $('#prompt').value='';$('#prompt').style.height='auto';setBusy(true);save();render(true);
   const liveText=$('#messages .assistant:last-child .message-content');
+  const liveRoute=$('#messages .assistant:last-child .assistant-route');
   let frame=null;
   const paintAnswer=()=>{
    frame=null;
@@ -405,11 +426,16 @@
    if(stickToBottom)scrollDown();
   };
   activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;stopPromise=null;
-  let gotDone=false;status('Connecting to your server…');
+  let gotDone=false, artifactId=null;status('Connecting to your server…');
   const update=event=>{
    if(event.type==='queue'&&event.position>0)queue(event.position,event.eta_sec,event.heavy_load);
    if(event.type==='status'){
-    if(event.phase!=='model_route')status(event.message);
+    if(event.phase==='model_route'){
+     if(typeof event.model==='string'){
+      answer.route={name:event.model.slice(0,160),auto:event.auto_routed===true,fallback:event.fallback===true};
+      showRoute(liveRoute,answer.route);
+     }
+    }else status(event.message);
     if(event.phase==='agent'||event.phase==='agent_decision')logResearch(event.message,event.step);
     if(event.phase!=='model_route'&&/searching|reading |opening |running python|thinking about|scanning sections/i.test(event.message||''))recordActivity(answer,event.message);
    }
@@ -420,6 +446,7 @@
    if(event.type==='workspace'&&event.kind==='python')recordActivity(answer,event.title,event.excerpt||event.text||event.title);
    if(event.type==='thinking')addThinking(answer,event);
    if(event.type==='sources')answer.sources=event.sources||[];
+   if(event.type==='image'&&typeof event.artifact_id==='string'&&/^[a-z0-9_-]{32}$/i.test(event.artifact_id))artifactId=event.artifact_id;
    if(event.type==='token'){
     if(!answer.content){endThinking(answer);status('OpenLens is writing…');}
     answer.content+=event.content||'';
@@ -440,7 +467,7 @@
      if(event.choices?.[0]?.finish_reason)gotDone=true;if(event.error)throw new Error(event.error.message||'Provider error');
     });
    }else{
-    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,model:modelChoice,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
+    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,model:modelChoice,auto_route:!autoOption.hidden&&autoToggle.checked,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
     const ticket=await response.json();if(!ticket.job_id)throw new Error('Backend did not return a job ID.');pendingTicket=ticket.job_id;
     if(stopRequested){await stopTicket();throw new DOMException('Stopped','AbortError');}
     if(agentMode&&typeof ticket.agent_mode!=='boolean'){
@@ -465,6 +492,16 @@
    }
    if(stopRequested)throw new DOMException('Stopped','AbortError');
    if(!gotDone)throw new Error('Connection ended before the response completed.');
+   if(artifactId){
+    status('Loading image…');
+    const response=await request(connection.base+'/artifacts/'+artifactId,{headers:connection.headers,cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+    const blob=await response.blob();
+    if(!['image/png','image/jpeg'].includes(blob.type)||!blob.size||blob.size>2*1024*1024)throw new Error('The router did not return an image.');
+    const extension=blob.type==='image/png'?'png':'jpg';
+    imageUrls.set(answer,{url:URL.createObjectURL(blob),extension});
+    if(imageUrls.size>8){const oldest=imageUrls.keys().next().value;URL.revokeObjectURL(imageUrls.get(oldest).url);imageUrls.delete(oldest);}
+    answer.generatedImage=true;answer.content='Generated an image.';
+   }
    if(!answer.content)answer.error='The model completed without returning text.';
   }catch(error){
    if(stopRequested&&stopPromise)await stopPromise;
@@ -482,7 +519,7 @@
  async function loadDiscovery(refresh=false){discovery=await presence.discover(refresh);}
  async function loadModelCatalog(){
   try{
-   const response=await fetch('../backend/nvidia_models.json?v=2',{signal:AbortSignal.timeout(5000)});
+   const response=await fetch('../backend/nvidia_models.json?v=3',{signal:AbortSignal.timeout(5000)});
    if(!response.ok)return;
    const catalog=await response.json();
    for(const row of catalog.models||[]){
@@ -508,7 +545,7 @@
  }
  function modelState(){return modelConnection===settings&&settings.provider==='openlens'?modelHealth:null;}
  function modelUnavailable(){
-  if(settings.provider==='openlens'&&nvidiaId.test(modelChoice))return nvidiaViews.get(modelChoice)?.ready!==true;
+  if(nvidiaId.test(modelChoice)&&nvidiaViews.get(modelChoice)?.ready)return false;
   const data=modelState(), router=presenceState?.backend===base()&&presenceState.data?.router;
   const ready=router?.model_ready??data?.model_ready, fast=router?.fallback_ready??data?.models?.find(item=>item.id==='fast')?.ready;
   return settings.provider==='openlens'&&(ready===false||modelChoice==='fast'&&fast===false);
@@ -535,10 +572,10 @@
   nvidiaViews=new Map();
   for(const [id,row] of rows){
    const live=reported.get(id);
-   const chatReady=['working','intermittent'].includes(row.status);
-   const status=live?.status||(chatReady?'unverified':row.status);
-   const note=live?.note||(chatReady?'This server has not reported a working NVIDIA route.':row.note);
-   const view={...nvidiaCatalog.get(id),...row,id,status,note,ready:chatReady&&live?.ready===true};
+   const selectable=['working','intermittent'].includes(row.status);
+   const status=live?.status||(selectable?'unverified':row.status);
+   const note=live?.note||(selectable?'This server has not reported a working route.':row.note);
+   const view={...nvidiaCatalog.get(id),...row,id,status,note,ready:selectable&&live?.ready===true};
    nvidiaViews.set(id,view);
    if(!nvidiaOptions.has(id)){
     const option=document.createElement('button'), check=document.createElement('span'), label=document.createElement('span');
@@ -577,12 +614,14 @@
  function renderModelControls(){
   const data=modelState(),gpu=gpuState();
   modelPicker.hidden=settings.provider!=='openlens';
+  autoOption.hidden=modelPicker.hidden||data?.routing?.auto!==true;autoToggle.disabled=busy;
   const gpuStatus=gpu?.state==='live'?'live':gpu?.state==='waking'?'waking':gpu?.state==='sleeping'&&gpu.wake_available?'sleeping':'setup';
   renderNvidiaModels(data,{status:gpuStatus,selectable:!modelPicker.hidden&&!settings.endpointOverride});
   if(modelPicker.hidden){closeModelMenu();$('#gpu-banner').hidden=true;return;}
   const fallback=modelChoice==='gpu'&&gpu&&gpu.state!=='live'&&data?.model_ready!==false;
   const chosen=nvidiaViews.get(modelChoice);
-  const label=fallback?(data?.model_provider==='upstream'?'Upstream':modelLabels.fast):modelLabels[modelChoice]||chosen?.name||'NVIDIA Build';
+  const label=fallback?(data?.model_provider==='upstream'?'Upstream':modelLabels.fast):modelLabels[modelChoice]||chosen?.name||'Third-party model';
+  $('#prompt').placeholder=chosen?.capability==='image'?'Describe your image':'Message OpenLens';
   $('#model-label').textContent=label;
   modelTrigger.setAttribute('aria-label',`Model: ${label}`);
   for(const option of modelOptions){
@@ -640,8 +679,8 @@
  document.addEventListener('openlens:try-model',event=>{
   if(busy)return;
   const model=event.detail.id;
-  if(!selectModel(model))return toast('This model is not available for chat.');
-  const prompt=$('#prompt');if(!prompt.value)prompt.value='Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.';
+  if(!selectModel(model))return toast('This model is not available.');
+  const prompt=$('#prompt');if(!prompt.value)prompt.value=nvidiaViews.get(model)?.capability==='image'?'A glass prism splitting sunlight across a stone desk.':'Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.';
   updateComposer();prompt.focus();
   if(model==='gpu'&&gpuState()?.state==='sleeping'&&gpuState().wake_available){
    presence.wake(settings.apiKey||'',base()).then(()=>checkHealth()).catch(error=>toast(error.message));

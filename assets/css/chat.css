@@ -33,8 +33,8 @@
 .launch-glow{background:radial-gradient(ellipse 42% 42% at 50% 51%,var(--launch-indigo),transparent),radial-gradient(ellipse 33% 37% at 61% 57%,var(--launch-violet),transparent),radial-gradient(ellipse 30% 34% at 38% 39%,var(--launch-cyan),transparent)}
 .ignition .launch-glow{animation:lens-ambient-in .85s ease both,lens-breathe 5.4s .85s ease-in-out infinite alternate}
 .launch-copy{max-width:30rem;padding:1rem .6rem 1.1rem;isolation:isolate}.launch-copy h1{font-size:clamp(1.65rem,4.35vw,3.1rem);line-height:1.04;letter-spacing:-.065em;margin:.4rem 0}.launch-copy p{color:var(--launch-muted);font-size:.89rem;line-height:1.48;margin:.6rem auto .86rem;max-width:27ch}
-.launch-emblem{position:relative;display:inline-grid;place-items:center}.launch-emblem img{display:block;filter:drop-shadow(0 0 16px var(--launch-indigo))}.launch-emblem span{position:absolute;right:-28px;top:7px;color:var(--launch-action-ink);background:var(--launch-action);padding:.24rem .5rem;font-weight:750;letter-spacing:.1em;border-radius:90px;font-size:.64rem}
-.ignition .launch-emblem{animation:lens-birth .78s cubic-bezier(.16,1.32,.32,1) both}.ignition .launch-emblem img{animation:qwen-float 4.2s .82s ease-in-out infinite}.ignition .launch-emblem span{animation:badge-pulse 1.85s .35s ease both}
+.launch-emblem{position:relative;display:inline-grid;place-items:center}.launch-emblem img{display:block;filter:drop-shadow(0 0 16px var(--launch-indigo))}.launch-emblem #launch-badge{position:absolute;right:-28px;top:7px;color:var(--launch-action-ink);background:var(--launch-action);padding:.24rem .5rem;font-weight:750;letter-spacing:.1em;border-radius:90px;font-size:.64rem;pointer-events:none}
+.ignition .launch-emblem{animation:lens-birth .78s cubic-bezier(.16,1.32,.32,1) both}.ignition .launch-emblem img{animation:qwen-float 4.2s .82s ease-in-out infinite}.ignition #launch-badge{animation:badge-pulse 1.85s .35s ease both}
 @keyframes qwen-float{50%{transform:translateY(-4px)}}
 .ignition .launch-copy :is(h1,p,.launch-try){animation:lens-copy .62s .74s ease both}.ignition .launch-copy .launch-try{animation-delay:1.02s}
 .launch-try{padding:.5rem .97rem;color:var(--launch-action-ink);background:var(--launch-action);border:0;border-radius:80px;font-weight:650}.launch-try:hover{background:color-mix(in srgb,var(--launch-action),var(--launch-ray-b) 13%)}
@@ -58,32 +58,40 @@
 @media(max-height:660px){.launch-intro{min-height:13.6rem}.launch-orbit-card:nth-child(5),.launch-orbit-card:nth-child(6){display:none}}
 @media(prefers-reduced-motion:reduce){.launch-intro,.launch-intro *{animation:none!important;transition:none!important}}
 
-.launch-intro{touch-action:pan-y}
-:root .launch-intro[data-brand=nvidia]{
+.launch-intro{touch-action:pan-y;cursor:grab;user-select:none}
+.launch-intro.is-dragging{cursor:grabbing}
+:root .launch-intro[data-brand=hosted]{
  --launch-indigo:color-mix(in srgb,var(--launch-brand) 35%,transparent);
  --launch-violet:color-mix(in srgb,var(--launch-halo) 30%,transparent);
  --launch-cyan:color-mix(in srgb,var(--launch-halo) 20%,transparent);
  --launch-ray-b:var(--launch-brand);--launch-action:color-mix(in srgb,var(--surface) 82%,var(--launch-brand));
  --launch-action-ink:var(--text);
 }
-.launch-intro[data-brand=nvidia] .launch-spark{background:linear-gradient(140deg,var(--launch-halo),var(--launch-brand) 55%,var(--launch-halo))}
+.launch-intro[data-brand=hosted] .launch-spark{background:linear-gradient(140deg,var(--launch-halo),var(--launch-brand) 55%,var(--launch-halo))}
 .launch-intro:focus{outline:none}
-.launch-copy{max-width:min(70%,32rem)}
+.launch-intro:focus-visible .launch-swipe-hint{color:var(--launch-ink);text-decoration:underline;text-underline-offset:.18em}
+.launch-copy{max-width:min(70%,32rem);translate:var(--launch-drag,0px)}
 .launch-copy h1{overflow-wrap:anywhere;font-size:clamp(1.63rem,4.2vw,3.1rem)}
 .launch-copy p{max-width:39ch}
 .launch-mark{width:76px;aspect-ratio:1;display:grid;place-items:center;border-radius:25px;
  background:linear-gradient(140deg,color-mix(in srgb,var(--launch-brand) 75%,#1a1328),color-mix(in srgb,var(--launch-halo) 52%,#201730));
  color:#fff;font-weight:800;font-size:1.76rem;letter-spacing:-.075em;text-shadow:0 1px 3px #0008;box-shadow:0 4px 32px var(--launch-indigo)}
 .ignition .launch-mark{animation:qwen-float 4.2s .82s ease-in-out infinite}
+.launch-logo-button{display:grid;place-items:center;background:transparent;border:0;padding:0;color:inherit;border-radius:18px;cursor:pointer}
+.launch-logo-button:focus-visible{outline:2px solid var(--launch-ray-b);outline-offset:4px}
+.launch-logo-motion{display:grid;place-items:center;transform-style:preserve-3d}
+.launch-emblem #launch-hosted-logo{width:76px;height:76px;border-radius:22px;pointer-events:none}
+.launch-intro[data-egg] .launch-logo-motion{filter:drop-shadow(0 0 13px var(--launch-halo))}
+.launch-intro[data-egg] .launch-ring{opacity:1;box-shadow:0 0 20px var(--launch-halo)}
 .launch-emblem #launch-badge{top:2px;inset-inline-start:calc(100% - 12px);right:auto;white-space:nowrap;letter-spacing:.025em;font-size:.63rem}
 .launch-cta{min-height:2.15rem}
-.launch-controls{display:flex;align-items:center;justify-content:center;gap:.24rem;margin-top:.22rem;color:var(--launch-muted)}
-.launch-controls button,.launch-jump{position:relative;display:grid;place-items:center;height:2rem;min-width:2rem;background:transparent;
- border:0;border-radius:999px;padding:0 .42rem;color:inherit;font-size:1rem;font-weight:650;line-height:1;cursor:pointer}
-.launch-controls button:hover,.launch-jump:hover{background:var(--launch-action);color:var(--launch-action-ink)}
-.launch-jump{display:flex;gap:.24rem;justify-content:center;font-size:.75rem;min-width:4.3rem;font-variant-numeric:tabular-nums}
-.launch-jump select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
-.launch-jump:focus-within,.launch-controls button:focus-visible{outline:2px solid var(--launch-ray-b);outline-offset:2px}
+.launch-swipe-hint{margin:.65rem 0 0;color:var(--launch-muted);font-size:.72rem;letter-spacing:.025em}
+.launch-swipe-hint span{font-size:.9rem;margin-inline-end:.18rem}
+.assistant-route{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:999px;background:var(--chat-soft);color:var(--muted);font-size:.72rem;font-weight:500;padding:.22rem .52rem}
+.generated-image{margin:0;max-width:32rem}
+.generated-image img{display:block;max-width:100%;max-height:28rem;object-fit:contain;border-radius:12px}
+.generated-image a{display:inline-flex;margin-top:.55rem;font-size:.85rem;font-weight:650;color:var(--text)}
+.generated-image-expired{margin:.15rem 0;color:var(--muted);font-size:.85rem}
 .model-trigger{max-width:15rem}
 #model-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-trigger svg{flex:none}
@@ -93,6 +101,8 @@
 .model-list{max-height:min(44dvh,22rem);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .model-group-label,.model-empty{padding:.48rem .65rem;margin:0;color:var(--muted);font-size:.73rem;line-height:1.4}
 .model-group-label{font-weight:700;text-transform:uppercase;letter-spacing:.07em}
+.model-privacy{display:block;margin-top:.22rem;padding:.5rem .65rem;border-top:1px solid var(--chat-edge);color:var(--muted);font-size:.75rem;text-underline-offset:.18em}
+.model-privacy:is(:hover,:focus-visible){color:var(--text);text-decoration:underline}
 .model-option{grid-template-columns:13px minmax(0,1fr) auto;gap:.38rem;padding:.48rem .55rem}
 .model-option span:nth-child(2){overflow-wrap:anywhere}
 .model-option:disabled{opacity:1}
@@ -107,6 +117,6 @@
 :root[data-theme=dark] .model-badge[data-status=deprecated]{background:#4c2d31;color:#ffc2c7}
 @media(max-width:530px){
  .launch-copy{max-width:92%;padding-inline:.78rem}.launch-mark{width:63px;border-radius:20px;font-size:1.4rem}
- .launch-copy p{font-size:.83rem;max-width:34ch}.launch-controls button,.launch-jump{height:2.2rem;min-width:2.2rem}
- .launch-jump{min-width:4.1rem}.model-trigger{max-width:min(10.5rem,43vw)}.model-badge{max-width:4.75rem}
+ .launch-copy p{font-size:.83rem;max-width:34ch}.launch-emblem #launch-hosted-logo{width:62px;height:62px;border-radius:17px}
+ .model-trigger{max-width:min(10.5rem,43vw)}.model-badge{max-width:4.75rem}
 }

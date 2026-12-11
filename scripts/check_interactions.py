@@ -1,5 +1,5 @@
 ﻿"""Frontend navigation/motion QA. Mock API only; no live inference."""
-import asyncio, json
+import asyncio, base64, json
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -464,7 +464,7 @@ async def check_live_and_launch(browser, origin):
         await expect(page.get_by_role('heading', name='Qwen3 30B')).to_be_visible()
         launch = page.locator('#launch-intro')
         emblem = launch.locator('.launch-emblem')
-        logo = emblem.locator('img')
+        logo = emblem.locator('#launch-qwen')
         await expect(logo).to_have_js_property('naturalWidth', 256)
         await expect(emblem).to_have_css('animation-name', 'lens-birth')
         await expect(logo).to_have_css('animation-name', 'qwen-float')
@@ -514,6 +514,10 @@ async def check_nvidia_reviews(browser, origin):
     catalog = json.loads((ROOT/'backend'/'nvidia_models.json').read_text(encoding='utf-8'))['models']
     models = [{**row, 'id': 'nvidia:' + row['id'], 'ready': row['status'] in {'working', 'intermittent'}} for row in catalog]
     models.append({'id': 'nvidia:fixture/discontinued', 'name': 'Fixture model', 'status': 'deprecated', 'ready': False})
+    flux = 'nvidia:black-forest-labs/flux.2-klein-4b'
+    next(row for row in models if row['id']==flux).update(ready=True,status='working')
+    artifact = 'fixtureartifacts' * 2
+    image = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8MEAAAAASUVORK5CYII=')
     requests = []
     context = await browser.new_context(viewport={'width': 1366, 'height': 768}, has_touch=True)
     await context.add_init_script("localStorage.setItem('openlens.consent.v1','qa')")
@@ -526,13 +530,17 @@ async def check_nvidia_reviews(browser, origin):
             return await route.fulfill(status=204, headers=headers)
         if route.request.url.endswith('/health'):
             return await route.fulfill(json={'status': 'ok', 'model_ready': True, 'gpu': {'state': 'sleeping', 'wake_available': False},
-                'models': [{'id': 'fast', 'ready': True}, *models]}, headers=headers)
+                'models': [{'id': 'fast', 'ready': True}, *models], 'routing': {'auto': True}}, headers=headers)
         if route.request.url.endswith('/enqueue'):
             requests.append(route.request.post_data_json)
             return await route.fulfill(json={'job_id': 'nvidia-test', 'position': 0}, headers=headers)
         if route.request.url.endswith('/stream/nvidia-test'):
-            return await route.fulfill(content_type='text/event-stream', headers=headers,
-                body='data: {"type":"token","content":"Hosted answer fixture."}\n\ndata: {"type":"done"}\n\n')
+            is_image = requests[-1]['messages'][-1]['content'].startswith('/image ')
+            frames = [{'type':'status','phase':'model_route','model':'FLUX.2 Klein 4B' if is_image else 'Laguna XS 2.1','auto_routed':not is_image},
+                      {'type':'image','artifact_id':artifact} if is_image else {'type':'token','content':'Hosted answer fixture.'}, {'type':'done'}]
+            return await route.fulfill(content_type='text/event-stream', headers=headers, body=''.join('data: '+json.dumps(frame)+'\n\n' for frame in frames))
+        if route.request.url.endswith('/artifacts/'+artifact):
+            return await route.fulfill(content_type='image/png', headers=headers, body=image)
         await route.fulfill(status=404, headers=headers)
 
     try:
@@ -542,33 +550,52 @@ async def check_nvidia_reviews(browser, origin):
         launch = page.locator('#launch-intro')
         await expect(launch).to_have_attribute('data-slide', 'gpu')
         await expect(page.locator('#launch-badge')).to_have_text('Pending')
-        await expect(page.locator('#launch-jump option')).to_have_count(len(models)+1)
+        await expect(page.locator('#launch-play, #launch-jump')).to_have_count(0)
         await expect(launch).to_have_attribute('data-slide', models[0]['id'], timeout=11000)
-        await page.locator('#launch-play').click()
-        await expect(page.locator('#launch-play')).to_have_attribute('aria-label', 'Start automatic model rotation')
-        await page.locator('#launch-jump').select_option(models[1]['id'])
+        box = await launch.bounding_box()
+        x, y = box['x']+box['width']*.67, box['y']+box['height']*.55
+        await page.mouse.move(x,y)
+        await page.mouse.down()
+        await page.mouse.move(x-155,y,steps=8)
+        await page.mouse.up()
+        await expect(launch).to_have_attribute('data-slide', models[1]['id'])
         await expect(page.locator('#launch-title')).to_have_text(models[1]['name'])
-        await page.wait_for_timeout(750)
+        await launch.press('ArrowRight')
+        await launch.press('ArrowRight')
+        await expect(launch).to_have_attribute('data-slide', models[3]['id'])
+        logo = page.locator('#launch-hosted-logo')
+        await expect(logo).to_have_attribute('src', re.compile(r'/nvidia\.png$'))
+        await page.wait_for_function("document.getElementById('launch-hosted-logo').naturalWidth > 0")
+        await page.wait_for_timeout(330)
+        for repeat in range(4):
+            await page.locator('#launch-logo-button').click()
+        await expect(launch).to_have_attribute('data-egg', 'rise')
+        await page.locator('.launch-logo-motion').evaluate("node=>{const animation=node.getAnimations()[0]; animation.pause(); animation.currentTime=315;}")
+        await page.screenshot(path=str(OUT/'nemotron-egg-desktop.png'))
+        await expect(launch).not_to_have_attribute('data-egg', 'rise',timeout=3000)
+        for repeat in range(4):
+            await page.locator('#launch-logo-button').click()
+        await expect(launch).not_to_have_attribute('data-egg', 'rise')
         await page.screenshot(path=str(OUT/'nvidia-showcase-desktop.png'))
         assert not requests
         await expect(page.locator('#model-label')).to_have_text('Fast CPU')
         await page.set_viewport_size({'width': 390, 'height': 844})
         await page.emulate_media(reduced_motion='reduce')
-        await expect(page.locator('#launch-play')).to_be_hidden()
-        await launch.evaluate('''panel => {
-            for(const [type, x] of [['touchstart', 290], ['touchend', 110]]){
-                const point = new Touch({identifier:1,target:panel,clientX:x,clientY:160});
-                panel.dispatchEvent(new TouchEvent(type,{bubbles:true,touches:type==='touchstart'?[point]:[],changedTouches:[point]}));
-            }
-        }''')
-        await expect(launch).to_have_attribute('data-slide', models[2]['id'])
-        await page.locator('#launch-jump').select_option('nvidia:nvidia/nemotron-3.5-embed-1b')
-        await expect(page.locator('#launch-try')).to_be_hidden()
+        cdp = await context.new_cdp_session(page)
+        box = await launch.bounding_box()
+        x, y = box['x']+box['width']*.74, box['y']+box['height']*.52
+        assert await page.evaluate('([x,y])=>document.elementFromPoint(x,y)?.closest("#launch-intro") !== null', [x,y])
+        await cdp.send('Input.dispatchTouchEvent', {'type':'touchStart','touchPoints':[{'x':x,'y':y,'id':1}]})
+        for shift in (34,72,115):
+            await cdp.send('Input.dispatchTouchEvent', {'type':'touchMove','touchPoints':[{'x':x-shift,'y':y,'id':1}]})
+        await cdp.send('Input.dispatchTouchEvent', {'type':'touchEnd','touchPoints':[]})
+        await expect(launch).to_have_attribute('data-slide', models[4]['id'])
         await page.locator('#launch-dismiss').click()
         await page.locator('#model-preset').click()
         menu = page.get_by_role('menu', name='Available models')
         await expect(menu.locator('[data-model]')).to_have_count(len(models)+2)
-        for query, badge in [('Gemma 3 4B', 'Unavailable'), ('Kimi', 'Unavailable'),
+        await expect(page.get_by_role('link', name=re.compile('Model usage & privacy'))).to_have_attribute('href','../third-party-models/')
+        for query, badge in [('Gemma 3 4B', 'Unavailable'), ('FLUX 3 Image Klein','Unavailable'),
                              ('Nemotron 3.5 Embed 1B', 'Working · API only'), ('Fixture model', 'Deprecated')]:
             await page.locator('#model-search').fill(query)
             row = menu.locator('[data-model]:visible')
@@ -585,15 +612,30 @@ async def check_nvidia_reviews(browser, origin):
         await page.locator('#model-search').press('Enter')
         await expect(page.locator('#model-label')).to_have_text('Nemotron 3.5 Bolt')
         assert not requests
+        auto = page.get_by_role('checkbox', name='Auto', exact=True)
+        await expect(auto).not_to_be_checked()
+        await auto.check()
         await page.locator('#prompt').fill('Say hello.')
         await page.locator('#send-button').click()
         await expect(page.get_by_text('Hosted answer fixture.')).to_be_visible()
-        assert len(requests)==1 and requests[0]['model']=='nvidia:nvidia/nemotron-3.5-bolt-e4b', requests
+        await expect(page.locator('.assistant-route').last).to_have_text('Laguna XS 2.1 · Auto')
+        assert len(requests)==1 and requests[0]['model']=='nvidia:nvidia/nemotron-3.5-bolt-e4b' and requests[0]['auto_route'], requests
+        await page.locator('#prompt').fill('/image a glass prism')
+        await page.locator('#send-button').click()
+        await expect(page.get_by_role('img', name='Generated image')).to_be_visible()
+        await expect(page.get_by_role('link', name='Download image')).to_have_attribute('href', re.compile(r'^blob:'))
+        assert not await page.evaluate("localStorage.getItem('openlens.chats').includes('blob:')")
+        await page.screenshot(path=str(OUT/'generated-image-mobile-fixture.png'))
         await page.locator('#sidebar-toggle').click()
         await page.locator('#launch-replay').click()
         await expect(launch).to_be_visible()
         await page.locator('#launch-dismiss').click()
         await expect(page.get_by_text('Hosted answer fixture.')).to_be_visible()
+        await page.goto(origin + '/third-party-models/')
+        await expect(page.get_by_role('heading', name='Third-party models', exact=True)).to_be_visible()
+        await expect(page.get_by_role('heading', name='Retention and deletion')).to_be_visible()
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.screenshot(path=str(OUT/'model-privacy-mobile.png'),full_page=True)
         assert not errors, errors
     finally:
         await context.close()
@@ -724,7 +766,7 @@ async def main(origin):
   await check_live_and_launch(browser, origin)
   checks += ['live: trusted presence, WebSocket round trip, manual wake and live transition', 'chat: borderless launch, centered dismissal, reduced motion and replay', 'Pages mount: legacy query/hash redirect and clean Hub/topic assets']
   await check_nvidia_reviews(browser, origin)
-  checks += ['NVIDIA: full catalog, working and disabled health states, keyboard filtering and route selection', 'What’s New: branded automatic rotation, mobile swipe, jump, and in-chat replay without spending quota']
+  checks += ['Hosted models: catalog health, keyboard selection, privacy link and opt-in Auto route reporting', 'What’s New: auto-rotation, desktop drag, mobile swipe and one-time logo effect', 'Image fixture: transient rendered image and download without browser history bytes']
   await check_sidebar_and_actions(browser, origin)
   checks += ['chat: persisted desktop sidebar, mobile drawer and focus restore', 'chat: icon actions align below the user bubble']
   assert not errors,errors

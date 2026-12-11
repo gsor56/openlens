@@ -15,6 +15,7 @@ An independent AI workspace with live web research, steerable reads, and browser
 | `/live/` | Estimated active sessions, GPU state, and router connection |
 | `/status/` | Current router health and recorded availability |
 | `/architecture/` | Architecture Hub and index of all 25 guides |
+| `/third-party-models/` | Hosted model usage, Auto routing, data sharing, and privacy |
 | `/topics/<slug>/` | Technical guides listed in [the topic catalog](docs/TOPICS.json) |
 
 Legacy chat, architecture, and topic bookmarks redirect to clean routes, preserving query strings and fragments. Edit the five source files in `docs/guides/` and regenerate with `python scripts/build_topics.py`. `python scripts/check_links.py` verifies routes, assets, and fragments under the Pages project prefix.
@@ -25,7 +26,8 @@ Legacy chat, architecture, and topic bookmarks redirect to clean routes, preserv
 flowchart LR
   B[Browser and localStorage] --> P[GitHub Pages discovery]
   B --> T[Cloudflare HTTPS]
-  T --> A[Altare FastAPI :8000 / single FIFO]
+  T --> A[Altare FastAPI :8000 / one queue coordinator]
+  A --> M[Bounded hosted inference slots]
   A --> R[Public search and HTTP page reads]
   A --> L[Fast CPU llama-server :8080]
   A -. authorized WebSocket .-> K[Private Kaggle 30B on 2 T4s]
@@ -64,7 +66,9 @@ Install server dependencies only on the Linux host. The existing Altare target h
 
 Never put credentials in a commit, `config.json`, or frontend assets. Keep Altare/GitHub administrative credentials in the private control workspace. See [infrastructure notes](backend/INFRASTRUCTURE.md) and [the backend contract](docs/BACKEND.md) for further configuration, timeouts, and failure handling.
 
-The NVIDIA Build group reflects the models listed for this key at the last recorded probe. Only verified chat routes are selectable. API-only or specialized models and failed probes are still listed with distinct badges; a 404 means unavailable, not necessarily deprecated. Selecting a hosted model sends the prompt, recent conversation and any attached Research evidence to NVIDIA for that turn. Keep sensitive work on Fast CPU, and use `OPENLENS_API_SECRET` on a private deployment if access to the shared trial quota must be restricted.
+The Third-party models group shows catalog availability. A 404 means unavailable, not necessarily deprecated. Opt-in **Auto** can use a ready compatible route when the selected one is busy and the router is under load. One coordinator keeps one Fast CPU slot and three hosted slots by default, with one active job per hosted model. Hosted routes receive the prompt and selected context; use Fast CPU with Auto off to keep text inference on the OpenLens server. See [usage and privacy](https://gsor56.github.io/openlens/third-party-models/).
+
+The image path accepts a clear image request or `/image <description>`, but does not send it to a text model. Only routes with verified final image bytes are enabled. The two FLUX routes currently return filtered artifacts, so production image generation remains unavailable.
 
 ## Verify
 

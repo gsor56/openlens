@@ -37,7 +37,7 @@ class NvidiaRoutes(unittest.TestCase):
         self.assertEqual(live[intermittent]["status"], "intermittent")
         self.assertEqual(routes.route(intermittent).model, "z-ai/glm-5.3-flash")
         for selection, code in ((CHAT, 422), (nvidia.PREFIX + EMBED, 503), ("nvidia:unknown/model", 422),
-                                ("nvidia:moonshotai/kimi-k3.1-pro", 503)):
+                                ("nvidia:google/gemma-3-4b-it", 503)):
             with self.assertRaises(nvidia.NvidiaError) as error:
                 routes.route(selection)
             self.assertEqual(error.exception.status_code, code)

@@ -2,59 +2,76 @@
  'use strict';
  const $=selector=>document.querySelector(selector);
  const panel=$('#launch-intro'), welcome=$('#welcome'), messages=$('#messages'), scroll=$('#messages-scroll');
- const controls=$('.launch-controls'), jump=$('#launch-jump'), play=$('#launch-play'), tryButton=$('#launch-try');
- const title=$('#launch-title'), slide=$('#launch-slide'), description=$('#launch-description'), badge=$('#launch-badge');
- const qwenLogo=$('#launch-qwen'), mark=$('#launch-mark'), decorations=[...panel.querySelectorAll('.launch-orbit-card')];
- const motion=matchMedia('(prefers-reduced-motion: reduce)'), seenKey='openlens_seen_30b_intro', rotationMs=6200;
- const vendors={bigcode:'BigCode',fastino:'Fastino',google:'Google',minimaxai:'MiniMax',mistralai:'Mistral AI',moonshotai:'Moonshot AI',
-  nvidia:'NVIDIA','perplexity-ai':'Perplexity',poolside:'Poolside',snowflake:'Snowflake','stepfun-ai':'StepFun',thinkingmachines:'Thinking Machines','z-ai':'Z.ai'};
+ const copy=$('.launch-copy'), slide=$('#launch-slide'), tryButton=$('#launch-try'), badge=$('#launch-badge');
+ const logoButton=$('#launch-logo-button'), logoMotion=$('.launch-logo-motion'), qwenLogo=$('#launch-qwen');
+ const hostedLogo=$('#launch-hosted-logo'), mark=$('#launch-mark'), decorations=[...panel.querySelectorAll('.launch-orbit-card')];
+ const motion=matchMedia('(prefers-reduced-motion: reduce)'), rotationMs=6200;
+ const seenKey='openlens_seen_30b_intro', eggsKey='openlens.launch-eggs.v1';
+ const makers={qwen:['Qwen','prism'],nvidia:['NVIDIA','rise'],'black-forest-labs':['Black Forest Labs','ripple'],
+  bigcode:['BigCode','glitch'],fastino:['Fastino','spring'],google:['Google','orbit'],minimaxai:['MiniMax','fold'],
+  mistralai:['Mistral AI','spark'],moonshotai:['Moonshot AI','orbit'],'perplexity-ai':['Perplexity','prism'],
+  poolside:['Poolside','ripple'],snowflake:['Snowflake','snow'],'stepfun-ai':['StepFun','step'],
+  thinkingmachines:['Thinking Machines','fold'],'z-ai':['Z.ai','glitch']};
  const qwen={id:'gpu',name:'Qwen3 30B',accent:'#7655ef',halo:'#55bbdb'};
- const qwenStates={setup:['Pending','The private dual-T4 Kaggle engine is pending. Fast CPU remains available.'],
-  sleeping:['Sleeping','The private Kaggle engine is asleep. Fast CPU answers until the GPU is ready.'],
-  waking:['Waking…','The private Kaggle worker is starting. Fast CPU answers while it warms up.'],
-  live:['Live','Qwen3 30B is live through the private Kaggle worker on two T4 GPUs.']};
- let seen=false, hiding=null, timer=null, index=0, slides=[qwen], gpu={}, returnScroll=null, swipe=null;
- let manualPause=false, hoverPause=false, focusPause=false, frame=0, offsetX=0, offsetY=0, speedX=0, speedY=0, targetX=0, targetY=0;
- try{seen=localStorage.getItem(seenKey)==='1';}catch{}
+ const qwenStates={setup:['Pending','The dual-T4 engine is pending. Fast CPU remains available.'],
+  sleeping:['Sleeping','The dual-T4 engine is asleep. Fast CPU answers until the GPU is ready.'],
+  waking:['Waking…','The dual-T4 engine is starting. Fast CPU answers while it warms up.'],
+  live:['Live','Qwen3 30B is live on two T4 GPUs.']};
+ let seen=false, hiding=null, timer=null, index=0, slides=[qwen], gpu={}, returnScroll=null, drag=null;
+ let hoverPause=false, focusPause=false, suppressClickUntil=0, tapTime=0, tapCount=0, effectTimer=null, animation=null;
+ let frame=0, offsetX=0, offsetY=0, speedX=0, speedY=0, targetX=0, targetY=0;
+ const eggs=new Set();
+ try{
+  seen=localStorage.getItem(seenKey)==='1';
+  const stored=JSON.parse(localStorage.getItem(eggsKey)||'[]');
+  if(Array.isArray(stored))stored.filter(value=>typeof value==='string').slice(-120).forEach(value=>eggs.add(value));
+ }catch{}
  const empty=()=>$('.chat-main').classList.contains('is-empty');
  const isOpen=()=>!panel.hidden&&!panel.inert;
  const color=(value,fallback)=>/^#[a-f0-9]{6}$/i.test(value)?value:fallback;
+ const current=()=>slides[index]||qwen;
+ const vendor=model=>model.id==='gpu'?'qwen':model.id.split(':').at(-1).split('/')[0];
  function schedule(){
   clearTimeout(timer);
-  play.hidden=motion.matches;
-  play.textContent=manualPause?'▶':'Ⅱ';
-  play.setAttribute('aria-label',manualPause?'Start automatic model rotation':'Pause automatic model rotation');
-  if(isOpen()&&slides.length>1&&!motion.matches&&!manualPause&&!hoverPause&&!focusPause&&!document.hidden&&!$('dialog[open]')){
+  if(isOpen()&&slides.length>1&&!motion.matches&&!hoverPause&&!focusPause&&!drag&&!document.hidden&&!$('dialog[open]')){
    timer=setTimeout(()=>move(1,false),rotationMs);
   }
  }
- function renderSlide(announce,animate){
-  const model=slides[index]||qwen, isQwen=model.id==='gpu';
+ function clearEffect(){
+  clearTimeout(effectTimer);animation?.cancel();animation=null;delete panel.dataset.egg;tapCount=0;
+ }
+ function renderSlide(announce=false){
+  const model=current(), maker=vendor(model), isQwen=maker==='qwen';
+  const [name]=makers[maker]||['Third-party'];
   const [qwenBadge,qwenDescription]=qwenStates[gpu.status]||qwenStates.setup;
-  const status=isQwen?gpu.status||'setup':model.status||'unverified';
-  slide.setAttribute('aria-live',announce?'polite':'off');
-  slide.setAttribute('aria-label',(index+1)+' of '+slides.length);
-  title.textContent=model.name;
-  description.textContent=isQwen?qwenDescription:model.description||model.kind||'NVIDIA Build model';
+  slide.setAttribute('aria-live',announce?'polite':'off');slide.setAttribute('aria-label',(index+1)+' of '+slides.length);
+  $('#launch-title').textContent=model.name;
+  $('#launch-description').textContent=isQwen?qwenDescription:model.description||model.kind||'Third-party model';
   badge.textContent=isQwen?qwenBadge:model.badge||'Not verified';
-  badge.dataset.status=status;
+  badge.dataset.status=isQwen?gpu.status||'setup':model.status||'unverified';
   badge.title=isQwen?qwenDescription:model.note||'';
-  panel.dataset.slide=model.id;panel.dataset.brand=isQwen?'qwen':'nvidia';
+  panel.dataset.slide=model.id;panel.dataset.brand=isQwen?'qwen':'hosted';
   panel.style.setProperty('--launch-brand',color(model.accent,qwen.accent));
   panel.style.setProperty('--launch-halo',color(model.halo,qwen.halo));
-  qwenLogo.hidden=!isQwen;mark.hidden=isQwen;mark.textContent=isQwen?'':model.mark||model.name.slice(0,2);
-  const chips=isQwen?['Qwen3 30B-A3B','2× T4 · 32 GB VRAM','Private Kaggle worker',qwenBadge]:
-   [vendors[model.id.slice(7).split('/')[0]]||'NVIDIA Build',model.kind,'NVIDIA Build · Trial',model.ready?'Streamed text verified':model.badge];
+  logoButton.setAttribute('aria-label',`${name} logo`);
+  const src=isQwen||!Object.hasOwn(makers,maker)?'':`../assets/model-marks/${maker}.png`;
+  if(src&&hostedLogo.getAttribute('src')!==src)hostedLogo.src=src;
+  qwenLogo.hidden=!isQwen;hostedLogo.hidden=!src||hostedLogo.complete&&!hostedLogo.naturalWidth;
+  mark.hidden=isQwen||!hostedLogo.hidden;mark.textContent=model.mark||name.slice(0,2);
+  const chips=isQwen?['Qwen3 30B-A3B','2× T4 · 32 GB VRAM','Dedicated GPU',qwenBadge]:
+   [name,model.kind,'Third-party model',model.ready?'Available in OpenLens':model.badge];
   decorations.forEach((element,position)=>{element.textContent=chips[position]||'';});
   tryButton.hidden=isQwen?!(gpu.selectable&&['live','sleeping'].includes(gpu.status)):!model.ready;
   $('#launch-try-label').textContent=isQwen?'Try 30B':'Use this model';
-  controls.hidden=slides.length<2;jump.value=model.id;$('#launch-position').textContent=(index+1)+' / '+slides.length;
-  if(animate&&!motion.matches&&isOpen()){
-   slide.animate([{opacity:.15,transform:'translateX(12px)'},{opacity:1,transform:'translateX(0)'}],{duration:250,easing:'ease-out'});
-  }
+  $('#launch-swipe').hidden=slides.length<2;
  }
+ hostedLogo.addEventListener('error',()=>{hostedLogo.hidden=true;if(vendor(current())!=='qwen')mark.hidden=false;});
+ hostedLogo.addEventListener('load',()=>{if(vendor(current())!=='qwen'){hostedLogo.hidden=false;mark.hidden=true;}});
  function move(delta,announce=true){
-  index=(index+delta+slides.length)%slides.length;renderSlide(announce,true);schedule();
+  if(slides.length<2)return;
+  clearEffect();index=(index+delta+slides.length)%slides.length;renderSlide(announce);
+  if(!motion.matches&&isOpen())copy.animate([{opacity:.32,translate:`${Math.sign(delta)*26}px`},{opacity:1,translate:'0px'}],{duration:260,easing:'ease-out'});
+  schedule();
  }
  function step(){
   speedX=(speedX+(targetX-offsetX)*.085)*.76;speedY=(speedY+(targetY-offsetY)*.085)*.76;
@@ -63,41 +80,83 @@
   frame=Math.abs(targetX-offsetX)+Math.abs(targetY-offsetY)+Math.abs(speedX)+Math.abs(speedY)>.08?requestAnimationFrame(step):0;
  }
  function aim(horizontal,vertical){if(motion.matches||!isOpen())return;targetX=horizontal;targetY=vertical;if(!frame)frame=requestAnimationFrame(step);}
+ function reveal(){
+  const model=current(), id=model.id, now=performance.now();
+  if(eggs.has(id))return;
+  tapCount=now-tapTime<950?tapCount+1:1;tapTime=now;
+  if(tapCount<4){schedule();return;}
+  eggs.add(id);try{localStorage.setItem(eggsKey,JSON.stringify([...eggs].slice(-120)));}catch{}
+  const effect=makers[vendor(model)]?.[1]||'spring';
+  const seed=[...id].reduce((total,letter)=>total+letter.charCodeAt(0),0);
+  const height=34+(seed%17), angle=9+(seed%15), direction=seed%2?1:-1;
+  const transforms={rise:[`perspective(440px) translateY(-${height}px) rotateY(${direction*280}deg) rotateZ(${angle}deg) scale(1.17)`,
+    `perspective(440px) translateY(-18px) rotateY(${direction*540}deg) rotateZ(-${angle}deg)`,
+    `perspective(440px) rotateY(${direction*720}deg)`],
+   prism:[`translateY(-18px) rotate(${direction*angle}deg) scale(1.34)`,`rotate(${-direction*angle}deg) scale(1.15)`],
+   ripple:['scaleX(1.33) scaleY(.74)','scaleX(.82) scaleY(1.25)','scale(1.09)'],
+   glitch:[`translateX(${direction*19}px) skewX(${angle}deg)`,`translateX(${-direction*23}px) skewX(-${angle}deg)`,'translateX(8px) skewX(11deg)'],
+   spring:[`translateY(-${height}px) scaleY(1.17)`,'translateY(4px) scaleY(.78)','translateY(-15px)'],
+   orbit:[`translate(${direction*27}px,-${height}px) rotate(${direction*85}deg)`,`translate(${-direction*31}px,-26px) rotate(${direction*220}deg)`,`rotate(${direction*360}deg)`],
+   fold:[`perspective(340px) rotateX(${direction*130}deg) translateZ(20px)`,`perspective(340px) rotateX(${direction*260}deg)`,`rotateX(${direction*360}deg)`],
+   spark:['scale(.78)',`translateY(-${height}px) rotate(${angle}deg) scale(1.28)`,'scale(1.06)'],
+   snow:[`translate(${-direction*24}px,-${height}px) rotate(${direction*130}deg)`,`translate(${direction*20}px,-16px) rotate(${direction*248}deg)`,`rotate(${direction*360}deg)`],
+   step:[`translate(${direction*13}px,-17px)`,`translate(${direction*25}px,-34px)`,`translate(${-direction*16}px,-14px)`]};
+  panel.dataset.egg=effect;
+  if(!motion.matches)animation=logoMotion.animate(['none',...transforms[effect],'none'].map(transform=>({transform})),
+   {duration:effect==='rise'?1550:1100,easing:effect==='step'?'steps(6,end)':'ease-in-out'});
+  effectTimer=setTimeout(clearEffect,1650);schedule();
+ }
+ panel.addEventListener('click',event=>{
+  if(performance.now()<suppressClickUntil||event.target.closest('#launch-try,#launch-dismiss'))return;
+  reveal();
+ });
+ panel.addEventListener('pointerdown',event=>{
+  if(!event.isPrimary||event.button!==0||event.target.closest('#launch-try,#launch-dismiss'))return;
+  drag={id:event.pointerId,x:event.clientX,y:event.clientY,moving:false};schedule();
+ });
  panel.addEventListener('pointermove',event=>{
+  if(drag?.id===event.pointerId){
+   const x=event.clientX-drag.x, y=event.clientY-drag.y;
+   if(!drag.moving&&Math.abs(x)>8&&Math.abs(x)>Math.abs(y)*1.25){
+    drag.moving=true;if(event.pointerType==='mouse')panel.setPointerCapture(event.pointerId);
+   }
+   if(drag.moving){panel.classList.add('is-dragging');panel.style.setProperty('--launch-drag',`${Math.max(-110,Math.min(110,x*.57))}px`);return;}
+  }
   if(event.pointerType!=='mouse')return;
   const bounds=panel.getBoundingClientRect();aim(((event.clientX-bounds.left)/bounds.width-.5)*16,((event.clientY-bounds.top)/bounds.height-.5)*11);
  },{passive:true});
+ function endDrag(event){
+  if(drag?.id!==event.pointerId)return;
+  const distance=event.clientX-drag.x, moved=drag.moving;drag=null;
+  panel.classList.remove('is-dragging');panel.style.removeProperty('--launch-drag');
+  if(moved)suppressClickUntil=performance.now()+280;
+  if(moved&&event.type==='pointerup'&&Math.abs(distance)>=42)move(distance<0?1:-1);
+  schedule();
+ }
+ panel.addEventListener('pointerup',endDrag);panel.addEventListener('pointercancel',endDrag);
+ panel.addEventListener('lostpointercapture',event=>{if(event.target===panel)endDrag(event);});
  panel.addEventListener('pointerenter',event=>{if(event.pointerType==='mouse'){hoverPause=true;schedule();}});
- panel.addEventListener('pointerleave',()=>{hoverPause=false;aim(0,0);schedule();});
- panel.addEventListener('focusin',event=>{focusPause=event.target!==panel;schedule();});
+ panel.addEventListener('pointerleave',event=>{
+  if(event.pointerType==='mouse'&&drag&&!drag.moving)drag=null;
+  hoverPause=false;aim(0,0);schedule();
+ });
+ panel.addEventListener('focusin',event=>{focusPause=event.target!==panel||panel.matches(':focus-visible');schedule();});
  panel.addEventListener('focusout',event=>{if(!panel.contains(event.relatedTarget)){focusPause=false;schedule();}});
- panel.addEventListener('touchstart',event=>{
-  const touch=event.touches[0];swipe=event.touches.length===1&&!event.target.closest('button,select')?{left:touch.clientX,top:touch.clientY}:null;
- },{passive:true});
- panel.addEventListener('touchend',event=>{
-  if(!swipe)return;
-  const touch=event.changedTouches[0], horizontal=touch.clientX-swipe.left, vertical=touch.clientY-swipe.top;
-  swipe=null;if(Math.abs(horizontal)>44&&Math.abs(horizontal)>Math.abs(vertical)*1.4)move(horizontal<0?1:-1);
- },{passive:true});
- panel.addEventListener('touchcancel',()=>{swipe=null;},{passive:true});
- motion.addEventListener('change',()=>{cancelAnimationFrame(frame);frame=0;panel.style.removeProperty('--parallax-x');panel.style.removeProperty('--parallax-y');schedule();});
+ motion.addEventListener('change',()=>{clearEffect();cancelAnimationFrame(frame);frame=0;panel.style.removeProperty('--parallax-x');panel.style.removeProperty('--parallax-y');schedule();});
  document.addEventListener('visibilitychange',schedule);
  document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('close',schedule));
  document.addEventListener('openlens:models',event=>{
-  const previous=slides[index]?.id;
+  const previous=current().id, count=slides.length;
   gpu=event.detail.gpu;slides=[qwen,...event.detail.models];
   index=Math.max(0,slides.findIndex(model=>model.id===previous));
-  if([...jump.options].map(option=>option.value).join()!==slides.map(model=>model.id).join()){
-   jump.replaceChildren(...slides.map(model=>new Option(model.name,model.id)));
-   schedule();
-  }
-  renderSlide(false,false);
+  if(current().id!==previous)clearEffect();
+  renderSlide();if(count!==slides.length)schedule();
  });
  function show(focus=false){
-  clearTimeout(hiding);panel.classList.remove('leaving','ignition');
+  clearTimeout(hiding);clearEffect();panel.classList.remove('leaving','ignition');
   if(!empty()&&returnScroll===null)returnScroll=scroll.scrollTop;
   panel.hidden=false;panel.inert=false;welcome.hidden=true;messages.hidden=true;
-  index=0;hoverPause=false;focusPause=false;renderSlide(false,false);
+  index=0;hoverPause=false;focusPause=false;renderSlide();
   if(!motion.matches)requestAnimationFrame(()=>{if(isOpen())panel.classList.add('ignition');});
   if(focus)panel.focus({preventScroll:true});
   seen=true;try{localStorage.setItem(seenKey,'1');}catch{}
@@ -107,7 +166,7 @@
   welcome.hidden=!isEmpty;messages.hidden=false;
   if(!restore)returnScroll=null;
   if(!isOpen())return;
-  panel.inert=true;panel.classList.add('leaving');schedule();
+  clearEffect();panel.inert=true;panel.classList.add('leaving');schedule();
   const close=()=>{panel.hidden=true;panel.classList.remove('ignition','leaving');if(returnScroll!==null)scroll.scrollTop=returnScroll;returnScroll=null;};
   if(motion.matches)close();else hiding=setTimeout(close,220);
  }
@@ -121,18 +180,12 @@
  $('#launch-replay').addEventListener('click',()=>{
   document.dispatchEvent(new CustomEvent('openlens:launch-replay'));show(true);
  });
- $('#launch-prev').addEventListener('click',()=>move(-1));
- $('#launch-next').addEventListener('click',()=>move(1));
- jump.addEventListener('change',()=>{index=Math.max(0,slides.findIndex(model=>model.id===jump.value));renderSlide(true,true);schedule();});
- play.addEventListener('click',()=>{manualPause=!manualPause;hoverPause=false;focusPause=false;schedule();});
  panel.addEventListener('keydown',event=>{
   if(event.key==='Escape'){event.preventDefault();dismiss();}
-  if(event.target!==jump&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();move(event.key==='ArrowLeft'?-1:1);}
+  if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();move(event.key==='ArrowLeft'?-1:1);}
  });
  tryButton.addEventListener('click',()=>{
-  const id=slides[index].id;
-  document.dispatchEvent(new CustomEvent('openlens:try-model',{detail:{id}}));
-  hide(empty(),true);
+  document.dispatchEvent(new CustomEvent('openlens:try-model',{detail:{id:current().id}}));hide(empty(),true);
  });
  if(!seen&&empty())show();
 })();

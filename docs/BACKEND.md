@@ -1,13 +1,14 @@
 # OpenLens backend contract
 
-GitHub Pages uses public discovery to reach a single FastAPI process on Altare. One FIFO owns inference and retrieval. Requests, leases, presence and event buffers are in RAM; restarting discards them. No server-side conversation database or persistent cross-chat memory exists. Do not log job URLs or secrets.
+GitHub Pages uses public discovery to reach a single FastAPI process on Altare. A single queue coordinator dispatches runnable jobs in queue order, with one Fast slot, a bounded hosted pool, and serialized retrieval and tool use. Requests, leases, presence and event buffers are in RAM; restarting discards them. No server-side conversation database or persistent cross-chat memory exists. Do not log job URLs or secrets.
 
 ## Readiness and Routing
 
-- `GET /health` is public. HTTP 200 means the router answered; check `status` and `model_ready` separately. `model_id` describes the current default route (`gpu`, `upstream`, or `fast`), `default_model` is `gpu`, and `models` reports explicit readiness. Each NVIDIA entry adds `status`, `kind`, and a sanitized `note`; `nvidia.checked_on` is the date of the catalog probe, not a continuous provider heartbeat. `python_tool` is true only after Linux isolation passes its startup probe.
+- `GET /health` is public. HTTP 200 means the router answered; check `status` and `model_ready` separately. `model_id` describes the current default route (`gpu`, `upstream`, or `fast`), `default_model` is `gpu`, and `models` reports explicit readiness and capability. `nvidia.checked_on` dates the catalog probe, not a continuous heartbeat. `routing` gives the Auto load threshold and hosted slot cap. `python_tool` requires the Linux isolation probe to pass.
 
-To select NVIDIA Build, send `model: "nvidia:nvidia/nemotron-3.5-bolt-e4b"` (replace the vendor/model id with a ready entry in `models`). Unknown ids are rejected; specialized and unavailable entries cannot be enqueued. An explicit NVIDIA request never silently switches to Fast CPU. A provider 429 cools down the shared routes, an observed 404 is unavailable, and a 410 is reported as deprecated. The NVIDIA key and raw provider errors stay on the router.
-- `POST /enqueue` accepts `model: "gpu" | "fast"` (default `gpu`). `gpu` uses the registered 30B lease, then the optional operator upstream, then local Fast. `fast` always selects resident Qwen3 1.7B. A lost GPU can retry locally before any answer token, not after output has begun. There is no 4B switch route.
+To select a hosted model, send its ready `models[].id`, e.g. `model: "nvidia:nvidia/nemotron-3.5-bolt-e4b"`. Unknown ids are rejected; specialized and unavailable entries cannot be enqueued as chat. A provider 429 cools down shared routes; 404 does not mean deprecated. The token and raw provider errors stay on the router.
+- `POST /enqueue` accepts `gpu` (default) and `fast` in addition to the catalog. `gpu` uses the registered 30B lease, operator upstream, or Fast; a lost GPU can retry locally only before answer output begins. There is no 4B switch route.
+- `auto_route: true` opts into compatible fallback when the selected route is busy and the count of active plus queued jobs reaches `AUTO_LOAD_THRESHOLD` (default `3`, range `2–10`). `HOSTED_SLOTS` defaults to `3` (range `1–4`), also limited to one job per model. This measures OpenLens slots, not provider queues. The ticket's `model_id` is the initial route; the definitive `status` frame with `phase: "model_route"` names the active model and gives `auto_routed`, `requested_model` and `capability`.
 - `POST /enqueue` and ticket/job routes accept an optional bearer secret (`API_SECRET` or `OPENLENS_API_SECRET`). The WebSocket authenticates in its first frame, not in the URL. CORS advertises `max_age=86400`; `CORS_ORIGINS` (or `ALLOWED_ORIGINS`) lists exact origins. Neither origin checks nor public presence prove user identity.
 
 ```json
@@ -33,6 +34,10 @@ Use `/ws/{job_id}` first. Send `{"type":"auth","key":""}`, wait for `{"type":"re
 ```
 
 `workspace` events advertise inspected sources and discovered targets. `POST /jobs/{job_id}/control` accepts `pause`, `read` (with `target`), `steer` (with `instruction`), `resume`, or `finish`. Reads and steering are accepted while paused; the current bounded tool or model step reaches a safe boundary first. Source events may include scoped file paths and line ranges instead of URLs. Synthesis can preserve partial output or provide explicitly labeled evidence if generation times out.
+
+## Image Outputs
+
+A clear image request such as `/image a prism` or an explicit image model runs only a verified image route. If none is ready the router returns HTTP 503 instead of synthesizing text. Image generation sends only the latest prompt and does not enable Research or Python for that job. Auto switches only between compatible routes. Success emits `{"type":"image","artifact_id":"opaque-id","media_type":"image/png","expires_in_sec":300}` followed by `done`. Fetch the image from `/artifacts/{artifact_id}` using the same bearer configuration. PNG/JPEG artifacts are capped at 2 MiB each, with a 16 MiB store, a five-minute TTL, and `Cache-Control: no-store`. There is no persistent image database.
 
 ## Retrieval and Python
 
