@@ -81,6 +81,7 @@
 .launch-logo-button:focus-visible{outline:2px solid var(--launch-ray-b);outline-offset:4px}
 .launch-logo-motion{display:grid;place-items:center;transform-style:preserve-3d}
 .launch-emblem #launch-hosted-logo{width:76px;height:76px;border-radius:22px;pointer-events:none}
+:root[data-theme=dark] .launch-emblem #launch-hosted-logo[src$="/black-forest-labs.png"]{filter:brightness(0) invert(.94)}
 .launch-intro[data-egg] .launch-logo-motion{filter:drop-shadow(0 0 13px var(--launch-halo))}
 .launch-intro[data-egg] .launch-ring{opacity:1;box-shadow:0 0 20px var(--launch-halo)}
 .launch-emblem #launch-badge{top:2px;inset-inline-start:calc(100% - 12px);right:auto;white-space:nowrap;letter-spacing:.025em;font-size:.63rem}

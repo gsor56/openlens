@@ -1,6 +1,6 @@
 # Model-maker marks
 
-Playwright captured 128 px PNGs from the official GitHub organization avatars. Marks identify model makers, not infrastructure hosts or endorsements. Their original owners retain their rights.
+Playwright captured 128 px PNGs from the official GitHub organization avatars, retaining transparency where available. Marks identify model makers, not infrastructure hosts or endorsements. Their original owners retain their rights.
 
 | Local mark | Organization |
 | --- | --- |
