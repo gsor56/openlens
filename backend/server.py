@@ -30,7 +30,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from . import images, inference, research
 from .gpu import GPU, KaggleConfig
@@ -178,6 +178,7 @@ class GPURegistration(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: str = Field(max_length=128)
     model: str = Field(max_length=80)
+    worker_api_key: SecretStr | None = None
 
 
 class GPULease(BaseModel):
@@ -1636,11 +1637,6 @@ async def health():
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}
 
 
-def require_gpu_secret(request: Request):
-    if not gpu.config.verify(request.headers.get("x-gpu-secret", "")):
-        raise HTTPException(403, "GPU registration requires the worker secret.")
-
-
 @app.get("/api/live/stats")
 async def live_stats():
     return presence.snapshot()
@@ -1651,19 +1647,25 @@ async def gpu_status():
     return presence.snapshot()["gpu"]
 
 
-@app.post("/api/gpu/register", dependencies=[Depends(require_gpu_secret)])
-async def gpu_register(payload: GPURegistration):
-    lease, status = await gpu.register(payload.url, payload.model)
-    logging.getLogger("uvicorn.error").info("GPU registration: model=%s HTTP=%d", MODEL_IDS.get(payload.model, "unknown"), status)
+@app.post("/api/gpu/register")
+async def gpu_register(payload: GPURegistration, request: Request):
+    lease, status = await gpu.register(payload.url, payload.model, wake_token=request.headers.get("x-wake-token"),
+        shared=request.headers.get("x-gpu-secret", ""),
+        worker_key=payload.worker_api_key.get_secret_value() if payload.worker_api_key is not None else None)
+    model_id = payload.model if payload.model in GPU_MODELS else MODEL_IDS.get(payload.model, "unknown")
+    logging.getLogger("uvicorn.error").info("GPU registration: model=%s HTTP=%d", model_id, status)
     if not lease:
         raise HTTPException(status, "The GPU registration was invalid, occupied, or not healthy.")
     presence.broadcast()
     return {"state": "live", "lease": lease}
 
 
-@app.post("/api/gpu/unregister", dependencies=[Depends(require_gpu_secret)])
-async def gpu_unregister(payload: GPULease):
-    await gpu.unregister(payload.lease)
+@app.post("/api/gpu/unregister")
+async def gpu_unregister(payload: GPULease, request: Request):
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    if not await gpu.unregister(payload.lease, bearer=bearer if scheme.lower() == "bearer" else "",
+                                shared=request.headers.get("x-gpu-secret", "")):
+        raise HTTPException(403, "Invalid worker credential or lease.")
     presence.broadcast()
     return presence.snapshot()["gpu"]
 
@@ -1672,7 +1674,7 @@ async def gpu_unregister(payload: GPULease):
 async def gpu_wake(payload: GPUWake, request: Request):
     if API_SECRET:
         await authorize(request)
-    elif not payload.session_id or not presence.verified(payload.session_id):
+    elif not gpu.config.verify(request.headers.get("x-gpu-secret", "")) and not (payload.session_id and presence.verified(payload.session_id)):
         raise HTTPException(403, "Interact with this visible OpenLens page before waking the GPU.")
     if not gpu.config.for_model(payload.model or gpu.config.default_model).can_wake:
         raise HTTPException(503, "Kaggle prewarm is not configured on this router.")

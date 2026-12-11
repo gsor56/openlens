@@ -15,7 +15,11 @@ export UV_CACHE_DIR="$ROOT/runtime/uv-cache"
 export CMAKE_BUILD_PARALLEL_LEVEL=2
 LLAMA_REF="${LLAMA_REF:-218c576c89c83293a58d2d6169a93c0ec39c8b1a}"
 install_kaggle() {
-  if [[ -n "${KAGGLE_API_TOKEN:-}" && ! -x .venv/bin/kaggle ]] && ! uv pip install --python .venv/bin/python 'kaggle==2.2.5'; then
+  if [[ -f runtime/secrets/.kaggle-wake.json && ! -L runtime/secrets && ! -L runtime/secrets/.kaggle-wake.json ]]; then
+    chmod 700 runtime/secrets
+    chmod 600 runtime/secrets/.kaggle-wake.json
+  fi
+  if [[ ( -n "${KAGGLE_API_TOKEN:-}" || -f runtime/secrets/.kaggle-wake.json ) && ! -x .venv/bin/kaggle ]] && ! uv pip install --python .venv/bin/python 'kaggle==2.2.5'; then
     echo '[OpenLens] Could not install the optional Kaggle CLI. Fast CPU installation will continue.'
   fi
 }

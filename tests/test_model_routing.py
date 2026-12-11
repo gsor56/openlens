@@ -32,7 +32,7 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
         engine = gpu.GPU(CONFIG)
         began = asyncio.Event()
 
-        async def push(_):
+        async def push(config, token):
             began.set()
             await asyncio.Future()
 
@@ -81,15 +81,15 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
         engine = gpu.GPU(CONFIG)
         with patch.object(engine, "healthy", new=AsyncMock(return_value=True)) as healthy:
             for invalid in ("http://127.0.0.1", TUNNEL + "/hidden", TUNNEL + "@127.0.0.1", TUNNEL + ".example.org"):
-                self.assertEqual(await engine.register(invalid, gpu.GPU_MODEL), ("", 422))
-            self.assertEqual(await engine.register(TUNNEL, "wrong-model"), ("", 422))
+                self.assertEqual(await engine.register(invalid, gpu.GPU_MODEL, shared=SECRET), ("", 422))
+            self.assertEqual(await engine.register(TUNNEL, "wrong-model", shared=SECRET), ("", 422))
             healthy.assert_not_called()
-            lease, code = await engine.register(TUNNEL, gpu.GPU_MODEL)
+            lease, code = await engine.register(TUNNEL, gpu.GPU_MODEL, shared=SECRET)
             self.assertEqual(code, 200)
             self.assertTrue(engine.route.relay)
-            await engine.unregister("wrong-lease-value")
+            await engine.unregister("wrong-lease-value", shared=SECRET)
             self.assertIsNotNone(engine.route)
-            await engine.unregister(lease)
+            await engine.unregister(lease, shared=SECRET)
             self.assertIsNone(engine.route)
 
     def test_stages_private_public_only_kernel_and_matches_dataset_pin(self):
@@ -136,7 +136,7 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("stream lost")
         client = httpx.AsyncClient(transport=httpx.MockTransport(http_check))
         with patch.object(gpu.httpx, "AsyncClient", return_value=client), patch.object(gpu, "upstream_completion", incomplete):
-            self.assertEqual(await engine.register(TUNNEL, gpu.GPU_MODEL), ("", 503))
+            self.assertEqual(await engine.register(TUNNEL, gpu.GPU_MODEL, shared=SECRET), ("", 503))
         self.assertIsNone(engine.route)
 
     def test_kernel_idle_requires_no_humans_and_no_active_request(self):
@@ -219,10 +219,10 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         engine = gpu.GPU(replace(CONFIG, default_model=gpu.QWEN4))
         self.assertEqual(engine.status()["presets"][gpu.QWEN4]["state"], "pending")
         with patch.object(engine, "healthy", new=AsyncMock(return_value=True)):
-            lease, code = await engine.register(TUNNEL, kernel.MODELS[gpu.QWEN4]["name"])
+            lease, code = await engine.register(TUNNEL, kernel.MODELS[gpu.QWEN4]["name"], shared=SECRET)
             self.assertTrue(lease)
             self.assertEqual(code, 200)
-            self.assertEqual((await engine.register(TUNNEL, gpu.GPU_MODEL))[1], 409)
+            self.assertEqual((await engine.register(TUNNEL, gpu.GPU_MODEL, shared=SECRET))[1], 409)
         with patch.object(server, "gpu", engine), patch.object(server, "UPSTREAM", None):
             self.assertIs(server.gpu_upstream("gpu"), engine.route)
             self.assertIsNone(server.gpu_upstream(gpu.QWEN3))

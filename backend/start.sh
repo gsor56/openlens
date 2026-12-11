@@ -31,6 +31,7 @@ if [[ -n "${KAGGLE_API_TOKEN:-}" ]] && ! command -v kaggle >/dev/null; then
   echo '[OpenLens] Kaggle CLI missing; Fast CPU can serve, but GPU wake requires router setup.'
 fi
 PIDS=()
+if [[ -z "${CLOUDFLARE_TUNNEL_TOKEN:-${CLOUDFLARED_TOKEN:-}}" ]]; then export OPENLENS_QUICK_TUNNEL=1; fi
 shutdown() {
   trap - TERM INT EXIT
   for child in "${PIDS[@]}"; do kill -TERM "$child" 2>/dev/null || true; done
@@ -56,6 +57,6 @@ if [[ -n "$TOKEN" ]]; then
   export TUNNEL_TOKEN="$TOKEN"
   watch tunnel cloudflared tunnel --no-autoupdate --protocol http2 run & PIDS+=("$!")
 else
-  watch tunnel cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:8000 & PIDS+=("$!")
+  watch tunnel cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:49312 --url http://127.0.0.1:8000 & PIDS+=("$!")
 fi
 wait

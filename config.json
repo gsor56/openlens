@@ -1,7 +1,7 @@
 {
-  "endpoint": "https://promoting-selection-blind-citizens.trycloudflare.com",
+  "endpoint": "https://controller-sao-opinions-acquisition.trycloudflare.com",
   "endpoints": [
-    "https://promoting-selection-blind-citizens.trycloudflare.com"
+    "https://controller-sao-opinions-acquisition.trycloudflare.com"
   ],
   "project": "OpenLens",
   "notice": "Temporary tunnel; availability and URL can change.",

@@ -1,4 +1,4 @@
-"""Private Kaggle script. Its upload contains public settings only; use Kaggle Secrets."""
+"""Private Kaggle worker with per-launch registration and inference credentials."""
 
 import asyncio
 from contextlib import nullcontext, suppress
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -266,7 +267,20 @@ def model_flags(model_id: str) -> list[str]:
     return flags
 
 
-async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
+async def report_cuda_stages(process) -> None:
+    stages = {b"ggml_cuda_init": "CUDA device initialization", b"llama_model_loader:": "reading GGUF metadata",
+              b"load_tensors:": "loading tensors", b"offloaded": "layers offloaded", b"server is listening": "listening",
+              b"out of memory": "device out of memory", b"invalid argument": "invalid runtime argument"}
+    tail = b""
+    while chunk := await process.stdout.read(4096):
+        text = tail + chunk.lower()
+        for needle in tuple(stages):
+            if needle in text:
+                print("CUDA stage: " + stages.pop(needle), flush=True)
+        tail = text[-32:]
+
+
+async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: str) -> None:
     weights = model_path(root, dataset)
     server_bin, tunnel_bin, env = binaries(root)
     install_deps(root, "fastapi>=0.115,<1", "uvicorn>=0.35,<1", "httpx>=0.28,<1", "websockets>=15,<17")
@@ -277,12 +291,8 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
         def capture_signals(self):
             return nullcontext()
 
-    auth = {"X-GPU-Secret": secret}
-    bearer = {"Authorization": "Bearer " + secret}
-    keyfile = root / "llama.key"
-    with os.fdopen(os.open(keyfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as key:
-        key.write(secret + "\n")
-    llama = tunnel = relay_task = tunnel_log = None
+    bearer = {"Authorization": "Bearer " + worker_key}
+    llama = tunnel = relay_task = tunnel_log = llama_log = None
     lease = ""
     activity = Activity()
     loop = asyncio.get_running_loop()
@@ -293,14 +303,21 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
         started = time.monotonic()
         try:
             print(f"Loading {MODEL_ID} from the private input (deadline {COLD_LOAD_SEC}s).", flush=True)
-            llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
-                "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID),
-                "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET), "--api-key-file", str(keyfile),
-                env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.STDOUT)
+            with os.fdopen(os.memfd_create("openlens-key"), "w+b") as keyfile:
+                os.fchmod(keyfile.fileno(), 0o600)
+                keyfile.write((worker_key + "\n").encode("ascii"))
+                keyfile.seek(0)
+                llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
+                    "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID),
+                    "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET),
+                    "--api-key-file", f"/proc/self/fd/{keyfile.fileno()}", pass_fds=(keyfile.fileno(),),
+                    env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            llama_log = asyncio.create_task(report_cuda_stages(llama))
             next_report = started + 45
             async with asyncio.timeout(COLD_LOAD_SEC):
                 while True:
                     if llama.returncode is not None:
+                        print(f"CUDA process exited before readiness (code {llama.returncode}).", flush=True)
                         raise RuntimeError(f"CUDA llama-server exited before readiness (code {llama.returncode}).")
                     with suppress(httpx.HTTPError):
                         if (await client.get(LOCAL + "/health", headers=bearer, timeout=2)).is_success:
@@ -323,7 +340,7 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
                 raise RuntimeError("GPU warm-up returned no answer; not registering.")
             print(f"Local warm-up passed at {time.monotonic()-started:.1f}s.", flush=True)
             stage = "relay bind"
-            relay = RelayServer(uvicorn.Config(relay_app(client, secret, activity), host="127.0.0.1", port=8081,
+            relay = RelayServer(uvicorn.Config(relay_app(client, worker_key, activity), host="127.0.0.1", port=8081,
                 access_log=False, log_level="warning", timeout_graceful_shutdown=2,
                 ws="websockets-sansio", ws_max_size=48_000, ws_max_queue=2, ws_per_message_deflate=False))
             relay_task = asyncio.create_task(relay.serve())
@@ -342,7 +359,7 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
             print("Tunnel created. Checking authenticated inference with the router.", flush=True)
             for _ in range(12):
                 with suppress(httpx.HTTPError):
-                    response = await client.post(router + "/api/gpu/register", json={"url": url, "model": MODEL},
+                    response = await client.post(router + "/api/gpu/register", json={"url": url, "model": MODEL_ID, "worker_api_key": worker_key},
                                                  headers=auth, timeout=100)
                     print(f"Registration HTTP {response.status_code} at {time.monotonic()-started:.1f}s.", flush=True)
                     if response.is_success:
@@ -379,13 +396,31 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
         finally:
             if lease:
                 with suppress(httpx.HTTPError):
-                    await client.post(router + "/api/gpu/unregister", json={"lease": lease}, headers=auth, timeout=5)
-            for task in (relay_task, tunnel_log):
+                    await client.post(router + "/api/gpu/unregister", json={"lease": lease}, headers=bearer, timeout=5)
+            for task in (relay_task, tunnel_log, llama_log):
                 if task:
                     task.cancel()
             await asyncio.gather(*(stop(child) for child in (tunnel, llama)), return_exceptions=True)
-            await asyncio.gather(*(task for task in (relay_task, tunnel_log) if task), return_exceptions=True)
+            await asyncio.gather(*(task for task in (relay_task, tunnel_log, llama_log) if task), return_exceptions=True)
             loop.remove_signal_handler(signal.SIGTERM)
+
+
+def registration_headers() -> dict:
+    staged = DEPLOYMENT.pop("WAKE_TOKEN", None)
+    wake_token = os.environ.pop("WAKE_TOKEN", None) or staged
+    if wake_token is not None:
+        if not isinstance(wake_token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", wake_token):
+            raise SystemExit("Invalid staged wake credential.")
+        return {"X-Wake-Token": wake_token}
+    from kaggle_secrets import UserSecretsClient
+
+    try:
+        secret = UserSecretsClient().get_secret("GPU_SHARED_SECRET")
+    except Exception:
+        raise SystemExit("Manual runs require GPU_SHARED_SECRET; use an Altare wake for unattended startup.") from None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", secret or ""):
+        raise SystemExit("Invalid manual worker credential.")
+    return {"X-GPU-Secret": secret}
 
 
 def main() -> None:
@@ -398,18 +433,13 @@ def main() -> None:
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in {None, 443}
             or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+", dataset)):
         raise SystemExit("Configure the HTTPS Altare origin and private Kaggle input slug before starting.")
-    from kaggle_secrets import UserSecretsClient
-
-    try:
-        secret = UserSecretsClient().get_secret("GPU_SHARED_SECRET")
-    except Exception:
-        raise SystemExit("Kaggle Secrets did not grant GPU_SHARED_SECRET to this run. In the private worker editor, attach the existing secret under Add-ons → Secrets, then Save & Run All from that editor.") from None
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", secret or ""):
-        raise SystemExit("Configure a 32–128 character URL-safe GPU_SHARED_SECRET in Kaggle Secrets.")
+    auth = registration_headers()
+    worker_key = secrets.token_urlsafe(32)
     check_devices()
+    print(f"Verified two T4 GPUs; registration mode: {'one-time wake' if 'X-Wake-Token' in auth else 'manual'}.", flush=True)
     with tempfile.TemporaryDirectory(prefix="openlens-gpu-", dir="/tmp") as directory:
         try:
-            asyncio.run(serve(Path(directory), router, dataset, secret))
+            asyncio.run(serve(Path(directory), router, dataset, auth, worker_key))
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass
         except Exception as error:

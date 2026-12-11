@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+import hashlib
 import hmac
 import json
 import logging
@@ -24,9 +25,12 @@ from .gpu_catalog import GPU_MODELS, MODEL_IDS, QWEN3, QWEN4, ROOT, checked_id
 
 GPU_MODEL = GPU_MODELS[QWEN3]["name"]
 PAIRING_FILE = ROOT.parent / "runtime" / "secrets" / ".gpu-shared-secret"
+WAKE_CONFIG_FILE = PAIRING_FILE.with_name(".kaggle-wake.json")
+KEY = re.compile(r"[A-Za-z0-9_-]{32,128}")
 SLUG = re.compile(r"[a-zA-Z0-9_-]{2,64}/[a-zA-Z0-9_-]{2,96}")
 TUNNEL = re.compile(r"https://[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com")
 WAKE_COOLDOWN = 180
+WAKE_TOKEN_TTL = 600
 BOOT_DEADLINE = 1200
 BOOT_ESTIMATE = 90
 IDLE_TIMEOUT = 900
@@ -54,6 +58,7 @@ class KaggleConfig:
     default_model: str = QWEN4
     qwen3_dataset: str = ""
     qwen4_dataset: str = ""
+    quick_tunnel: bool = False
 
     def for_model(self, model_id: str):
         checked_id(model_id)
@@ -63,6 +68,19 @@ class KaggleConfig:
 
     @classmethod
     def from_env(cls):
+        settings = {}
+        if os.name == "posix" and WAKE_CONFIG_FILE.is_file() and not WAKE_CONFIG_FILE.is_symlink():
+            try:
+                with os.fdopen(os.open(WAKE_CONFIG_FILE, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as handle:
+                    os.fchmod(handle.fileno(), 0o600)
+                    data = json.loads(handle.read(8193))
+                    if isinstance(data, dict) and all(isinstance(value, str) for value in data.values()):
+                        settings = data
+            except (OSError, ValueError):
+                pass
+        def setting(name, default=""):
+            return os.environ.get(name, settings.get(name, default))
+
         secret = os.getenv("GPU_SHARED_SECRET", "")
         if not secret and os.name == "posix" and PAIRING_FILE.is_file() and not PAIRING_FILE.is_symlink():
             try:
@@ -71,12 +89,11 @@ class KaggleConfig:
                     secret = handle.read(130).strip()
             except (OSError, UnicodeError):
                 secret = ""
-        default = checked_id(os.getenv("DEFAULT_GPU_MODEL", QWEN4))
-        return cls(secret, os.getenv("KAGGLE_API_TOKEN", ""),
-                   os.getenv("KAGGLE_KERNEL_SLUG", ""), os.getenv("KAGGLE_MODEL_DATASET", ""),
-                   os.getenv("ALTARE_PUBLIC_URL", "").rstrip("/"), os.getenv("KAGGLE_AUTO_WAKE", "1") == "1",
-                   os.getenv("KAGGLE_MODEL_KERNEL", ""), checked_id(os.getenv("GPU_MODEL_ID", default)), default,
-                   os.getenv("KAGGLE_QWEN3_DATASET", ""), os.getenv("KAGGLE_QWEN4_DATASET", ""))
+        default = checked_id(setting("DEFAULT_GPU_MODEL", QWEN4))
+        return cls(secret, setting("KAGGLE_API_TOKEN"), setting("KAGGLE_KERNEL_SLUG"), setting("KAGGLE_MODEL_DATASET"),
+                   setting("ALTARE_PUBLIC_URL").rstrip("/"), setting("KAGGLE_AUTO_WAKE", "1") == "1",
+                   setting("KAGGLE_MODEL_KERNEL"), checked_id(setting("GPU_MODEL_ID", default)), default,
+                   setting("KAGGLE_QWEN3_DATASET"), setting("KAGGLE_QWEN4_DATASET"), os.getenv("OPENLENS_QUICK_TUNNEL") == "1")
 
     @property
     def can_register(self):
@@ -84,14 +101,14 @@ class KaggleConfig:
 
     @property
     def can_wake(self):
-        return bool(self.can_register and self.token and SLUG.fullmatch(self.kernel) and SLUG.fullmatch(self.dataset or self.model_kernel)
-                    and https_origin(self.router))
+        return bool(self.token and SLUG.fullmatch(self.kernel) and SLUG.fullmatch(self.dataset or self.model_kernel)
+                    and (https_origin(self.router) or (not self.router and self.quick_tunnel)))
 
     def verify(self, supplied: str):
         return self.can_register and hmac.compare_digest(supplied.encode(), self.secret.encode())
 
 
-def stage_kernel(config: KaggleConfig, directory: Path) -> None:
+def stage_kernel(config: KaggleConfig, directory: Path, wake_token: str = "") -> None:
     metadata = json.loads((ROOT / "kernel-metadata.json").read_text(encoding="utf-8"))
     datasets = list(dict.fromkeys(slug for slug in (config.dataset, config.qwen3_dataset, config.qwen4_dataset) if slug))
     if any(not SLUG.fullmatch(slug) for slug in datasets):
@@ -99,18 +116,22 @@ def stage_kernel(config: KaggleConfig, directory: Path) -> None:
     metadata.update(id=config.kernel, dataset_sources=datasets,
                     kernel_sources=[config.model_kernel] if config.model_kernel and not config.dataset else [])
     source = (ROOT / "kernel.py").read_text(encoding="utf-8")
-    public = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset,
+    if metadata.get("is_private") is not True or (wake_token and not KEY.fullmatch(wake_token)):
+        raise ValueError("Wake staging requires a private kernel and a valid credential.")
+    deployment = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset,
               "GPU_MODEL_ID": checked_id(config.model_id), "models": GPU_MODELS,
               "datasets": {key: config.for_model(key).dataset for key in GPU_MODELS}}
     if not config.dataset:
-        public["KAGGLE_MODEL_KERNEL"] = config.model_kernel
+        deployment["KAGGLE_MODEL_KERNEL"] = config.model_kernel
+    if wake_token:
+        deployment["WAKE_TOKEN"] = wake_token
     if source.count("DEPLOYMENT = {}") != 1:
         raise ValueError("Kernel deployment marker is missing or ambiguous.")
-    (directory / "kernel.py").write_text(source.replace("DEPLOYMENT = {}", f"DEPLOYMENT = {public!r}", 1), encoding="utf-8")
+    (directory / "kernel.py").write_text(source.replace("DEPLOYMENT = {}", f"DEPLOYMENT = {deployment!r}", 1), encoding="utf-8")
     (directory / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
-async def push_kernel(config: KaggleConfig) -> None:
+async def push_kernel(config: KaggleConfig, wake_token: str) -> None:
     executable = shutil.which("kaggle")
     if not executable:
         raise RuntimeError("Kaggle CLI is not installed on the router.")
@@ -118,9 +139,16 @@ async def push_kernel(config: KaggleConfig) -> None:
            if key in os.environ}
     with tempfile.TemporaryDirectory(prefix="openlens-kaggle-") as temporary:
         directory = Path(temporary)
-        await asyncio.to_thread(stage_kernel, config, directory)
+        if config.quick_tunnel and not config.router:
+            async with httpx.AsyncClient(timeout=3, trust_env=False, follow_redirects=False) as client:
+                response = await client.get("http://127.0.0.1:49312/quicktunnel")
+                hostname = response.raise_for_status().json().get("hostname")
+            if not isinstance(hostname, str) or not TUNNEL.fullmatch("https://" + hostname):
+                raise ValueError("The local Quick Tunnel has not advertised its address.")
+            config = replace(config, router="https://" + hostname)
+        await asyncio.to_thread(stage_kernel, config, directory, wake_token)
         env.update(KAGGLE_API_TOKEN=config.token, KAGGLE_CONFIG_DIR=temporary, HOME=temporary)
-        process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary,
+        process = await asyncio.create_subprocess_exec(executable, "kernels", "push", "-p", temporary, "--timeout", "7200",
             env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         try:
             if await asyncio.wait_for(process.wait(), 75):
@@ -139,6 +167,18 @@ class Registration:
     started: float = field(default_factory=time.monotonic)
 
 
+@dataclass
+class WakeGrant:
+    digest: bytes = field(repr=False)
+    model_id: str
+    expires_at: float
+    used: bool = False
+
+    def accepts(self, token: str, model_id: str | None) -> bool:
+        return bool(not self.used and self.model_id == model_id and time.monotonic() < self.expires_at
+                    and KEY.fullmatch(token) and hmac.compare_digest(self.digest, hashlib.sha256(token.encode()).digest()))
+
+
 class GPU:
     def __init__(self, config: KaggleConfig):
         self.config = config
@@ -148,6 +188,7 @@ class GPU:
         self.target = config.default_model
         self.next_push = 0.0
         self.push_task: asyncio.Task | None = None
+        self.grant: WakeGrant | None = None
         self.failure = ""
         self.last_check = 0.0
         self.last_inference = 0.0
@@ -166,7 +207,7 @@ class GPU:
         for key, spec in GPU_MODELS.items():
             can_wake = self.config.for_model(key).can_wake
             state = "live" if key == active else "waking" if waiting and key == target else "sleeping" if can_wake else "pending"
-            presets[key] = {"state": state, "wake_available": can_wake and not active and not waiting, "context": spec["context"]}
+            presets[key] = {"state": state, "wake_available": can_wake and not active and not waiting and now >= self.next_push, "context": spec["context"]}
         return {"state": "live" if self.registered else "waking" if waiting else "sleeping",
                 "model": GPU_MODELS[target]["name"], "active_model": self.route.model if self.route else None,
                 "model_id": target, "active_model_id": active, "default_model": self.config.default_model, "presets": presets,
@@ -176,9 +217,13 @@ class GPU:
                 "uptime_sec": max(0, int(now - self.registered.started)) if self.registered else None,
                 "idle_remaining_sec": max(0, min(IDLE_TIMEOUT, int(IDLE_TIMEOUT - (now - self.last_inference))))
                 if self.registered and not humans and not self.inflight else None,
-                "retry_after_sec": max(0, int(self.next_push - now + 0.999)), "notice": self.failure or None}
+                "retry_after_sec": max(0, int(self.next_push - now + 0.999)), "notice": self.failure or None,
+                "automatic_wake": self.config.auto_wake and self.config.for_model(self.config.default_model).can_wake,
+                "wake_token_ttl_sec": WAKE_TOKEN_TTL}
 
     async def wake(self, *, automatic=False, model_id=None) -> bool:
+        if self.registered or self.waking_since is not None:
+            return False
         config = self.config.for_model(model_id or self.config.default_model)
         async with self.lock:
             now = time.monotonic()
@@ -189,16 +234,19 @@ class GPU:
             self.waking_since = now
             self.failure = ""
             self.target = config.model_id
-            self.push_task = asyncio.create_task(self.push(now, config))
+            wake_token = secrets.token_urlsafe(32)
+            self.grant = WakeGrant(hashlib.sha256(wake_token.encode()).digest(), config.model_id, now + WAKE_TOKEN_TTL)
+            self.push_task = asyncio.create_task(self.push(now, config, wake_token))
             return True
 
-    async def push(self, attempt: float, config: KaggleConfig) -> None:
+    async def push(self, attempt: float, config: KaggleConfig, wake_token: str) -> None:
         try:
-            await push_kernel(config)
-        except (OSError, RuntimeError, ValueError, TimeoutError):
+            await push_kernel(config, wake_token)
+        except (OSError, RuntimeError, ValueError, httpx.HTTPError, TimeoutError):
             async with self.lock:
                 if self.waking_since == attempt:
                     self.waking_since = None
+                    self.grant = None
                     self.failure = "Kaggle could not start. Check the private kernel, Dataset access and quota."
 
     async def healthy(self, upstream: Upstream, *, verify_stream=False) -> bool:
@@ -228,30 +276,51 @@ class GPU:
             if verify_stream:
                 logging.getLogger("uvicorn.error").info("GPU registration probe: %s, last stage %s, %.1fs", upstream.model, stage, time.monotonic()-started)
 
-    async def register(self, url: str, model: str) -> tuple[str, int]:
-        if not TUNNEL.fullmatch(url) or model not in MODEL_IDS:
-            return "", 422
-        upstream = Upstream(url + "/v1", model, self.config.secret, relay=True)
+    async def register(self, url: str, model: str, *, wake_token: str | None = None, shared: str = "",
+                       worker_key: str | None = None) -> tuple[str, int]:
+        model_id = model if model in GPU_MODELS else MODEL_IDS.get(model)
         async with self.lock:
+            grant = self.grant if wake_token is not None else None
+            if wake_token is not None:
+                if shared or not grant or not grant.accepts(wake_token, model_id):
+                    return "", 403
+            elif not self.config.verify(shared):
+                return "", 403
+            key = self.config.secret if worker_key is None and wake_token is None else worker_key
+            if not key or not KEY.fullmatch(key) or not TUNNEL.fullmatch(url) or not model_id:
+                return "", 422
+            if wake_token is not None and hmac.compare_digest(wake_token, key):
+                return "", 422
+            upstream = Upstream(url + "/v1", GPU_MODELS[model_id]["name"], key, relay=True)
             if self.registered:
                 return (self.registered.lease, 200) if self.registered.upstream == upstream else ("", 409)
-            if self.waking_since is not None and MODEL_IDS[model] != self.target:
+            if self.waking_since is not None and model_id != self.target:
                 return "", 409
             if not await self.healthy(upstream, verify_stream=True):
                 self.failure = "Worker reached the router, but its authenticated model or inference check did not pass."
                 return "", 503
             now = time.monotonic()
+            if grant and (self.grant is not grant or now >= grant.expires_at):
+                return "", 403
+            if self.grant:
+                self.grant.used = True
             self.registered = Registration(upstream, secrets.token_urlsafe(32), now)
             self.waking_since = None
             self.last_inference = self.last_check = now
             self.failure = ""
             return self.registered.lease, 200
 
-    async def unregister(self, lease: str) -> None:
+    async def unregister(self, lease: str, *, bearer: str = "", shared: str = "") -> bool:
         async with self.lock:
-            if self.registered and hmac.compare_digest(lease.encode(), self.registered.lease.encode()):
+            if self.registered is None:
+                return self.config.verify(shared)
+            if (self.registered and hmac.compare_digest(lease.encode(), self.registered.lease.encode())
+                    and ((bearer and hmac.compare_digest(bearer.encode(), self.registered.upstream.api_key.encode()))
+                         or self.config.verify(shared))):
                 self.registered = None
                 self.next_push = max(self.next_push, time.monotonic() + WAKE_COOLDOWN)
+                return True
+            return False
 
     def route_failed(self, upstream: Upstream) -> None:
         if self.route is upstream:
@@ -263,9 +332,11 @@ class GPU:
         while True:
             await asyncio.sleep(5)
             now = time.monotonic()
-            if self.waking_since is not None and now - self.waking_since >= BOOT_DEADLINE:
+            if self.waking_since is not None and self.grant and now >= self.grant.expires_at:
+                self.next_push = max(self.next_push, self.waking_since + BOOT_DEADLINE)
                 self.waking_since = None
-                self.failure = "The Kaggle kernel did not register before the boot deadline."
+                self.grant = None
+                self.failure = "The one-time wake credential expired before verified registration."
             upstream = self.route
             if upstream and now - self.last_check >= 20:
                 self.last_check = now
@@ -273,6 +344,7 @@ class GPU:
                     self.route_failed(upstream)
 
     async def close(self) -> None:
+        self.grant = None
         if self.push_task:
             self.push_task.cancel()
             await asyncio.gather(self.push_task, return_exceptions=True)
