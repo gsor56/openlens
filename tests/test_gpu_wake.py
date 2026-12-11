@@ -79,6 +79,41 @@ class WakeCredentials(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await register(), ("", 403))
         self.assertNotIn(WORKER_KEY, json.dumps(engine.status()))
 
+    async def test_early_boot_claim_is_single_use_model_bound_and_expires(self):
+        engine = gpu.GPU(CONFIG)
+        token = await self.issue(engine, gpu.QWEN4)
+        other_key = "fixture-wrong-ephemeral-inference-key"
+        self.assertFalse(await engine.claim(gpu.QWEN3, token, WORKER_KEY))
+        self.assertFalse(await engine.claim(gpu.QWEN4, token, token))
+        self.assertTrue(await engine.claim(gpu.QWEN4, token, WORKER_KEY))
+        self.assertFalse(await engine.claim(gpu.QWEN4, token, other_key))
+        self.assertEqual(engine.grant.deadline, engine.waking_since + gpu.BOOT_DEADLINE)
+        self.assertNotIn(WORKER_KEY, repr(engine.grant) + json.dumps(engine.status()))
+        engine.grant.expires_at = gpu.time.monotonic() - 1
+        with patch.object(engine, "healthy", new=AsyncMock(return_value=True)) as probe:
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, wake_token=token, worker_key=WORKER_KEY))[1], 403)
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN3, bearer=WORKER_KEY, worker_key=WORKER_KEY))[1], 403)
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, bearer=other_key, worker_key=WORKER_KEY))[1], 403)
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, bearer=WORKER_KEY, worker_key=other_key))[1], 403)
+            probe.assert_not_awaited()
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, bearer=WORKER_KEY, worker_key=WORKER_KEY))[1], 200)
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, bearer=WORKER_KEY, worker_key=WORKER_KEY))[1], 403)
+
+        engine = gpu.GPU(CONFIG)
+        token = await self.issue(engine, gpu.QWEN4)
+        expiry = engine.grant.expires_at
+        engine.grant.expires_at = gpu.time.monotonic() - 1
+        self.assertFalse(await engine.claim(gpu.QWEN4, token, WORKER_KEY))
+        engine.grant.expires_at = expiry
+        self.assertTrue(await engine.claim(gpu.QWEN4, token, WORKER_KEY))
+        with patch.object(engine, "healthy", new_callable=AsyncMock) as probe:
+            def expire(*_args, **_kwargs):
+                engine.grant.claimed = engine.grant.claimed[0], gpu.time.monotonic() - 1
+                return True
+            probe.side_effect = expire
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, bearer=WORKER_KEY, worker_key=WORKER_KEY))[1], 403)
+            self.assertIsNone(engine.route)
+
     async def test_expiry_before_and_during_probe(self):
         for during in (False, True):
             engine = gpu.GPU(CONFIG)
@@ -132,6 +167,25 @@ class WakeCredentials(unittest.IsolatedAsyncioTestCase):
 
 
 class WakeEndpoints(unittest.TestCase):
+    def test_boot_claim_keeps_waking_until_verified_registration(self):
+        engine = gpu.GPU(CONFIG)
+        with patch.object(server, "gpu", engine), patch.object(server.presence, "gpu", engine), \
+             patch.object(gpu, "push_kernel", new_callable=AsyncMock) as push, \
+             patch.object(engine, "healthy", new=AsyncMock(return_value=True)) as probe, TestClient(server.app) as client:
+            self.assertTrue(client.portal.call(engine.wake))
+            client.portal.call(asyncio.sleep, 0)
+            token = push.await_args.args[1]
+            claim = {"model": gpu.QWEN4, "worker_api_key": WORKER_KEY}
+            auth = {"X-Wake-Token": token}
+            self.assertEqual(client.post("/api/gpu/claim", json=claim, headers=auth).status_code, 204)
+            self.assertEqual(client.post("/api/gpu/claim", json=claim, headers=auth).status_code, 403)
+            self.assertEqual(client.get("/api/gpu/status").json()["state"], "waking")
+            probe.assert_not_awaited()
+            registered = client.post("/api/gpu/register", json={**claim, "url": TUNNEL},
+                                     headers={"Authorization": "Bearer " + WORKER_KEY})
+            self.assertEqual(registered.status_code, 200)
+            self.assertEqual(client.get("/api/gpu/status").json()["active_model_id"], gpu.QWEN4)
+
     def test_registration_and_unregister_over_http(self):
         engine = gpu.GPU(CONFIG)
         with patch.object(server, "gpu", engine), patch.object(server.presence, "gpu", engine), \

@@ -125,9 +125,13 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(namespace["SPEC"]["filename"], "Qwen4-35B-A3B-abliterated-Mix-33G.gguf")
             flags = namespace["model_flags"](gpu.QWEN4)
             for flag, expected in (("-c", "16384"), ("--lazy-mode", "off"), ("-ot", "per_layer_token_embd=CPU"),
-                                   ("--presence-penalty", "1.0"), ("--spec-type", "none"), ("--flash-attn", "auto"),
-                                   ("-ctk", "q8_0"), ("-ctv", "q8_0")):
+                                   ("--presence-penalty", "1.0"), ("--spec-type", "none"), ("--flash-attn", "off"),
+                                   ("-ctk", "q8_0"), ("-ctv", "f16"), ("--load-mode", "none")):
                 self.assertEqual(flags[flags.index(flag)+1], expected)
+            for model_id, compat in ((gpu.QWEN3, True), (gpu.QWEN4, False)):
+                optional = namespace["model_flags"](model_id, qwen4_t4_compat=compat)
+                self.assertEqual(optional[optional.index("--flash-attn") + 1], "auto")
+                self.assertEqual(optional[optional.index("-ctv") + 1], "q8_0")
         self.assertEqual(kernel.cuda_release([{"tag_name":"v1.1.1"},{"tag_name":"b99999","assets":[]}]), (kernel.LLAMA,kernel.ARTIFACTS))
         assets = [{"name":name.replace(kernel.LLAMA, "b99999"), "digest":"sha256:"+digest} for name,digest in kernel.ARTIFACTS.items()]
         self.assertEqual(kernel.cuda_release([{"tag_name":"b99999","assets":assets}])[0], "b99999")
@@ -155,8 +159,24 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(local)
                     for model_id in (gpu.QWEN4, gpu.QWEN3):
                         flags = kernel.model_flags(model_id, local_weights=local)
-                        self.assertEqual(flags[flags.index("--load-mode") + 1], "mmap" if local else "none")
+                        self.assertEqual(flags[flags.index("--load-mode") + 1], "mmap" if local and model_id == gpu.QWEN3 else "none")
                         self.assertEqual(flags[flags.index("-c") + 1], "16384")
+
+    async def test_raw_cuda_probe_bypasses_template_and_requires_one_token(self):
+        for count in (1, 0):
+            def handle(request):
+                self.assertEqual(str(request.url), kernel.LOCAL + "/completion")
+                self.assertEqual(json.loads(request.content), {"prompt": "OK", "n_predict": 1, "temperature": 0, "stream": False})
+                return httpx.Response(200, json={"timings": {"predicted_n": count, "predicted_per_second": 17.100}})
+
+            with self.subTest(count=count), redirect_stdout(io.StringIO()) as output:
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    if count:
+                        await kernel.probe_decode(client, {"Authorization": "Bearer " + SECRET})
+                        self.assertIn("17.100 tok/s", output.getvalue())
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "without generating a token"):
+                            await kernel.probe_decode(client, {})
 
     async def test_local_warmup_caps_output_and_requires_final_text(self):
         for content in ("OK", ""):

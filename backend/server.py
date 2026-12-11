@@ -190,6 +190,12 @@ class GPUWake(BaseModel):
     model: Literal["qwen4-35b-a3b", "qwen3-30b-a3b"] | None = None
 
 
+class GPUClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: Literal["qwen4-35b-a3b", "qwen3-30b-a3b"]
+    worker_api_key: SecretStr = Field(min_length=32, max_length=128)
+
+
 @dataclass(frozen=True)
 class AgentTarget:
     key: str
@@ -1666,15 +1672,25 @@ async def gpu_status():
 
 @app.post("/api/gpu/register")
 async def gpu_register(payload: GPURegistration, request: Request):
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
     lease, status = await gpu.register(payload.url, payload.model, wake_token=request.headers.get("x-wake-token"),
         shared=request.headers.get("x-gpu-secret", ""),
-        worker_key=payload.worker_api_key.get_secret_value() if payload.worker_api_key is not None else None)
+        worker_key=payload.worker_api_key.get_secret_value() if payload.worker_api_key is not None else None,
+        bearer=bearer if scheme.lower() == "bearer" else "")
     model_id = payload.model if payload.model in GPU_MODELS else MODEL_IDS.get(payload.model, "unknown")
     logging.getLogger("uvicorn.error").info("GPU registration: model=%s HTTP=%d", model_id, status)
     if not lease:
         raise HTTPException(status, "The GPU registration was invalid, occupied, or not healthy.")
     presence.broadcast()
     return {"state": "live", "lease": lease}
+
+
+@app.post("/api/gpu/claim", status_code=204)
+async def gpu_claim(payload: GPUClaim, request: Request):
+    if not await gpu.claim(payload.model, request.headers.get("x-wake-token", ""), payload.worker_api_key.get_secret_value()):
+        raise HTTPException(403, "Invalid or expired wake credential.")
+    logging.getLogger("uvicorn.error").info("GPU boot claimed: model=%s", payload.model)
+    return Response(status_code=204)
 
 
 @app.post("/api/gpu/unregister")

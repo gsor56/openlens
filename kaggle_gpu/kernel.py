@@ -305,11 +305,14 @@ async def drain(process) -> None:
         pass
 
 
-def model_flags(model_id: str, *, local_weights: bool = True) -> list[str]:
+def model_flags(model_id: str, *, local_weights: bool = True, qwen4_t4_compat: bool = True) -> list[str]:
+    qwen4 = model_id == "qwen4-35b-a3b"
+    standard_attention = qwen4 and qwen4_t4_compat
     flags = ["-ngl", "99", "--tensor-split", "1,1", "-c", str(MODELS[model_id]["context"]),
-             "--parallel", "1", "--no-warmup", "--jinja", "--cache-prompt", "--flash-attn", "auto",
-             "-ctk", "q8_0", "-ctv", "q8_0", "--load-mode", "mmap" if local_weights else "none", "--lazy-mode", "off"]
-    if model_id == "qwen4-35b-a3b":
+             "--parallel", "1", "--no-warmup", "--jinja", "--cache-prompt", "--flash-attn", "off" if standard_attention else "auto",
+             "-ctk", "q8_0", "-ctv", "f16" if standard_attention else "q8_0",
+             "--load-mode", "mmap" if local_weights and not qwen4 else "none", "--lazy-mode", "off"]
+    if qwen4:
         flags.extend(["-ot", "per_layer_token_embd=CPU", "--spec-type", "none",
                       "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--presence-penalty", "1.0"])
     return flags
@@ -327,6 +330,24 @@ def report_gpu_memory() -> None:
         print("GPU memory sample unavailable.", flush=True)
 
 
+def report_warmup(label: str, started: float, result: dict) -> None:
+    rate = (result.get("timings") or {}).get("predicted_per_second")
+    speed = f"{rate:.3f} tok/s" if isinstance(rate, (float, int)) and math.isfinite(rate) and rate > 0 else "unavailable"
+    print(f"{label} passed in {time.monotonic() - started:.3f}s; timings.predicted_per_second={speed}.", flush=True)
+
+
+async def probe_decode(client, headers: dict) -> None:
+    started = time.monotonic()
+    async with asyncio.timeout(60):
+        response = await client.post(LOCAL + "/completion", headers=headers, timeout=60, json={
+            "prompt": "OK", "n_predict": 1, "temperature": 0, "stream": False})
+        response.raise_for_status()
+        result = response.json()
+        if (result.get("timings") or {}).get("predicted_n", 0) < 1:
+            raise RuntimeError("Raw decode completed without generating a token.")
+    report_warmup("Raw decode probe", started, result)
+
+
 async def warm_up(client, headers: dict, model: str) -> None:
     started = time.monotonic()
     async with asyncio.timeout(WARMUP_SEC):
@@ -337,9 +358,7 @@ async def warm_up(client, headers: dict, model: str) -> None:
         result = response.json()
         if not (result["choices"][0]["message"].get("content") or "").strip():
             raise RuntimeError("GPU warm-up returned no answer; not registering.")
-    rate = (result.get("timings") or {}).get("predicted_per_second")
-    speed = f"{rate:.3f} tok/s" if isinstance(rate, (float, int)) and math.isfinite(rate) and rate > 0 else "unavailable"
-    print(f"Local warm-up passed in {time.monotonic() - started:.3f}s; timings.predicted_per_second={speed}.", flush=True)
+    report_warmup("Local warm-up", started, result)
 
 
 async def report_cuda_stages(process, boot_complete: asyncio.Event) -> None:
@@ -348,7 +367,8 @@ async def report_cuda_stages(process, boot_complete: asyncio.Event) -> None:
               b"out of memory": "device out of memory", b"invalid argument": "invalid runtime argument"}
     problems = re.compile(r"cuda(?: error|Error|Malloc)|out of memory|quantized V cache|invalid argument|"
                           r"(?:fail|error|unsupported).*?(?:mtp|draft|speculative|flash.attn|compute capability|load|buffer)|"
-                          r"(?:mtp|draft|speculative|flash.attn).*?(?:fail|error|unsupported)", re.I)
+                          r"(?:mtp|draft|speculative|flash.attn).*?(?:fail|error|unsupported)|"
+                          r"flash_attn\s*=|flash attention is|compute capability|failed to decode", re.I)
     tail, details = b"", 0
     while chunk := await process.stdout.read(4096):
         if boot_complete.is_set():
@@ -368,8 +388,6 @@ async def report_cuda_stages(process, boot_complete: asyncio.Event) -> None:
 
 
 async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: str) -> None:
-    weights, local_weights = stage_weights(root, model_path(root, dataset), MODEL_ID, SPEC)
-    server_bin, tunnel_bin, env = binaries(root)
     install_deps(root, "fastapi>=0.115,<1", "uvicorn>=0.35,<1", "httpx>=0.28,<1", "websockets>=15,<17")
     import httpx
     import uvicorn
@@ -379,6 +397,16 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
             return nullcontext()
 
     bearer = {"Authorization": "Bearer " + worker_key}
+    if "X-Wake-Token" in auth:
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=15) as claim_client:
+            response = await claim_client.post(router + "/api/gpu/claim", headers=auth,
+                                                json={"model": MODEL_ID, "worker_api_key": worker_key})
+            print(f"Boot claim HTTP {response.status_code}.", flush=True)
+            response.raise_for_status()
+        auth = bearer
+    weights, local_weights = stage_weights(root, model_path(root, dataset), MODEL_ID, SPEC)
+    server_bin, tunnel_bin, env = binaries(root)
+    qwen4_t4_compat = os.getenv("GPU_QWEN4_T4_COMPAT", "1") == "1"
     llama = tunnel = relay_task = tunnel_log = llama_log = None
     lease = ""
     activity = Activity()
@@ -386,17 +414,19 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
     loop = asyncio.get_running_loop()
     owner = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, owner.cancel)
+    flags = model_flags(MODEL_ID, local_weights=local_weights, qwen4_t4_compat=qwen4_t4_compat)
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(180, connect=5)) as client:
         stage = "CUDA cold load"
         started = time.monotonic()
         try:
             print(f"Loading {MODEL_ID} from {'local scratch' if local_weights else 'the private mount'} (deadline {COLD_LOAD_SEC}s).", flush=True)
+            print(f"CUDA runtime flags: {' '.join(flags)}", flush=True)
             with os.fdopen(os.memfd_create("openlens-key"), "w+b") as keyfile:
                 os.fchmod(keyfile.fileno(), 0o600)
                 keyfile.write((worker_key + "\n").encode("ascii"))
                 keyfile.seek(0)
                 llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
-                    "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID, local_weights=local_weights),
+                    "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *flags,
                     "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET),
                     "--api-key-file", f"/proc/self/fd/{keyfile.fileno()}", pass_fds=(keyfile.fileno(),),
                     env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -415,12 +445,16 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
                         next_report = time.monotonic() + 45
                     await asyncio.sleep(1)
             print(f"CUDA ready at {time.monotonic()-started:.1f}s; verifying model and warm-up.", flush=True)
-            stage = "local warm-up"
             ready = await client.get(LOCAL + "/v1/models", headers=bearer, timeout=5)
             ready.raise_for_status()
             if not any(model.get("id") == MODEL for model in ready.json().get("data", [])):
                 raise RuntimeError("CUDA llama-server did not advertise the expected model.")
             await asyncio.to_thread(report_gpu_memory)
+            if MODEL_ID == "qwen4-35b-a3b":
+                stage = "raw local decode"
+                print("Starting raw one-token decode (no chat template).", flush=True)
+                await probe_decode(client, bearer)
+            stage = "local warm-up"
             await warm_up(client, bearer, MODEL)
             boot_complete.set()
             stage = "relay bind"

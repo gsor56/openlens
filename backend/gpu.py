@@ -212,10 +212,19 @@ class WakeGrant:
     model_id: str
     expires_at: float
     used: bool = False
+    claimed: tuple[bytes, float] | None = field(default=None, repr=False)
+
+    @property
+    def deadline(self) -> float:
+        return self.claimed[1] if self.claimed else self.expires_at
 
     def accepts(self, token: str, model_id: str | None) -> bool:
         return bool(not self.used and self.model_id == model_id and time.monotonic() < self.expires_at
                     and KEY.fullmatch(token) and hmac.compare_digest(self.digest, hashlib.sha256(token.encode()).digest()))
+
+    def accepts_worker(self, key: str, model_id: str | None) -> bool:
+        return bool(self.claimed and self.model_id == model_id and time.monotonic() < self.deadline
+                    and KEY.fullmatch(key) and hmac.compare_digest(self.claimed[0], hashlib.sha256(key.encode()).digest()))
 
 
 class GPU:
@@ -320,17 +329,31 @@ class GPU:
             if verify_stream:
                 logging.getLogger("uvicorn.error").info("GPU registration probe: %s, last stage %s, %.1fs", upstream.model, stage, time.monotonic()-started)
 
+    async def claim(self, model_id: str, wake_token: str, worker_key: str) -> bool:
+        async with self.lock:
+            grant = self.grant
+            if (self.registered or self.waking_since is None or not grant or not KEY.fullmatch(worker_key)
+                    or not grant.accepts(wake_token, model_id) or hmac.compare_digest(worker_key, wake_token)):
+                return False
+            grant.claimed = hashlib.sha256(worker_key.encode()).digest(), self.waking_since + BOOT_DEADLINE
+            grant.used = True
+            return True
+
     async def register(self, url: str, model: str, *, wake_token: str | None = None, shared: str = "",
-                       worker_key: str | None = None) -> tuple[str, int]:
+                       worker_key: str | None = None, bearer: str = "") -> tuple[str, int]:
         model_id = model if model in GPU_MODELS else MODEL_IDS.get(model)
         async with self.lock:
-            grant = self.grant if wake_token is not None else None
+            grant = self.grant if wake_token is not None or bearer else None
             if wake_token is not None:
-                if shared or not grant or not grant.accepts(wake_token, model_id):
+                if shared or bearer or not grant or not grant.accepts(wake_token, model_id):
+                    return "", 403
+            elif bearer:
+                if (shared or not grant or not worker_key or not grant.accepts_worker(bearer, model_id)
+                        or not hmac.compare_digest(worker_key.encode(), bearer.encode())):
                     return "", 403
             elif not self.config.verify(shared):
                 return "", 403
-            key = self.config.secret if worker_key is None and wake_token is None else worker_key
+            key = self.config.secret if worker_key is None and wake_token is None and not bearer else worker_key
             if not key or not KEY.fullmatch(key) or not TUNNEL.fullmatch(url) or not model_id:
                 return "", 422
             if wake_token is not None and hmac.compare_digest(wake_token, key):
@@ -344,10 +367,11 @@ class GPU:
                 self.failure = "Worker reached the router, but its authenticated model or inference check did not pass."
                 return "", 503
             now = time.monotonic()
-            if grant and (self.grant is not grant or now >= grant.expires_at):
+            if grant and (self.grant is not grant or now >= grant.deadline):
                 return "", 403
             if self.grant:
                 self.grant.used = True
+                self.grant.claimed = None
             self.registered = Registration(upstream, secrets.token_urlsafe(32), now)
             self.waking_since = None
             self.last_inference = self.last_check = now
@@ -376,11 +400,12 @@ class GPU:
         while True:
             await asyncio.sleep(5)
             now = time.monotonic()
-            if self.waking_since is not None and self.grant and now >= self.grant.expires_at:
+            if self.waking_since is not None and self.grant and now >= self.grant.deadline:
                 self.next_push = max(self.next_push, self.waking_since + BOOT_DEADLINE)
                 self.waking_since = None
+                self.failure = ("The claimed worker did not finish startup before the boot deadline." if self.grant.claimed
+                                else "The one-time wake credential expired before verified registration.")
                 self.grant = None
-                self.failure = "The one-time wake credential expired before verified registration."
             upstream = self.route
             if upstream and now - self.last_check >= 20:
                 self.last_check = now
