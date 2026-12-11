@@ -150,16 +150,15 @@ async def relay_frames(upstream: Upstream, body: dict, headers: dict):
         raise httpx.RequestError("GPU relay is unavailable") from None
 
 
-async def upstream_frames(client: httpx.AsyncClient, upstream: Upstream, body: dict, headers: dict):
+async def upstream_frames(client: httpx.AsyncClient, upstream: Upstream, body: dict, headers: dict, *, read_timeout: float):
     if upstream.relay:
         async with aclosing(relay_frames(upstream, body, {"Authorization": headers["Authorization"]})) as frames:
             async for frame in frames:
                 yield frame
         return
     for _ in range(2):
-        timeout = 55 if upstream.service == "nvidia" else 300
         async with client.stream("POST", f"{upstream.base_url}/chat/completions", json=body, headers=headers,
-                                 follow_redirects=False, timeout=httpx.Timeout(timeout, connect=5)) as response:
+                                 follow_redirects=False, timeout=httpx.Timeout(read_timeout, connect=5)) as response:
             if response.status_code in {400, 422} and body.pop("response_format", None) is not None:
                 continue
             response.raise_for_status()
@@ -178,7 +177,7 @@ class Finish:
 
 async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, messages: list[dict], *,
                               thought_tokens: int, answer_tokens: int, temperature: float, schema: dict | None = None,
-                              outcome: Finish | None = None):
+                              outcome: Finish | None = None, read_timeout: float | None = None):
     options = sampling(thought_tokens, temperature)
     headers = {"Accept": "text/event-stream", "Accept-Encoding": "identity"}
     if upstream.api_key:
@@ -207,7 +206,7 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
     parser = TaggedThought()
     result = outcome if outcome is not None else Finish()
     finished = False
-    async with aclosing(upstream_frames(client, upstream, body, headers)) as frames:
+    async with aclosing(upstream_frames(client, upstream, body, headers, read_timeout=read_timeout or (65 if hosted else 300))) as frames:
         async for data in frames:
             if data == "[DONE]":
                 finished = True

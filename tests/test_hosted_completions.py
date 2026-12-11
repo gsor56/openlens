@@ -28,6 +28,7 @@ class HostedCompletions(unittest.IsolatedAsyncioTestCase):
             def service(request):
                 payload = json.loads(request.content)
                 calls.append(payload)
+                self.assertEqual(request.extensions["timeout"]["read"], server.HOSTED_CODE_SEC)
                 self.assertNotIn("tools", payload)
                 self.assertNotIn("stop", payload)
                 self.assertGreaterEqual(payload["max_tokens"], 4096)
@@ -53,7 +54,7 @@ class HostedCompletions(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("tool", [m["role"] for m in calls[-1]["messages"]])
 
     async def test_intro_and_length_resume_but_filtered_output_never_replays(self):
-        for reason,first,expected in [("stop","Let me build it.",2),("length","```python\ndef square(n):",2),
+        for reason,first,expected in [("stop","Let me build it.",2),("stop","",2),("length","```python\ndef square(n):",2),
                                       ("content_filter","",1)]:
             registry = nvidia.NvidiaModels(key="fixture-key")
             route = registry.route(nvidia.PREFIX+"moonshotai/kimi-k3.1-pro")
@@ -85,6 +86,44 @@ class HostedCompletions(unittest.IsolatedAsyncioTestCase):
                         thought_tokens=48,answer_tokens=96,temperature=.2,schema={"type":"object"})]
             self.assertEqual(registry.route(choice).model,"moonshotai/kimi-k3.1-pro")
             self.assertEqual(len(registry.minute),1)
+
+    async def test_transient_http_error_retries_once_and_counts_both_calls(self):
+        registry = nvidia.NvidiaModels(key="fixture-key")
+        selection = nvidia.PREFIX + "moonshotai/kimi-k3.1-pro"
+        replies = iter([httpx.Response(503, headers={"Retry-After": "4"}),
+                        stream(completion({"content": "def square(n):\n    return n*n"}, "stop"))])
+        with patch.object(server, "nvidia_models", registry), patch.object(server.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(replies))) as client:
+                chunks = server.model_completion(client, [{"role":"user","content":"Write square."}], "",
+                    upstream=registry.route(selection), thought_tokens=0, answer_tokens=4096, temperature=.2, coding=True)
+                self.assertIn("return n*n", "".join([text async for kind, text in chunks if kind == "content"]))
+            sleep.assert_awaited_once_with(4)
+            self.assertEqual(len(registry.minute), 2)
+
+    async def test_planner_503_does_not_disable_final_answer(self):
+        registry = nvidia.NvidiaModels(key="fixture-key")
+        selection = nvidia.PREFIX + "z-ai/glm-5.3-flash"
+        question = [{"role": "user", "content": "Summarize the capacity."}]
+        attempts = []
+
+        def service(request):
+            attempts.append(request.extensions["timeout"]["read"])
+            if len(attempts) == 1:
+                return httpx.Response(503)
+            return stream(completion({"content": "Four units [Source 1]."}, "stop"))
+
+        with patch.object(server, "nvidia_models", registry):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
+                async def collect(timeout, **options):
+                    chunks = server.model_completion(client, question, "", upstream=registry.route(selection),
+                        thought_tokens=0, answer_tokens=256, temperature=.2, provider_timeout=timeout, **options)
+                    return [item async for item in chunks]
+
+                with self.assertRaises(ValueError):
+                    await collect(12, schema={"type": "object"})
+                self.assertEqual(await collect(100), [("content", "Four units [Source 1].")])
+        self.assertEqual(attempts, [12, 100])
+        self.assertEqual(len(registry.minute), 2)
 
     async def test_source_fallback_and_python_activity(self):
         registry=nvidia.NvidiaModels(key="fixture-key"); choice=nvidia.PREFIX+"moonshotai/kimi-k3.1-pro"

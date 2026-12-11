@@ -400,7 +400,10 @@ def main() -> None:
         raise SystemExit("Configure the HTTPS Altare origin and private Kaggle input slug before starting.")
     from kaggle_secrets import UserSecretsClient
 
-    secret = UserSecretsClient().get_secret("GPU_SHARED_SECRET")
+    try:
+        secret = UserSecretsClient().get_secret("GPU_SHARED_SECRET")
+    except Exception:
+        raise SystemExit("Kaggle Secrets did not grant GPU_SHARED_SECRET to this run. In the private worker editor, attach the existing secret under Add-ons → Secrets, then Save & Run All from that editor.") from None
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", secret or ""):
         raise SystemExit("Configure a 32–128 character URL-safe GPU_SHARED_SECRET in Kaggle Secrets.")
     check_devices()

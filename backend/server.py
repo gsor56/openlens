@@ -37,7 +37,7 @@ from .gpu import GPU, KaggleConfig
 from .gpu_catalog import GPU_MODELS, MODEL_IDS
 from .model_catalog import DEFAULT_MODEL, ModelSpec
 from .model_runtime import ModelRuntime
-from .nvidia import MAX_RATE_WAIT, PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit
+from .nvidia import MAX_RATE_WAIT, PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit, retry_seconds
 from .presence import Presence, PresenceFrame, SESSION_PATTERN, STALE_SEC
 from .tools.python_sandbox import CODE_LIMIT, MAX_RUNS, PythonSandbox
 
@@ -539,7 +539,8 @@ async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt:
         for attempt in range(2 if hosted else 1):
             if hosted:
                 await nvidia_models.admit(upstream.model, on_wait=on_wait, deadline=wait_deadline)
-            stream = (inference.upstream_completion(client, upstream, messages, outcome=outcome, **options) if upstream
+            stream = (inference.upstream_completion(client, upstream, messages, outcome=outcome,
+                      **({"read_timeout": provider_timeout} if hosted else {}), **options) if upstream
                       else inference.completion(client, LLAMA_URL, prompt, **options))
             streamed = False
             try:
@@ -552,7 +553,21 @@ async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt:
                 if not hosted:
                     raise
                 response = error.response
-                issue = nvidia_models.rejected(upstream.model, response.status_code, response.headers.get("retry-after", ""))
+                if options.get("schema") is not None and response.status_code >= 500:
+                    raise ValueError("Hosted planner unavailable for this decision.") from None
+                retry_after = response.headers.get("retry-after", "")
+                if response.status_code in {500, 502, 503, 504} and attempt == 0 and not streamed:
+                    delay = retry_seconds(retry_after, 2)
+                    if delay <= wait_deadline - nvidia_models.clock():
+                        if provider_job:
+                            await emit(provider_job, "status", phase="provider_retry", upstream_status=response.status_code,
+                                       retry_after_sec=delay, message=f"Hosted service temporarily unavailable. Retrying in {delay}s.")
+                        await asyncio.sleep(delay)
+                        continue
+                if provider_job:
+                    await emit(provider_job, "status", phase="provider_response", upstream_status=response.status_code,
+                               message=f"Hosted service returned HTTP {response.status_code}.")
+                issue = nvidia_models.rejected(upstream.model, response.status_code, retry_after)
                 if response.status_code == 429 and attempt == 0 and not streamed:
                     continue
                 raise issue from None
@@ -623,7 +638,7 @@ async def model_completion(client, messages, prompt, *, upstream=None, provider_
                 raise ValueError("Planner did not return a complete decision.")
             return
         fences += answer.count("```")
-        incomplete = outcome.tool_requested or outcome.reason == "length" or (coding and (intro_only(answer) or fences % 2))
+        incomplete = outcome.tool_requested or outcome.reason == "length" or (coding and (not answer or intro_only(answer) or fences % 2))
         if not incomplete:
             if not answer:
                 raise nvidia_models.interrupted(upstream.model)
@@ -1172,7 +1187,7 @@ async def stream_answer(job: Job, client: httpx.AsyncClient, sources: list[dict]
     try:
         timeout = HOSTED_CODE_SEC if coding else 65 if hosted else 45 if job.upstream and job.upstream.relay else None
         timeout = AGENT_FINAL_SEC if agent else timeout
-        async with asyncio.timeout(None if hosted else timeout):
+        async with asyncio.timeout(timeout + MAX_RATE_WAIT if hosted else timeout):
             messages, selected, prompt = await fit_context(client, history, context, tuple(blocks),
                 budget=prompt_budget, model=job.model, thinking=bool(thought_budget), upstream=job.upstream)
             if coding:
@@ -1603,7 +1618,7 @@ async def health():
             "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
             "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS,
                         "hosted_requests_per_minute": nvidia_models.per_minute, "max_rate_wait_sec": MAX_RATE_WAIT,
-                        "hosted_code_tokens": HOSTED_CODE_TOKENS},
+                        "hosted_code_tokens": HOSTED_CODE_TOKENS, "hosted_code_deadline_sec": HOSTED_CODE_SEC},
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}

@@ -71,6 +71,15 @@ class NvidiaError(RuntimeError):
         self.status_code = status_code
 
 
+def retry_seconds(header: str, default: int) -> int:
+    if header.isascii() and header.isdecimal() and len(header) <= 12:
+        return max(1, int(header))
+    try:
+        return max(1, math.ceil(parsedate_to_datetime(header).timestamp() - time.time()))
+    except (ValueError, TypeError, OverflowError, OSError):
+        return default
+
+
 class NvidiaModels:
     def __init__(self, *, key: str | None = None, catalog: dict | None = None, clock=time.monotonic):
         catalog = load_catalog() if catalog is None else catalog
@@ -216,13 +225,7 @@ class NvidiaModels:
     def rejected(self, model: str, code: int, retry_after: str = "") -> NvidiaError:
         now = self.clock()
         if code == 429:
-            if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 12:
-                wait = int(retry_after)
-            else:
-                try:
-                    wait = parsedate_to_datetime(retry_after).timestamp() - time.time()
-                except (ValueError, TypeError, OverflowError, OSError):
-                    wait = 60
+            wait = retry_seconds(retry_after, 60)
             if self.maker_image(model):
                 self.image_retry_at = max(self.image_retry_at, now + max(1, wait))
                 return NvidiaError(429, "The shared image service is at capacity. Try again later.")
@@ -241,7 +244,7 @@ class NvidiaModels:
             self.override[model] = (float("inf"), "deprecated", note)
         elif code in {403, 404, 500, 502, 503, 504}:
             note = "This hosted model is temporarily unavailable. Choose another model."
-            self.override[model] = (now + 120, "unavailable", note)
+            self.override[model] = (now + max(120, retry_seconds(retry_after, 0)), "unavailable", note)
         else:
             note = "The hosted service could not complete this request. Try again or choose another model."
         return NvidiaError(503, note)

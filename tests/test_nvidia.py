@@ -111,7 +111,8 @@ class NvidiaStream(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(429, headers={"retry-after": "2"})
             return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"PONG"}}]}\n\ndata: [DONE]\n\n')
 
-        job = object()
+        payload = server.EnqueueRequest(messages=[server.Message(role="user", content="Ping")], client_id="quota-fixture")
+        job = server.Job("id", "owner", "ip", payload)
         progress = AsyncMock()
         with patch.object(server, "nvidia_models", models), patch.object(server, "provider_wait_status", progress), \
              patch.object(nvidia.asyncio, "sleep", sleep):
@@ -121,6 +122,7 @@ class NvidiaStream(unittest.IsolatedAsyncioTestCase):
                           provider_timeout=1, thought_tokens=0, answer_tokens=48, temperature=.2)]
         self.assertEqual(result, [("content", "PONG")])
         self.assertEqual(attempts, [100.0, 102.0])
+        self.assertEqual(job.events.get_nowait()["upstream_status"], 429)
         self.assertEqual([call.args for call in progress.await_args_list], [(job, 2), (job, 0)])
 
     async def test_retry_after_beyond_wait_budget_is_not_retried_early(self):
