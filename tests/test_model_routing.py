@@ -18,7 +18,7 @@ from kaggle_gpu import kernel, upload_model_dataset
 SECRET = "fake-worker-secret-not-used-in-production"
 TUNNEL = "https://fixture-kaggle.trycloudflare.com"
 ORIGIN = "https://gsor56.github.io"
-CONFIG = gpu.KaggleConfig(SECRET, "fixture-token", "owner/openlens-gpu", "owner/qwen3-30b-a3b-gguf", "https://router.example")
+CONFIG = gpu.KaggleConfig(SECRET, "fixture-token", "owner/openlens-gpu", "owner/qwen3-30b-a3b-gguf", "https://router.example", default_model=gpu.QWEN3)
 SESSION = "session-id-fixture-valid-length"
 
 
@@ -105,8 +105,39 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
             for secret in (CONFIG.secret, CONFIG.token):
                 self.assertNotIn(secret, source + json.dumps(metadata))
             compile(source, "kernel.py", "exec")
-        for field in ("REPO", "REVISION", "GGUF", "SIZE", "SHA256"):
-            self.assertEqual(getattr(kernel, field), getattr(upload_model_dataset, field))
+            namespace = {"__name__": "staged_worker"}
+            exec(compile(source, "kernel.py", "exec"), namespace)
+            self.assertEqual(namespace["SPEC"], kernel.MODELS[gpu.QWEN3])
+
+    def test_qwen4_private_staging_and_launch(self):
+        spec = kernel.MODELS[gpu.QWEN4]
+        self.assertEqual(upload_model_dataset.staging_path(spec).as_posix(), "/tmp/dataset_stage")
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            config = replace(CONFIG, qwen4_dataset="owner/qwen4-35b-a3b-gguf").for_model(gpu.QWEN4)
+            gpu.stage_kernel(config, target)
+            self.assertEqual(json.loads((target / "kernel-metadata.json").read_text())["dataset_sources"], [config.qwen4_dataset])
+            namespace = {"__name__": "staged_worker"}
+            exec(compile((target / "kernel.py").read_text(encoding="utf-8"), "kernel.py", "exec"), namespace)
+            self.assertEqual(namespace["SPEC"]["filename"], "Qwen4-35B-A3B-abliterated-Mix-33G.gguf")
+            flags = namespace["model_flags"](gpu.QWEN4)
+            for flag, expected in (("-c", "32768"), ("--lazy-mode", "on"), ("-ot", "per_layer_token_embd=CPU"), ("--presence-penalty", "1.0")):
+                self.assertEqual(flags[flags.index(flag)+1], expected)
+        self.assertEqual(kernel.cuda_release([{"tag_name":"v1.1.1"},{"tag_name":"b99999","assets":[]}]), (kernel.LLAMA,kernel.ARTIFACTS))
+        assets = [{"name":name.replace(kernel.LLAMA, "b99999"), "digest":"sha256:"+digest} for name,digest in kernel.ARTIFACTS.items()]
+        self.assertEqual(kernel.cuda_release([{"tag_name":"b99999","assets":assets}])[0], "b99999")
+
+    async def test_health_alone_cannot_register_a_worker(self):
+        engine = gpu.GPU(CONFIG)
+        def http_check(request):
+            return httpx.Response(200, json={"data":[{"id":gpu.GPU_MODEL}]} if request.url.path.endswith("models") else {"status":"ok"})
+        async def incomplete(*args, **kwargs):
+            yield "content", "partial"
+            raise RuntimeError("stream lost")
+        client = httpx.AsyncClient(transport=httpx.MockTransport(http_check))
+        with patch.object(gpu.httpx, "AsyncClient", return_value=client), patch.object(gpu, "upstream_completion", incomplete):
+            self.assertEqual(await engine.register(TUNNEL, gpu.GPU_MODEL), ("", 503))
+        self.assertIsNone(engine.route)
 
     def test_kernel_idle_requires_no_humans_and_no_active_request(self):
         activity = kernel.Activity()
@@ -169,9 +200,9 @@ class RouterIntegration(unittest.TestCase):
         registered = self.client.post("/api/gpu/register", json=data, headers=headers)
         self.assertEqual(registered.status_code, 200)
         health = self.client.get("/health").json()
-        self.assertEqual((health["model_id"], health["default_model"]), ("gpu", "gpu"))
+        self.assertEqual((health["model_id"], health["default_model"]), (gpu.QWEN3, gpu.QWEN3))
         self.assertNotIn(TUNNEL, json.dumps(health))
-        for model, expected in ((None, "gpu"), ("fast", "fast")):
+        for model, expected in ((None, gpu.QWEN3), (gpu.QWEN3, gpu.QWEN3), (gpu.QWEN4, "fast"), ("fast", "fast")):
             prompt = {"messages": [{"role": "user", "content": "hi"}], "client_id": expected}
             if model:
                 prompt["model"] = model
@@ -184,6 +215,25 @@ class RouterIntegration(unittest.TestCase):
 
 
 class RelayIntegration(unittest.IsolatedAsyncioTestCase):
+    async def test_only_matching_gpu_is_live_and_qwen4_thinking_uses_its_own_sampling(self):
+        engine = gpu.GPU(replace(CONFIG, default_model=gpu.QWEN4))
+        self.assertEqual(engine.status()["presets"][gpu.QWEN4]["state"], "pending")
+        with patch.object(engine, "healthy", new=AsyncMock(return_value=True)):
+            lease, code = await engine.register(TUNNEL, kernel.MODELS[gpu.QWEN4]["name"])
+            self.assertTrue(lease)
+            self.assertEqual(code, 200)
+            self.assertEqual((await engine.register(TUNNEL, gpu.GPU_MODEL))[1], 409)
+        with patch.object(server, "gpu", engine), patch.object(server, "UPSTREAM", None):
+            self.assertIs(server.gpu_upstream("gpu"), engine.route)
+            self.assertIsNone(server.gpu_upstream(gpu.QWEN3))
+            self.assertEqual(engine.status()["active_model_id"], gpu.QWEN4)
+        async def relay(upstream, body, headers):
+            self.assertEqual((body["temperature"], body["top_p"], body["top_k"], body["presence_penalty"]), (1.0, .95, 20, 1.0))
+            yield "[DONE]"
+        with patch.object(inference, "relay_frames", relay):
+            async with httpx.AsyncClient() as client:
+                self.assertEqual([item async for item in inference.upstream_completion(client, engine.route, [], thought_tokens=32, answer_tokens=16, temperature=.2)], [])
+
     async def test_upstream_sends_schema_and_streams_separate_thoughts(self):
         async def relay(upstream, body, headers):
             self.assertEqual(headers, {"Authorization": "Bearer " + SECRET})

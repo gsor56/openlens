@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import nullcontext, suppress
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -14,18 +15,19 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 DEPLOYMENT = {}
-MODEL = "Qwen3-30B-A3B-abliterated"
-REPO = "mradermacher/Qwen3-30B-A3B-abliterated-GGUF"
-REVISION = "5eed9fdfc8dd2a614fa0f344befbb68d9e049978"
-GGUF = f"{MODEL}.Q4_K_M.gguf"
-SIZE = 18_556_686_304
-SHA256 = "60549f0232ed856dd0268e006e8f764620ea3eeaac3239ff0843e647dd9ae128"
-LLAMA = "b13145"
+MODELS = DEPLOYMENT.get("models") or json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
+MODEL_ID = os.getenv("GPU_MODEL_ID", DEPLOYMENT.get("GPU_MODEL_ID", "qwen3-30b-a3b"))
+if MODEL_ID not in MODELS:
+    raise ValueError("Unknown GPU_MODEL_ID.")
+SPEC = MODELS[MODEL_ID]
+MODEL, GGUF = SPEC["name"], SPEC["filename"]
+LLAMA = "b13171"
 ARTIFACTS = {
-    f"llama-{LLAMA}-bin-ubuntu-cuda-12.8-x64.tar.gz": "d8149a5a607e21939e32588dc0cc02545858ed170956b4fb33463186ea0e4227",
-    f"cudart-llama-{LLAMA}-bin-ubuntu-cuda-12.8-x64.tar.gz": "461e690267099f0057136b5a9f3791c89225e7129d642dd33d96f8b18f34184c",
+    f"llama-{LLAMA}-bin-ubuntu-cuda-12.8-x64.tar.gz": "cf3216ad10c759152cefae78fd99ed06c3463a0fbe0ca90d03acf237cf666742",
+    f"cudart-llama-{LLAMA}-bin-ubuntu-cuda-12.8-x64.tar.gz": "ae71fc04fd352174d58f64280ffec8fef0b082e78abab54cf32b711581878699",
 }
 CLOUDFLARED = "2026.11.1"
 TUNNEL_SHA256 = "97bb3b02d23a5980fc9c15a1a270e692da1923f103f920d5b16d4931d5ab55e7"
@@ -52,10 +54,10 @@ def check_devices() -> None:
         raise RuntimeError("Two Tesla T4 devices are required; select GPU T4 ×2 on Kaggle.")
 
 
-def valid_file(path: Path) -> bool:
+def valid_file(path: Path, spec=SPEC) -> bool:
     try:
         with path.open("rb") as weights:
-            return path.stat().st_size == SIZE and weights.read(4) == b"GGUF"
+            return path.stat().st_size == spec["size"] and weights.read(4) == b"GGUF"
     except OSError:
         return False
 
@@ -68,15 +70,31 @@ def model_path(root: Path, dataset: str, input_root: Path = Path("/kaggle/input"
             if valid_file(candidate):
                 print("Using the mounted private GGUF.", flush=True)
                 return candidate
-    if shutil.disk_usage(root).free < SIZE + 1_500_000_000:
-        raise RuntimeError("Private mount missing and insufficient temporary disk for download.")
+    return download_weights(root, SPEC)
+
+
+def download_weights(root: Path, spec: dict) -> Path:
+    if shutil.disk_usage(root).free < spec["size"] + 1_500_000_000:
+        raise RuntimeError("Insufficient disk for the selected GGUF and runtime reserve.")
+    token = False
+    if spec["gated"]:
+        token = os.environ.get("HF_TOKEN")
+        if not token:
+            from kaggle_secrets import UserSecretsClient
+            token = UserSecretsClient().get_secret("HF_TOKEN")
+        if not token:
+            raise RuntimeError("This model requires an authorized read-only HF_TOKEN in Kaggle Secrets.")
     install_deps(root, "huggingface_hub[hf_transfer]==0.30.2")
     os.environ.update(HF_HUB_ENABLE_HF_TRANSFER="1", HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1")
     from huggingface_hub import hf_hub_download
 
-    candidate = Path(hf_hub_download(REPO, GGUF, revision=REVISION, local_dir=root / "model"))
+    try:
+        candidate = Path(hf_hub_download(spec["repo"], spec["filename"], revision=spec["revision"],
+                                         local_dir=root / "model", token=token))
+    except Exception:
+        raise RuntimeError("GGUF download failed; check repository access, disk and network.") from None
     with candidate.open("rb") as weights:
-        if not valid_file(candidate) or hashlib.file_digest(weights, "sha256").hexdigest() != SHA256:
+        if not valid_file(candidate, spec) or hashlib.file_digest(weights, "sha256").hexdigest() != spec["sha256"]:
             raise RuntimeError("Fallback GGUF did not match the pinned artifact.")
     return candidate
 
@@ -89,12 +107,37 @@ def download(path: Path, url: str, expected: str) -> None:
             raise RuntimeError("Runtime asset checksum mismatch.")
 
 
+def cuda_release(releases) -> tuple[str, dict]:
+    candidates = []
+    for release in releases:
+        tag = release.get("tag_name", "")
+        if release.get("draft") or not re.fullmatch(r"b[0-9]{5,7}", tag) or int(tag[1:]) < int(LLAMA[1:]):
+            continue
+        names = {name.replace(LLAMA, tag) for name in ARTIFACTS}
+        assets = {asset["name"]: asset["digest"][7:] for asset in release.get("assets", [])
+                  if asset.get("name") in names and re.fullmatch(r"sha256:[a-f0-9]{64}", asset.get("digest") or "")}
+        if assets.keys() == names:
+            candidates.append((int(tag[1:]), tag, assets))
+    return max(candidates, key=lambda item: item[0])[1:] if candidates else (LLAMA, ARTIFACTS)
+
+
+def latest_cuda() -> tuple[str, dict]:
+    try:
+        request = Request("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8", headers={"User-Agent": "OpenLens-worker"})
+        with urlopen(request, timeout=8) as response:
+            return cuda_release(json.loads(response.read(2_000_001)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return LLAMA, ARTIFACTS
+
+
 def binaries(root: Path) -> tuple[Path, Path, dict]:
     runtime = root / "runtime"
     runtime.mkdir()
-    for filename, digest in ARTIFACTS.items():
+    release, artifacts = latest_cuda()
+    print(f"CUDA runtime: {release}; model: {MODEL_ID}", flush=True)
+    for filename, digest in artifacts.items():
         artifact = root / filename
-        download(artifact, f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA}/{filename}", digest)
+        download(artifact, f"https://github.com/ggml-org/llama.cpp/releases/download/{release}/{filename}", digest)
         with tarfile.open(artifact) as archive:
             archive.extractall(runtime, filter="data")
         artifact.unlink()
@@ -213,6 +256,15 @@ async def drain(process) -> None:
         pass
 
 
+def model_flags(model_id: str) -> list[str]:
+    flags = ["-ngl", "99", "--tensor-split", "1,1", "-c", str(MODELS[model_id]["context"]),
+             "--parallel", "1", "--jinja", "--cache-prompt", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    if model_id == "qwen4-35b-a3b":
+        flags.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU",
+                      "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--presence-penalty", "1.0"])
+    return flags
+
+
 async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
     weights = model_path(root, dataset)
     server_bin, tunnel_bin, env = binaries(root)
@@ -238,10 +290,8 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(180, connect=5)) as client:
         try:
             llama = await asyncio.create_subprocess_exec(str(server_bin), "-m", str(weights), "--alias", MODEL,
-                "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", "--tensor-split", "1,1",
-                "-ngl", "99", "--ctx-size", "16384", "--parallel", "1", "--cache-prompt", "--flash-attn", "on",
-                "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
-                "--jinja", "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET), "--api-key-file", str(keyfile),
+                "--host", "127.0.0.1", "--port", "8080", "--split-mode", "layer", *model_flags(MODEL_ID),
+                "--reasoning-format", "deepseek", "--reasoning-budget", str(THINK_BUDGET), "--api-key-file", str(keyfile),
                 env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.STDOUT)
             async with asyncio.timeout(180):
                 while True:
@@ -278,7 +328,7 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
             for _ in range(12):
                 with suppress(httpx.HTTPError):
                     response = await client.post(router + "/api/gpu/register", json={"url": url, "model": MODEL},
-                                                 headers=auth, timeout=15)
+                                                 headers=auth, timeout=40)
                     if response.is_success:
                         lease = response.json()["lease"]
                         break
@@ -288,7 +338,7 @@ async def serve(root: Path, router: str, dataset: str, secret: str) -> None:
             if not lease:
                 raise RuntimeError("Could not register the healthy tunnel with Altare.")
             activity.last = time.monotonic()
-            print("Registered the 30B GPU with OpenLens.", flush=True)
+            print(f"Registered {MODEL_ID} with OpenLens.", flush=True)
             last_router_contact = time.monotonic()
             while llama.returncode is None and tunnel.returncode is None and not relay_task.done():
                 async with asyncio.timeout(10):

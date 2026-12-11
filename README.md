@@ -1,6 +1,6 @@
 # OpenLens
 
-An independent AI workspace with live web research, steerable reads, and browser-local conversations. GitHub Pages serves the frontend, Altare runs the router and Fast CPU model, and a private Kaggle kernel can provide Qwen3 30B inference on two T4s. There is no server chat database or persistent cross-chat memory.
+An independent AI workspace with live web research, steerable reads, and browser-local conversations. GitHub Pages serves the frontend, Altare runs the router and Fast CPU model, and a private Kaggle kernel can serve either Qwen4 35B or Qwen3 30B on two T4s (neither is currently verified in public chat). There is no server chat database or persistent cross-chat memory.
 
 [Chat](https://gsor56.github.io/openlens/chat/) · [Live](https://gsor56.github.io/openlens/live/) · [Architecture](https://gsor56.github.io/openlens/architecture/) · [Status](https://gsor56.github.io/openlens/status/) · [Agent handoff](AGENTS.md)
 
@@ -30,21 +30,21 @@ flowchart LR
   A --> M[Bounded hosted inference slots]
   A --> R[Public search and HTTP page reads]
   A --> L[Fast CPU llama-server :8080]
-  A -. authorized WebSocket .-> K[Private Kaggle 30B on 2 T4s]
+  A -. authorized WebSocket .-> K[Kaggle: one selected Qwen on 2 T4s]
   D[Private Kaggle Dataset] --> K
 ```
 
-- **30B GPU** is the default request preference. If Kaggle is not ready, chat uses Fast CPU (or an operator-configured upstream). **Fast CPU** explicitly selects the resident 1.7B model. A GPU registering mid-turn changes subsequent turns, not the current stream.
+- **Qwen4 35B (32K)** is the default preference; **Qwen3 30B (16K)** is independently selectable. Neither a Dataset nor a successful notebook preflight makes a model Live. One private worker loads one GGUF. A different selection never evicts it: the router reports the actual fallback, normally Fast CPU. The matching GPU takes over on subsequent turns only after authenticated inference succeeds.
 - **Research** enables Search and Read pages together. The model chooses up to three actions and uses retrieved excerpts. Use Take over to pick a discovered source, add a short instruction, resume, or finish. Sources are inspectable; citation markers are not proof that every claim is accurate.
 - **Streaming** sends task activity, actual model-provided thinking when available, and answer deltas over WebSocket, with SSE and JSON event-window fallbacks. Live Markdown, code copy, edit/resend, regenerate, Stop, and user-controlled scrolling work without changing model routing.
 - **Presence** counts visible, interacted, non-WebDriver page sessions as an estimate, not unique people or authentication. It sends no chat text or account identifiers. Sessions and in-flight jobs expire from server RAM; chat history remains in the browser and can be cleared.
 
 ## Deploy on Altare and Kaggle
 
-Install server dependencies only on the Linux host. The existing Altare target has 4,096 MB RAM, 125% CPU, 15,360 MB of disk, and no GPU. Do not download the 30B GGUF to Altare or the laptop; publish only source and public discovery in GitHub.
+Install server dependencies only on the Linux host. The existing Altare target has 4,096 MB RAM, 125% CPU, 15,360 MB of disk, and no GPU. Do not download either GPU GGUF to Altare or the laptop; publish only source and public discovery in GitHub.
 
 1. Start the CPU fallback on the Linux server with `bash backend/install.sh` then `bash backend/start.sh`. An already provisioned host can use `boot.sh` without recompiling. On the existing Altare Node template, use the Files API to upload the allowlisted runtime files, run read-back verification, and restart through the panel. GitHub push alone does not deploy Altare.
-2. In a Kaggle notebook with internet, run `kaggle_gpu/upload_model_dataset.py --owner YOUR_KAGGLE_USERNAME` using Python. It downloads and verifies the pinned ~18.56 GB Q4_K_M artifact in Kaggle, then writes metadata to `/kaggle/working/model/`. Save/publish that folder as a **private** Dataset after checking the dataset's storage limit and the model license. Keep the laptop out of the weight path.
+2. Run `python kaggle_gpu/upload_model_dataset.py --owner OWNER --model qwen4-35b-a3b --publish` **inside Kaggle**, from a checkout containing the kernel and its `models.json`. First request gated repository access on Hugging Face and grant the private publishing notebook a read-only `HF_TOKEN` with that access. The helper verifies 33,102,024,960 bytes and SHA-256, stages `/tmp/dataset_stage` (outside the 20 GB output area), and calls `kaggle datasets create` with private visibility. Ensure sufficient scratch space and private Dataset quota. For Qwen3, use `--model qwen3-30b-a3b`; its 18,556,686,304-byte private Dataset is already READY. Do not publish it again.
 3. Prepare the private script kernel. Attach the Dataset, select **GPU T4 ×2**, enable internet, add `GPU_SHARED_SECRET` to Kaggle Secrets, and grant only this kernel access. The runtime rejects allocations other than two T4s. The router's push command stages the public kernel slug, mount slug, and public router origin only; it never embeds either secret in the upload.
 4. Use a stable HTTPS hostname for Altare before enabling Kaggle. With a Quick Tunnel, its URL changes after a restart. Verify public `/health`, then update `config.json` and the kernel's router origin; stop any worker that can no longer reach the old URL. Confirm a real private Dataset mount, successful registration and streamed GPU answer before relying on automatic wake.
 
@@ -53,7 +53,9 @@ Install server dependencies only on the Linux host. The existing Altare target h
 | `CORS_ORIGINS` | Comma-separated trusted frontend origins, e.g. `https://gsor56.github.io`, without a path |
 | `ALTARE_PUBLIC_URL` | Stable HTTPS router origin, without a path |
 | `KAGGLE_KERNEL_SLUG` | `OWNER/openlens-gpu` or the chosen private kernel slug |
-| `KAGGLE_MODEL_DATASET` | `OWNER/qwen3-30b-a3b-gguf` |
+| `DEFAULT_GPU_MODEL` | Default request preference: `qwen4-35b-a3b` unless set to `qwen3-30b-a3b`. |
+| `GPU_MODEL_ID`, `KAGGLE_MODEL_DATASET` | Worker target and its private input slug. For the verified 30B input use `qwen3-30b-a3b` and `OWNER/qwen3-30b-a3b-gguf`. |
+| `KAGGLE_QWEN3_DATASET`, `KAGGLE_QWEN4_DATASET` | Optional model-specific inputs for targeted wakes of the same worker. Never attach the other model’s Dataset as this model’s input. |
 | `KAGGLE_API_TOKEN` | Kaggle account API token authorized to push that kernel; backend environment only |
 | `GPU_SHARED_SECRET` | Same 32–128 character URL-safe random value on Altare and in that kernel's Kaggle Secrets |
 | `KAGGLE_AUTO_WAKE` | Default `1`; set `0` for manual-only wake while validating credentials/quota |
@@ -83,7 +85,7 @@ python scripts/check_interactions.py
 python scripts/capture_screenshots.py
 ```
 
-Tests and screenshots use deterministic fixtures unless explicitly marked live. Verify CPU with real Altare health and token events, and verify GPU separately through Kaggle device logs, register/unregister, and a streamed 30B turn. GPU quotas, wake time, and availability depend on the hosting providers.
+Tests and screenshots use deterministic fixtures unless explicitly marked live. Verify CPU with real Altare health and token events, and verify GPU separately through Kaggle device logs, register/unregister, and a streamed turn for each exact GPU model. GPU quotas, wake time, and availability depend on the hosting providers.
 
 ## Privacy and Licensing
 

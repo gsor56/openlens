@@ -23,7 +23,8 @@ RUNTIME_FILES = (
     "backend/research.py", "backend/inference.py", "backend/model_catalog.py", "backend/model_runtime.py",
     "backend/status.py", "backend/cpu_limit.py", "backend/requirements.txt",
     "backend/tools/python_sandbox.py", "kaggle_gpu/kernel.py", "kaggle_gpu/kernel-metadata.json",
-    "backend/gpu.py", "backend/presence.py", "backend/server.py", "backend/nvidia.py", "backend/nvidia_models.json", "backend/images.py",
+    "kaggle_gpu/models.json", "backend/gpu_catalog.py", "backend/gpu.py", "backend/presence.py",
+    "backend/server.py", "backend/nvidia.py", "backend/nvidia_models.json", "backend/images.py",
 )
 
 

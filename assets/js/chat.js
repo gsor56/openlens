@@ -10,11 +10,12 @@
  let discoveryReady=false, checkingHealth=false;
  let modelHealth=null, modelConnection=null, presenceState=null, editing=null, stickToBottom=true;
  const nvidiaId=/^nvidia:[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
- const savedModel=read('model-choice','gpu');
- let modelChoice=typeof savedModel==='string'&&(savedModel==='fast'||nvidiaId.test(savedModel))?savedModel:'gpu';
+ const gpuIds=['qwen4-35b-a3b','qwen3-30b-a3b'], savedModel=read('model-choice','gpu');
+ let followDefault=!(gpuIds.includes(savedModel)||savedModel==='fast'||nvidiaId.test(savedModel));
+ let modelChoice=followDefault?gpuIds[0]:savedModel;
  const modelPicker=$('#model-switcher'), modelTrigger=$('#model-preset'), modelMenu=$('#model-menu');
  const modelList=$('#model-list'), modelSearch=$('#model-search'), nvidiaGroup=$('#model-nvidia');
- const modelOptions=[...modelList.querySelectorAll('[data-model]')], modelLabels={fast:'Fast CPU',gpu:'30B GPU'};
+ const modelOptions=[...modelList.querySelectorAll('[data-model]')], modelLabels={fast:'Fast CPU','qwen4-35b-a3b':'35B GPU','qwen3-30b-a3b':'30B GPU'};
  const modelBadges={working:'Working',intermittent:'Intermittent',api_only:'Working · API only',specialized:'Specialized',unavailable:'Unavailable',
   deprecated:'Deprecated',unverified:'Not verified',setup:'Pending',busy:'Rate limited',live:'Live',waking:'Waking…',sleeping:'Sleeping'};
  const nvidiaCatalog=new Map(), nvidiaOptions=new Map();
@@ -469,7 +470,7 @@
      if(event.choices?.[0]?.finish_reason)gotDone=true;if(event.error)throw new Error(event.error.message||'Provider error');
     });
    }else{
-    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,model:modelChoice,auto_route:!autoOption.hidden&&autoToggle.checked,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
+    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,model:requestModel(),auto_route:!autoOption.hidden&&autoToggle.checked,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
     const ticket=await response.json();if(!ticket.job_id)throw new Error('Backend did not return a job ID.');pendingTicket=ticket.job_id;
     if(stopRequested){await stopTicket();throw new DOMException('Stopped','AbortError');}
     if(agentMode&&typeof ticket.agent_mode!=='boolean'){
@@ -553,6 +554,16 @@
   return settings.provider==='openlens'&&(ready===false||modelChoice==='fast'&&fast===false);
  }
  function gpuState(){return presenceState?.backend===base()&&presenceState.data?.gpu||modelState()?.gpu;}
+ function presetState(gpu,id){
+  if(gpu?.presets?.[id])return gpu.presets[id];
+  if(id===gpuIds[1]&&gpu&&!gpu.presets)return {state:gpu.state==='sleeping'&&!gpu.wake_available?'pending':gpu.state,wake_available:gpu.wake_available};
+  return {state:'pending',wake_available:false};
+ }
+ function requestModel(){
+  const data=modelState();
+  if(data&&!data.gpu?.presets&&gpuIds.includes(modelChoice))return modelChoice===gpuIds[1]?'gpu':'fast';
+  return modelChoice;
+ }
  function setModelBadge(badge,status){
   const text=modelBadges[status]||modelBadges.unverified;
   if(badge.textContent!==text)badge.textContent=text;
@@ -617,10 +628,18 @@
   const data=modelState(),gpu=gpuState();
   modelPicker.hidden=settings.provider!=='openlens';
   autoOption.hidden=modelPicker.hidden||data?.routing?.auto!==true;autoToggle.disabled=busy;
-  const gpuStatus=gpu?.state==='live'?'live':gpu?.state==='waking'?'waking':gpu?.state==='sleeping'&&gpu.wake_available?'sleeping':'setup';
-  renderNvidiaModels(data,{status:gpuStatus,selectable:!modelPicker.hidden&&!settings.endpointOverride});
+  const defaultId=gpuIds.includes(data?.default_model)?data.default_model:gpuIds[0];
+  if(followDefault)modelChoice=defaultId;
+  const presets={};
+  for(const id of gpuIds){
+   const preset=presetState(gpu,id), option=modelList.querySelector('[data-model="'+id+'"]');
+   const status=['live','waking','sleeping'].includes(preset.state)?preset.state:'setup';
+   presets[id]={status,selectable:!modelPicker.hidden&&!settings.endpointOverride&&(status==='live'||preset.wake_available)};
+   setModelBadge(option.querySelector('.model-badge'),status);option.querySelector('[data-default-tag]').hidden=id!==defaultId;
+  }
+  renderNvidiaModels(data,presets);
   if(modelPicker.hidden){closeModelMenu();$('#gpu-banner').hidden=true;return;}
-  const fallback=modelChoice==='gpu'&&gpu&&gpu.state!=='live'&&data?.model_ready!==false;
+  const fallback=gpuIds.includes(modelChoice)&&gpu&&presets[modelChoice].status!=='live'&&data?.model_ready!==false;
   const chosen=nvidiaViews.get(modelChoice);
   const label=fallback?(data?.model_provider==='upstream'?'Upstream':modelLabels.fast):modelLabels[modelChoice]||chosen?.name||'Third-party model';
   $('#prompt').placeholder=chosen?.capability==='image'?'Describe your image':'Message OpenLens';
@@ -629,21 +648,20 @@
   for(const option of modelOptions){
    option.setAttribute('aria-checked',String(option.dataset.model===modelChoice));
   }
-  setModelBadge($('#gpu-badge'),gpuStatus);
   const fastReady=(presenceState?.backend===base()?presenceState.data?.router?.fallback_ready:undefined)??data?.models?.find(row=>row.id==='fast')?.ready;
   setModelBadge($('#fast-badge'),fastReady===true?'working':fastReady===false?'unavailable':'unverified');
   modelTrigger.disabled=busy;
   if(modelTrigger.disabled)closeModelMenu();
-  modelTrigger.title=fallback?`${label} until 30B is ready`:label;
+  modelTrigger.title=fallback?label+' until '+modelLabels[modelChoice]+' is ready':label;
   if(chosen&&!chosen.ready)modelTrigger.title=label+' · '+(chosen.note||modelBadges.unverified);
   $('#model-state').textContent=chosen?(chosen.ready?'':modelTrigger.title):data?.model_error||(fallback?modelTrigger.title:'');
   const banner=$('#gpu-banner');
-  banner.hidden=modelChoice!=='gpu'||gpu?.state!=='waking';
-  if(!banner.hidden)$('#gpu-banner-text').textContent=`30B waking (~${gpu.boot_estimate_sec||90}s)${fallback?' · '+label:''}`;
+  banner.hidden=!fallback;
+  if(!banner.hidden)$('#gpu-banner-text').textContent=modelLabels[modelChoice]+(presets[modelChoice].status==='waking'?' waking (~'+(gpu.boot_estimate_sec||90)+'s)':' pending')+' · Replies use '+label;
  }
  function selectModel(model){
   if(busy||settings.provider!=='openlens'||(!Object.hasOwn(modelLabels,model)&&!nvidiaViews.get(model)?.ready))return false;
-  modelChoice=model;write('model-choice',model);renderModelControls();updateComposer();
+  followDefault=false;modelChoice=model;write('model-choice',model);renderModelControls();updateComposer();
   return true;
  }
  modelTrigger.addEventListener('click',()=>modelMenu.hidden?openModelMenu():closeModelMenu(true));
@@ -684,8 +702,9 @@
   if(!selectModel(model))return toast('This model is not available.');
   const prompt=$('#prompt');if(!prompt.value)prompt.value=nvidiaViews.get(model)?.capability==='image'?'A glass prism splitting sunlight across a stone desk.':'Compare local and cloud AI inference. Explain the privacy, cost, and performance trade-offs.';
   updateComposer();prompt.focus();
-  if(model==='gpu'&&gpuState()?.state==='sleeping'&&gpuState().wake_available){
-   presence.wake(settings.apiKey||'',base()).then(()=>checkHealth()).catch(error=>toast(error.message));
+  const preset=presetState(gpuState(),model);
+  if(gpuIds.includes(model)&&preset.state==='sleeping'&&preset.wake_available){
+   presence.wake(settings.apiKey||'',base(),model).then(()=>checkHealth()).catch(error=>toast(error.message));
   }
  });
  async function checkHealth(initial=false){

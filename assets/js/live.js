@@ -22,6 +22,10 @@
   detail.textContent=gpu?.state==='waking'?`${fmt(gpu.boot_elapsed_sec)} elapsed · ~${gpu.boot_estimate_sec}s estimated`:gpu?.notice||'';
   detail.hidden=!detail.textContent;
   $('#gpu-model').textContent=gpu?.active_model||'—';
+  for(const [id,node] of [['qwen4-35b-a3b','#live-qwen4'],['qwen3-30b-a3b','#live-qwen3']]){
+   const state=gpu?.presets?.[id]?.state;
+   $(node).textContent=({live:'Live',waking:'Waking',sleeping:'Sleeping',pending:'Pending'})[state]||(gpu?'Pending':'—');
+  }
   $('#gpu-uptime').textContent=fmt(gpu?.uptime_sec);
   $('#gpu-idle').textContent=gpu?.idle_remaining_sec==null?(gpu?.state==='live'?'In use or visitors present':'—'):fmt(gpu.idle_remaining_sec);
   $('#router-state').textContent=router?.status==='ok'?'Online':'—';

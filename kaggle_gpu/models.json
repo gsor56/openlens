@@ -1,0 +1,22 @@
+{
+  "qwen4-35b-a3b": {
+    "name": "Qwen4-35B-A3B-abliterated",
+    "repo": "orcarouter/Qwen4-35B-A3B-abliterated-GGUF",
+    "revision": "5096b5c5e4365edd6c1e93947c01273948280a37",
+    "filename": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+    "size": 33102024960,
+    "sha256": "8cc81078927708fca0b07a3d65d98a763e367a932a91a7450887a960cf578771",
+    "context": 32768,
+    "gated": true
+  },
+  "qwen3-30b-a3b": {
+    "name": "Qwen3-30B-A3B-abliterated",
+    "repo": "mradermacher/Qwen3-30B-A3B-abliterated-GGUF",
+    "revision": "5eed9fdfc8dd2a614fa0f344befbb68d9e049978",
+    "filename": "Qwen3-30B-A3B-abliterated.Q4_K_M.gguf",
+    "size": 18556686304,
+    "sha256": "60549f0232ed856dd0268e006e8f764620ea3eeaac3239ff0843e647dd9ae128",
+    "context": 16384,
+    "gated": false
+  }
+}

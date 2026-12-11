@@ -131,7 +131,11 @@ async def check_chat_discovery(browser, origin):
         await focus(primary)
         await endpoint_is(rotated)
         assert len(config_requests) == 2
+        await page.evaluate("document.documentElement.dataset.theme='dark'")
         await page.locator('#header-settings').click()
+        close = page.get_by_role('button', name='Close settings')
+        await expect(close.locator('svg')).to_be_visible()
+        assert await close.evaluate("el => getComputedStyle(el).color === 'rgb(240, 240, 240)' && getComputedStyle(el.querySelector('path')).stroke === getComputedStyle(el).color")
         await page.locator('#endpoint').fill(custom)
         await page.locator('#settings-form button[type=submit]').click()
         await expect(page.locator('#connection-label')).to_have_text('Server unavailable')
@@ -338,8 +342,9 @@ async def check_model_switcher(browser, origin):
             return await route.fulfill(status=204, headers=headers)
         if route.request.url.endswith('/health'):
             payload = {'status': 'ok', 'model_id': 'fast', 'model_ready': True, 'active_jobs': 1,
-                       'gpu': {'state': 'waking', 'boot_estimate_sec': 90},
-                       'models': [{'id': 'fast', 'ready': True}, {'id': 'gpu', 'ready': False}]}
+                       'default_model': 'qwen4-35b-a3b', 'gpu': {'state':'waking','boot_estimate_sec':90,
+                       'presets': {'qwen4-35b-a3b': {'state':'waking'}, 'qwen3-30b-a3b': {'state':'pending'}}},
+                       'models': [{'id':'fast','ready':True},{'id':'qwen4-35b-a3b','ready':False},{'id':'qwen3-30b-a3b','ready':False}]}
             return await route.fulfill(json=payload, headers=headers)
         if route.request.url.endswith('/enqueue'):
             requests.append(route.request.post_data_json)
@@ -355,16 +360,20 @@ async def check_model_switcher(browser, origin):
         await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
         await page.route(endpoint + '/**', mock)
         await page.goto(origin + '/chat/')
-        await expect(page.locator('#gpu-banner')).to_contain_text('30B waking')
+        await expect(page.locator('#gpu-banner')).to_contain_text('35B GPU waking')
         model = page.locator('#composer #model-preset')
         menu = page.get_by_role('menu', name='Available models')
         everyday = menu.locator('[data-model=fast]')
-        gpu = menu.locator('[data-model=gpu]')
+        gpu = menu.locator('[data-model=qwen4-35b-a3b]')
         await expect(model).to_have_text('Fast CPU')
         await model.press('ArrowDown')
         await expect(gpu).to_be_focused()
         await expect(gpu).to_have_attribute('aria-checked', 'true')
         await expect(gpu).to_contain_text('Waking')
+        await expect(gpu).to_contain_text('32K')
+        await page.keyboard.press('ArrowDown')
+        await expect(menu.locator('[data-model=qwen3-30b-a3b]')).to_be_focused()
+        await expect(menu.locator('[data-model=qwen3-30b-a3b]')).to_contain_text('Pending')
         await page.keyboard.press('ArrowDown')
         await expect(everyday).to_be_focused()
         popup, composer = await menu.bounding_box(), await page.locator('#composer').bounding_box()
@@ -464,8 +473,10 @@ async def check_live_and_launch(browser, origin):
         await expect(page.locator('#gpu-state')).to_have_text('Live on 2× T4')
         await page.screenshot(path=str(OUT/'live-mobile.png'))
         await page.goto(site + '/chat/')
-        await expect(page.get_by_role('heading', name='Qwen3 30B')).to_be_visible()
         launch = page.locator('#launch-intro')
+        await expect(page.get_by_role('heading', name='Qwen4 35B')).to_be_visible()
+        await launch.press('ArrowRight')
+        await expect(page.get_by_role('heading', name='Qwen3 30B')).to_be_visible()
         emblem = launch.locator('.launch-emblem')
         logo = emblem.locator('#launch-qwen')
         await expect(logo).to_have_js_property('naturalWidth', 256)
@@ -551,10 +562,15 @@ async def check_nvidia_reviews(browser, origin):
         await page.route(endpoint + '/**', mock)
         await page.goto(origin + '/chat/')
         launch = page.locator('#launch-intro')
-        await expect(launch).to_have_attribute('data-slide', 'gpu')
+        await expect(launch).to_have_attribute('data-slide', 'qwen4-35b-a3b')
         await expect(page.locator('#launch-badge')).to_have_text('Pending')
         await expect(page.locator('#launch-play, #launch-jump')).to_have_count(0)
-        await expect(launch).to_have_attribute('data-slide', models[0]['id'], timeout=11000)
+        await expect(launch).to_have_attribute('data-slide', 'qwen3-30b-a3b', timeout=11000)
+        await launch.press('ArrowRight')
+        await expect(launch).to_have_attribute('data-slide', models[0]['id'])
+        logo = page.locator('#launch-hosted-logo')
+        await expect(logo).to_have_attribute('src', re.compile(r'/minimaxai\.png$'))
+        await expect(logo).to_be_visible()
         box = await launch.bounding_box()
         x, y = box['x']+box['width']*.67, box['y']+box['height']*.55
         await page.mouse.move(x,y)
@@ -563,7 +579,11 @@ async def check_nvidia_reviews(browser, origin):
         await page.mouse.up()
         await expect(launch).to_have_attribute('data-slide', models[1]['id'])
         await expect(page.locator('#launch-title')).to_have_text(models[1]['name'])
+        await expect(logo).to_have_attribute('src', re.compile(r'/mistralai\.png$'))
+        await expect(logo).to_be_visible()
         await launch.press('ArrowRight')
+        await expect(logo).to_have_attribute('src', re.compile(r'/moonshotai\.png$'))
+        await expect(logo).to_be_visible()
         await launch.press('ArrowRight')
         await expect(launch).to_have_attribute('data-slide', models[3]['id'])
         logo = page.locator('#launch-hosted-logo')
@@ -596,7 +616,7 @@ async def check_nvidia_reviews(browser, origin):
         await page.locator('#launch-dismiss').click()
         await page.locator('#model-preset').click()
         menu = page.get_by_role('menu', name='Available models')
-        await expect(menu.locator('[data-model]')).to_have_count(len(models)+2)
+        await expect(menu.locator('[data-model]')).to_have_count(len(models)+3)
         await expect(page.get_by_role('link', name=re.compile('Model usage & privacy'))).to_have_attribute('href','../third-party-models/')
         for query, badge in [('Gemma 3 4B', 'Unavailable'), ('FLUX 3 Image Klein','Unavailable'),
                              ('Nemotron 3.5 Embed 1B', 'Working · API only'), ('Fixture model', 'Deprecated')]:

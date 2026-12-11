@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .gpu_catalog import GPU_MODELS, QWEN4
+
 ASSISTANT = "<|im_start|>assistant\n"
 THINK_OPEN = "<think>\n"
 THINK_CLOSE = "\n</think>\n\n"
@@ -183,6 +185,8 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
     if hosted and upstream.model == "moonshotai/kimi-k3.1-pro":
         body["chat_template_kwargs"] = {"enable_thinking": bool(thought_tokens)}
     if upstream.relay:
+        if upstream.model == GPU_MODELS[QWEN4]["name"] and thought_tokens:
+            options.update(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=1.0)
         body.update(options, chat_template_kwargs={"enable_thinking": bool(thought_tokens)},
                     max_tokens=(GPU_SERVER_THINK_BUDGET if thought_tokens else 0) + answer_tokens, cache_prompt=True)
     if schema is not None:

@@ -1,5 +1,13 @@
 # OpenLens build status
 
+## Two selectable Kaggle models · 2026-12-11 UTC
+
+- **Qwen3 30B is not working in public chat yet.** Its private Dataset is READY and the separate two-T4 Kaggle preflight generated text; neither is a registered production worker. The private `openlens-gpu` quick-save attaches that Dataset without starting a session. The owner must enable its existing `GPU_SHARED_SECRET` under Kaggle **Add-ons → Secrets** and Save & Run with GPU T4 ×2. Do not send that secret in chat. Automatic wake remains off on the rotating tunnel.
+- Qwen4 35B is the default **preference**, not a claim of GPU availability. Verified the 33,102,024,960-byte Mix-33G file's revision and SHA-256 from repository metadata. An authenticated weights HEAD returned HTTP 403 GatedRepo. No weights were downloaded or uploaded; no Qwen4 inference or 32K memory fit is claimed. Request access to the exact repo, authorize a read-only HF token in the private Kaggle publisher, then stage a private Dataset using the README instructions.
+- One private worker loads one preset. The router requires the claimed model in the worker inventory and a completed, nonempty authenticated WebSocket inference check before registration. A different or missing preset uses the disclosed fallback. Only the matching model gets a Live badge. CUDA release selection requires both official CUDA 12.8 archives and SHA-256 digests; the verified minimum/fallback is b13171.
+- Altare accepted the dual-model restart at 09:00:13 UTC. Six runtime files passed read-back. At 09:01:45 UTC the Pages-origin health check passed on `https://lakes-occupational-beverage-potatoes.trycloudflare.com` with Fast available and **both GPU presets pending**. Python: 102 passed, one Linux-only skip. Playwright: 30 interaction and nine capture checks passed; all 31 routes and 954 relative links/assets/fragments verified.
+- On the preceding live Pages release, hosted Bolt returned PONG: 2.207 s to first text, 2.233 s to done. A real FLUX.2 image frame arrived at 3.568 s and downloaded as a decoded 512×512 WebP (5,636 bytes). These were hosted text and image routes, **not Kaggle**.
+
 ## Image generation, hosted quota and Kaggle pairing · 2026-12-11 UTC
 
 - Nine targeted hosted probes still returned 404. That does not establish deprecation. The new limit is 40 requests per rolling minute, 250 per rolling day, with visible cancellable waits and no replay after partial output. FLUX 3 remains disabled. A second public endpoint from the FLUX.2 maker returned a decoded 512×512 WebP through the adapter in 8.125 s before deployment.

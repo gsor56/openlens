@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hmac
 import json
 import os
@@ -18,10 +18,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .inference import Upstream
+from .inference import Upstream, upstream_completion
+from .gpu_catalog import GPU_MODELS, MODEL_IDS, QWEN3, QWEN4, ROOT, checked_id
 
-GPU_MODEL = "Qwen3-30B-A3B-abliterated"
-ROOT = Path(__file__).resolve().parents[1] / "kaggle_gpu"
+GPU_MODEL = GPU_MODELS[QWEN3]["name"]
 PAIRING_FILE = ROOT.parent / "runtime" / "secrets" / ".gpu-shared-secret"
 SLUG = re.compile(r"[a-zA-Z0-9_-]{2,64}/[a-zA-Z0-9_-]{2,96}")
 TUNNEL = re.compile(r"https://[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com")
@@ -49,6 +49,16 @@ class KaggleConfig:
     router: str = ""
     auto_wake: bool = True
     model_kernel: str = ""
+    model_id: str = QWEN3
+    default_model: str = QWEN4
+    qwen3_dataset: str = ""
+    qwen4_dataset: str = ""
+
+    def for_model(self, model_id: str):
+        checked_id(model_id)
+        dataset = self.qwen3_dataset if model_id == QWEN3 else self.qwen4_dataset
+        return replace(self, model_id=model_id, dataset=dataset or (self.dataset if model_id == self.model_id else ""),
+                       model_kernel=self.model_kernel if model_id == self.model_id else "")
 
     @classmethod
     def from_env(cls):
@@ -60,10 +70,12 @@ class KaggleConfig:
                     secret = handle.read(130).strip()
             except (OSError, UnicodeError):
                 secret = ""
+        default = checked_id(os.getenv("DEFAULT_GPU_MODEL", QWEN4))
         return cls(secret, os.getenv("KAGGLE_API_TOKEN", ""),
                    os.getenv("KAGGLE_KERNEL_SLUG", ""), os.getenv("KAGGLE_MODEL_DATASET", ""),
                    os.getenv("ALTARE_PUBLIC_URL", "").rstrip("/"), os.getenv("KAGGLE_AUTO_WAKE", "1") == "1",
-                   os.getenv("KAGGLE_MODEL_KERNEL", ""))
+                   os.getenv("KAGGLE_MODEL_KERNEL", ""), checked_id(os.getenv("GPU_MODEL_ID", default)), default,
+                   os.getenv("KAGGLE_QWEN3_DATASET", ""), os.getenv("KAGGLE_QWEN4_DATASET", ""))
 
     @property
     def can_register(self):
@@ -83,7 +95,8 @@ def stage_kernel(config: KaggleConfig, directory: Path) -> None:
     metadata.update(id=config.kernel, dataset_sources=[config.dataset] if config.dataset else [],
                     kernel_sources=[config.model_kernel] if config.model_kernel and not config.dataset else [])
     source = (ROOT / "kernel.py").read_text(encoding="utf-8")
-    public = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset}
+    public = {"ALTARE_PUBLIC_URL": config.router, "KAGGLE_MODEL_DATASET": config.dataset,
+              "GPU_MODEL_ID": checked_id(config.model_id), "models": GPU_MODELS}
     if not config.dataset:
         public["KAGGLE_MODEL_KERNEL"] = config.model_kernel
     if source.count("DEPLOYMENT = {}") != 1:
@@ -127,6 +140,7 @@ class GPU:
         self.lock = asyncio.Lock()
         self.registered: Registration | None = None
         self.waking_since: float | None = None
+        self.target = config.default_model
         self.next_push = 0.0
         self.push_task: asyncio.Task | None = None
         self.failure = ""
@@ -141,9 +155,17 @@ class GPU:
     def status(self, humans: int = 0, *, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
         waiting = self.waking_since is not None
+        active = MODEL_IDS[self.route.model] if self.route else None
+        target = active or (self.target if waiting else self.config.default_model)
+        presets = {}
+        for key, spec in GPU_MODELS.items():
+            can_wake = self.config.for_model(key).can_wake
+            state = "live" if key == active else "waking" if waiting and key == target else "sleeping" if can_wake else "pending"
+            presets[key] = {"state": state, "wake_available": can_wake and not active and not waiting, "context": spec["context"]}
         return {"state": "live" if self.registered else "waking" if waiting else "sleeping",
-                "model": GPU_MODEL, "active_model": GPU_MODEL if self.registered else None,
-                "devices": "2× T4" if self.registered else None, "wake_available": self.config.can_wake,
+                "model": GPU_MODELS[target]["name"], "active_model": self.route.model if self.route else None,
+                "model_id": target, "active_model_id": active, "default_model": self.config.default_model, "presets": presets,
+                "devices": "2× T4" if self.registered else None, "wake_available": presets[target]["wake_available"],
                 "boot_elapsed_sec": int(now - self.waking_since) if waiting else None,
                 "boot_estimate_sec": BOOT_ESTIMATE,
                 "uptime_sec": max(0, int(now - self.registered.started)) if self.registered else None,
@@ -151,48 +173,59 @@ class GPU:
                 if self.registered and not humans and not self.inflight else None,
                 "retry_after_sec": max(0, int(self.next_push - now + 0.999)), "notice": self.failure or None}
 
-    async def wake(self, *, automatic=False) -> bool:
+    async def wake(self, *, automatic=False, model_id=None) -> bool:
+        config = self.config.for_model(model_id or self.config.default_model)
         async with self.lock:
             now = time.monotonic()
-            if (not self.config.can_wake or (automatic and not self.config.auto_wake) or self.registered
+            if (not config.can_wake or (automatic and not config.auto_wake) or self.registered
                     or self.waking_since is not None or now < self.next_push or (self.push_task and not self.push_task.done())):
                 return False
             self.next_push = now + WAKE_COOLDOWN
             self.waking_since = now
             self.failure = ""
-            self.push_task = asyncio.create_task(self.push(now))
+            self.target = config.model_id
+            self.push_task = asyncio.create_task(self.push(now, config))
             return True
 
-    async def push(self, attempt: float) -> None:
+    async def push(self, attempt: float, config: KaggleConfig) -> None:
         try:
-            await push_kernel(self.config)
+            await push_kernel(config)
         except (OSError, RuntimeError, ValueError, TimeoutError):
             async with self.lock:
                 if self.waking_since == attempt:
                     self.waking_since = None
                     self.failure = "Kaggle could not start. Check the private kernel, Dataset access and quota."
 
-    async def healthy(self, upstream: Upstream) -> bool:
+    async def healthy(self, upstream: Upstream, *, verify_stream=False) -> bool:
         try:
             async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5) as client:
                 headers = {"Authorization": "Bearer " + upstream.api_key}
                 response = await client.get(upstream.base_url + "/models", headers=headers)
-                if not response.is_success or not any(isinstance(item, dict) and item.get("id") == GPU_MODEL
+                if not response.is_success or not any(isinstance(item, dict) and item.get("id") == upstream.model
                                                        for item in response.json().get("data", [])):
                     return False
                 health = await client.get(upstream.base_url.removesuffix("/v1") + "/health", headers=headers)
-                return health.is_success
-        except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+                if not health.is_success or not verify_stream:
+                    return health.is_success
+                async with asyncio.timeout(18):
+                    answered = False
+                    async for kind, delta in upstream_completion(client, upstream, [{"role":"user", "content":"Reply with OK."}],
+                                                                 thought_tokens=0, answer_tokens=24, temperature=0.2):
+                        answered |= kind == "content" and bool(delta.strip())
+                    return answered
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError, TimeoutError, RuntimeError):
             return False
 
     async def register(self, url: str, model: str) -> tuple[str, int]:
-        if not TUNNEL.fullmatch(url) or model != GPU_MODEL:
+        if not TUNNEL.fullmatch(url) or model not in MODEL_IDS:
             return "", 422
         upstream = Upstream(url + "/v1", model, self.config.secret, relay=True)
         async with self.lock:
             if self.registered:
                 return (self.registered.lease, 200) if self.registered.upstream == upstream else ("", 409)
-            if not await self.healthy(upstream):
+            if self.waking_since is not None and MODEL_IDS[model] != self.target:
+                return "", 409
+            if not await self.healthy(upstream, verify_stream=True):
                 return "", 503
             now = time.monotonic()
             self.registered = Registration(upstream, secrets.token_urlsafe(32), now)

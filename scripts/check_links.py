@@ -36,7 +36,9 @@ def main():
     for route in routes:
         path = ROOT / route / 'index.html'
         page = parsed.get(path)
-        if not page or not any(link.endswith('assets/js/presence.js') for _, _, link in page.links):
+        if not page or not any(tag == 'script' and key == 'src' and
+                               urljoin(SITE + route, link).split('?', 1)[0] == SITE + 'assets/js/presence.js'
+                               for tag, key, link in page.links):
             errors.append(f'Missing page or shared presence: {route or "home"}')
     hub = parsed[ROOT / 'architecture' / 'index.html']
     hub_guides = {url.removeprefix('../') for tag, key, url in hub.links if tag == 'a' and url.startswith('../topics/')}

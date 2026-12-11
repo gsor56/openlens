@@ -12,12 +12,14 @@
   mistralai:['Mistral AI','spark'],moonshotai:['Moonshot AI','orbit'],'perplexity-ai':['Perplexity','prism'],
   poolside:['Poolside','ripple'],snowflake:['Snowflake','snow'],'stepfun-ai':['StepFun','step'],
   thinkingmachines:['Thinking Machines','fold'],'z-ai':['Z.ai','glitch']};
- const qwen={id:'gpu',name:'Qwen3 30B',accent:'#7655ef',halo:'#55bbdb'};
- const qwenStates={setup:['Pending','The dual-T4 engine is pending. Fast CPU remains available.'],
+ const gpuSlides=[{id:'qwen4-35b-a3b',name:'Qwen4 35B',size:'35B',context:'32K',maker:'qwen',accent:'#7363f5',halo:'#4ed3c7'},
+  {id:'qwen3-30b-a3b',name:'Qwen3 30B',size:'30B',context:'16K',maker:'qwen',accent:'#7655ef',halo:'#55bbdb'}];
+ const qwen=gpuSlides[0];
+ const qwenStates={setup:['Pending','Not live in OpenLens yet. Fast CPU answers in the meantime.'],
   sleeping:['Sleeping','The dual-T4 engine is asleep. Fast CPU answers until the GPU is ready.'],
   waking:['Waking…','The dual-T4 engine is starting. Fast CPU answers while it warms up.'],
-  live:['Live','Qwen3 30B is live on two T4 GPUs.']};
- let seen=false, hiding=null, timer=null, index=0, slides=[qwen], gpu={}, returnScroll=null, drag=null;
+  live:['Live','This model is serving chat on two T4 GPUs.']};
+ let seen=false, hiding=null, timer=null, index=0, slides=[...gpuSlides], gpu={}, returnScroll=null, drag=null;
  let hoverPause=false, focusPause=false, suppressClickUntil=0, tapTime=0, tapCount=0, effectTimer=null, animation=null;
  let frame=0, offsetX=0, offsetY=0, speedX=0, speedY=0, targetX=0, targetY=0;
  const eggs=new Set();
@@ -30,7 +32,11 @@
  const isOpen=()=>!panel.hidden&&!panel.inert;
  const color=(value,fallback)=>/^#[a-f0-9]{6}$/i.test(value)?value:fallback;
  const current=()=>slides[index]||qwen;
- const vendor=model=>model.id==='gpu'?'qwen':model.id.split(':').at(-1).split('/')[0];
+ const logoFiles=Object.freeze({minimaxai:'minimaxai.png',mistralai:'mistralai.png',moonshotai:'moonshotai.png',nvidia:'nvidia.png',
+  bigcode:'bigcode.png',fastino:'fastino.png',google:'google.png','black-forest-labs':'black-forest-labs.png',
+  'perplexity-ai':'perplexity-ai.png',poolside:'poolside.png',snowflake:'snowflake.png','stepfun-ai':'stepfun-ai.png',
+  thinkingmachines:'thinkingmachines.png','z-ai':'z-ai.png'});
+ const vendor=model=>model.maker||model.id.replace(/^nvidia:/,'').split('/')[0];
  function schedule(){
   clearTimeout(timer);
   if(isOpen()&&slides.length>1&&!motion.matches&&!hoverPause&&!focusPause&&!drag&&!document.hidden&&!$('dialog[open]')){
@@ -43,30 +49,38 @@
  function renderSlide(announce=false){
   const model=current(), maker=vendor(model), isQwen=maker==='qwen';
   const [name]=makers[maker]||['Third-party'];
-  const [qwenBadge,qwenDescription]=qwenStates[gpu.status]||qwenStates.setup;
+  const preset=gpu[model.id]||{}, [qwenBadge,qwenDescription]=qwenStates[preset.status]||qwenStates.setup;
   slide.setAttribute('aria-live',announce?'polite':'off');slide.setAttribute('aria-label',(index+1)+' of '+slides.length);
   $('#launch-title').textContent=model.name;
   $('#launch-description').textContent=isQwen?qwenDescription:model.description||model.kind||'Third-party model';
   badge.textContent=isQwen?qwenBadge:model.badge||'Not verified';
-  badge.dataset.status=isQwen?gpu.status||'setup':model.status||'unverified';
+  badge.dataset.status=isQwen?preset.status||'setup':model.status||'unverified';
   badge.title=isQwen?qwenDescription:model.note||'';
   panel.dataset.slide=model.id;panel.dataset.brand=isQwen?'qwen':'hosted';
   panel.style.setProperty('--launch-brand',color(model.accent,qwen.accent));
   panel.style.setProperty('--launch-halo',color(model.halo,qwen.halo));
   logoButton.setAttribute('aria-label',`${name} logo`);
-  const src=isQwen||!Object.hasOwn(makers,maker)?'':`../assets/model-marks/${maker}.png`;
-  if(src&&hostedLogo.getAttribute('src')!==src)hostedLogo.src=src;
-  qwenLogo.hidden=!isQwen;hostedLogo.hidden=!src||hostedLogo.complete&&!hostedLogo.naturalWidth;
-  mark.hidden=isQwen||!hostedLogo.hidden;mark.textContent=model.mark||name.slice(0,2);
-  const chips=isQwen?['Qwen3 30B-A3B','2× T4 · 32 GB VRAM','Dedicated GPU',qwenBadge]:
+  const src=logoFiles[maker];
+  qwenLogo.hidden=!isQwen;
+  mark.textContent=model.mark||name.slice(0,2);
+  if(hostedLogo.dataset.maker!==maker){
+   hostedLogo.dataset.maker=maker;hostedLogo.hidden=true;
+   if(src){
+    hostedLogo.src='../assets/model-marks/'+src;
+    hostedLogo.decode().then(()=>{
+     if(hostedLogo.dataset.maker===maker&&vendor(current())===maker){hostedLogo.hidden=false;mark.hidden=true;}
+    }).catch(()=>{});
+   }else hostedLogo.removeAttribute('src');
+  }
+  mark.hidden=isQwen||!hostedLogo.hidden;
+  const chips=isQwen?[model.name+'-A3B','2× T4',model.context+' context',qwenBadge]:
    [name,model.kind,'Third-party model',model.ready?'Available in OpenLens':model.badge];
   decorations.forEach((element,position)=>{element.textContent=chips[position]||'';});
-  tryButton.hidden=isQwen?!(gpu.selectable&&['live','sleeping'].includes(gpu.status)):!model.ready;
-  $('#launch-try-label').textContent=isQwen?'Try 30B':'Use this model';
+  tryButton.hidden=isQwen?!preset.selectable:!model.ready;
+  $('#launch-try-label').textContent=isQwen?'Try '+model.size:'Use this model';
   $('#launch-swipe').hidden=slides.length<2;
  }
- hostedLogo.addEventListener('error',()=>{hostedLogo.hidden=true;if(vendor(current())!=='qwen')mark.hidden=false;});
- hostedLogo.addEventListener('load',()=>{if(vendor(current())!=='qwen'){hostedLogo.hidden=false;mark.hidden=true;}});
+
  function move(delta,announce=true){
   if(slides.length<2)return;
   clearEffect();index=(index+delta+slides.length)%slides.length;renderSlide(announce);
@@ -147,7 +161,7 @@
  document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('close',schedule));
  document.addEventListener('openlens:models',event=>{
   const previous=current().id, count=slides.length;
-  gpu=event.detail.gpu;slides=[qwen,...event.detail.models];
+  gpu=event.detail.gpu;slides=[...gpuSlides,...event.detail.models];
   index=Math.max(0,slides.findIndex(model=>model.id===previous));
   if(current().id!==previous)clearEffect();
   renderSlide();if(count!==slides.length)schedule();

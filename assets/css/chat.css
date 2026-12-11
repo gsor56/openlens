@@ -67,6 +67,8 @@
  --launch-ray-b:var(--launch-brand);--launch-action:color-mix(in srgb,var(--surface) 82%,var(--launch-brand));
  --launch-action-ink:var(--text);
 }
+#settings-modal [data-close]{display:grid;place-items:center;color:var(--text);background:var(--subtle)}
+#settings-modal [data-close] svg{display:block;pointer-events:none}
 .launch-intro[data-brand=hosted] .launch-spark{background:linear-gradient(140deg,var(--launch-halo),var(--launch-brand) 55%,var(--launch-halo))}
 .launch-intro:focus{outline:none}
 .launch-intro:focus-visible .launch-swipe-hint{color:var(--launch-ink);text-decoration:underline;text-underline-offset:.18em}

@@ -32,7 +32,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import images, inference, research
-from .gpu import GPU, GPU_MODEL, KaggleConfig
+from .gpu import GPU, KaggleConfig
+from .gpu_catalog import GPU_MODELS, MODEL_IDS
 from .model_catalog import DEFAULT_MODEL, ModelSpec
 from .model_runtime import ModelRuntime
 from .nvidia import MAX_RATE_WAIT, PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit
@@ -109,7 +110,7 @@ class EnqueueRequest(BaseModel):
     use_browser: bool = True
     deep_read: bool = False
     agent_mode: bool = False
-    model: str = Field(default="gpu", max_length=128, pattern=r"^(?:fast|gpu|nvidia:[a-z0-9_.-]+/[a-z0-9_.-]+)$")
+    model: str = Field(default="gpu", max_length=128, pattern=r"^(?:fast|gpu|qwen4-35b-a3b|qwen3-30b-a3b|nvidia:[a-z0-9_.-]+/[a-z0-9_.-]+)$")
     auto_route: bool = False
     use_python: bool = False
     temperature: float = Field(default=0.2, ge=0, le=0.2)
@@ -180,6 +181,7 @@ class GPULease(BaseModel):
 
 class GPUWake(BaseModel):
     session_id: str | None = Field(default=None, pattern=SESSION_PATTERN)
+    model: Literal["qwen4-35b-a3b", "qwen3-30b-a3b"] | None = None
 
 
 @dataclass(frozen=True)
@@ -1152,10 +1154,23 @@ async def stream_cpu_fallback(job, client, sources, retrieval_attempted, began, 
         await stream_answer(job, client, sources, retrieval_attempted, began, agent=agent)
 
 
+def gpu_selection(selection: str) -> str | None:
+    return gpu.config.default_model if selection == "gpu" else selection if selection in GPU_MODELS else None
+
+
+def gpu_upstream(selection: str):
+    requested = gpu_selection(selection)
+    if not requested:
+        return None
+    if gpu.route and MODEL_IDS.get(gpu.route.model) == requested:
+        return gpu.route
+    return UPSTREAM if requested == gpu.config.default_model else None
+
+
 def route_id(upstream: inference.Upstream | None) -> str:
     if upstream and upstream.service in {"nvidia", "maker_image"}:
         return NVIDIA_PREFIX + upstream.model
-    return ("gpu" if upstream.relay else "upstream") if upstream else "fast"
+    return (MODEL_IDS[upstream.model] if upstream.relay else "upstream") if upstream else "fast"
 
 
 def served_model(job: Job) -> str:
@@ -1165,12 +1180,13 @@ def served_model(job: Job) -> str:
 async def announce_route(job: Job):
     active = served_model(job)
     state = gpu.status()["state"]
-    fallback = not job.image and not job.auto_routed and job.payload.model == "gpu" and active != "gpu"
+    requested = gpu_selection(job.payload.model)
+    fallback = bool(not job.image and not job.auto_routed and requested and active != requested)
     row = nvidia_models.models.get(job.upstream.model, {}) if job.upstream else {}
     model = row.get("name", job.upstream.model) if job.upstream else job.model.name
     await emit(job, "status", phase="model_route", model_id=active, model=model, gpu_state=state, fallback=fallback,
                auto_routed=job.auto_routed, capability="image" if job.image else "chat", requested_model=job.payload.model,
-               message=f"Using {model}" + (" while the 30B model is unavailable." if fallback else "."))
+               message=f"Using {model}" + (f" while {GPU_MODELS[requested]['name']} is unavailable." if fallback else "."))
 
 
 async def generate_image(job: Job, text: str):
@@ -1327,7 +1343,7 @@ class QueueManager:
     def claim(self, job: Job) -> bool:
         if job.uses_tools and any(active.uses_tools for active in self.active.values()):
             return False
-        preferred = (gpu.route or UPSTREAM) if job.payload.model == "gpu" and not job.image else job.upstream
+        preferred = gpu_upstream(job.payload.model) if gpu_selection(job.payload.model) and not job.image else job.upstream
         if self.free(preferred):
             job.upstream = preferred
             return True
@@ -1483,10 +1499,11 @@ async def health():
             "mode": "fast_search" if manager.heavy_load or browser_available == "0" else "full_browser",
             "browser_available": {"1": True, "0": False}.get(browser_available),
             "estimated_job_sec": round(manager.average_seconds), "model": primary.model if primary else model_runtime.model.name,
-            "model_id": "gpu" if gpu.route else "upstream" if UPSTREAM else "fast",
-            "model_provider": "kaggle" if gpu.route else "upstream" if UPSTREAM else "local", "default_model": "gpu",
+            "model_id": route_id(primary),
+            "model_provider": "kaggle" if gpu.route else "upstream" if UPSTREAM else "local", "default_model": gpu.config.default_model,
             "model_loading": "fast" if model_runtime.target else None, "model_error": model_runtime.error,
-            "models": [{"id": "gpu", "name": GPU_MODEL, "ready": bool(gpu.route)},
+            "models": [*({"id": key, "name": spec["name"], "context": spec["context"], "ready": bool(gpu.route and gpu.route.model == spec["name"])}
+                         for key, spec in GPU_MODELS.items()),
                        {"id": "fast", "name": DEFAULT_MODEL.name, "ready": fast_ready}, *nvidia_models.views()],
             "nvidia": {"configured": nvidia_models.configured, "checked_on": nvidia_models.checked_on},
             "routing": {"auto": True, "load_threshold": AUTO_LOAD_THRESHOLD, "hosted_slots": HOSTED_SLOTS,
@@ -1533,9 +1550,9 @@ async def gpu_wake(payload: GPUWake, request: Request):
         await authorize(request)
     elif not payload.session_id or not presence.verified(payload.session_id):
         raise HTTPException(403, "Interact with this visible OpenLens page before waking the GPU.")
-    if not gpu.config.can_wake:
+    if not gpu.config.for_model(payload.model or gpu.config.default_model).can_wake:
         raise HTTPException(503, "Kaggle prewarm is not configured on this router.")
-    started = await gpu.wake()
+    started = await gpu.wake(model_id=payload.model)
     presence.broadcast()
     return {**presence.snapshot()["gpu"], "started": started}
 
@@ -1594,7 +1611,7 @@ async def websocket_presence(websocket: WebSocket):
 async def enqueue(payload: EnqueueRequest, request: Request):
     explicit_image = nvidia_models.capability(payload.model) == "image"
     image = explicit_image or images.requested(payload.messages[-1].content)
-    upstream = (gpu.route or UPSTREAM) if payload.model == "gpu" else None
+    upstream = gpu_upstream(payload.model)
     try:
         if payload.model.startswith(NVIDIA_PREFIX) and payload.model.removeprefix(NVIDIA_PREFIX) not in nvidia_models.models:
             raise NvidiaError(422, "Unknown hosted model.")
