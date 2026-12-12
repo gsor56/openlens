@@ -19,7 +19,11 @@ class StateTests(unittest.TestCase):
         state = GPUState()
         state.transition("QUEUED_ON_KAGGLE", model_id=gpu.QWEN4, now=100)
         self.assertEqual(state.reconcile("QUEUED", now=819), "")
-        self.assertEqual(state.tick(820), "Kaggle T4 queue timed out")
+        self.assertEqual(state.tick(820), "")
+        self.assertEqual(state.state, "QUEUED_ON_KAGGLE")
+        self.assertTrue(state.data["manual_stop_hold"])
+        self.assertEqual(state.data["queued_since"], 100)
+        self.assertIn("timed out", state.data["reason"])
         state.transition("COOLDOWN", now=820)
         state.tick(879)
         self.assertEqual(state.state, "COOLDOWN")
@@ -94,6 +98,71 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.fsm.state, "COOLDOWN")
         self.assertIsNone(engine.wakes.state(time.time()).model_id)
         self.assertIn("session count of 2", engine.failure)
+        self.assertTrue(engine.fsm.data["manual_stop_hold"])
+        engine.fsm.tick(time.time() + 61)
+        self.assertFalse(await engine.wake(automatic=True))
+
+    async def test_preflight_queued_running_and_unknown_never_push(self):
+        for status in ("QUEUED", "RUNNING", "UNKNOWN"):
+            engine = gpu.GPU(CONFIG)
+            with patch.object(gpu, "read_kaggle_status", new=AsyncMock(return_value=status)), \
+                 patch.object(gpu.asyncio, "create_subprocess_exec", new_callable=AsyncMock) as launch:
+                self.assertTrue(await engine.wake())
+                await engine.push_task
+                launch.assert_not_awaited()
+            expected = {"QUEUED": "QUEUED_ON_KAGGLE", "RUNNING": "BOOTING", "UNKNOWN": "COOLDOWN"}[status]
+            self.assertEqual(engine.fsm.state, expected)
+            self.assertIsNone(engine.wakes.state(time.time()).model_id)
+            if status == "UNKNOWN":
+                self.assertTrue(engine.fsm.data["manual_stop_hold"])
+
+    async def test_queued_timeout_keeps_model_lock_and_elapsed_time(self):
+        engine = gpu.GPU(CONFIG)
+        engine.fsm.transition("QUEUED_ON_KAGGLE", model_id=gpu.QWEN3, now=time.time() - 800)
+        self.assertEqual(engine.fsm.tick(), "")
+        self.assertFalse(await engine.wake(model_id=gpu.QWEN4))
+        status = engine.status()
+        self.assertEqual(status["state"], "QUEUED_ON_KAGGLE")
+        self.assertEqual(status["model_id"], gpu.QWEN3)
+        self.assertGreaterEqual(status["queued_elapsed_sec"], 800)
+        self.assertIn("elapsed", status["phase_label"])
+
+    async def test_stop_cancels_pending_submission(self):
+        engine = gpu.GPU(CONFIG)
+        began = asyncio.Event()
+        async def pending(*args):
+            began.set()
+            await asyncio.Event().wait()
+        with patch.object(gpu, "push_kernel", new=pending):
+            self.assertTrue(await engine.wake())
+            await began.wait()
+            await asyncio.wait_for(engine.stop_worker(), 1)
+        self.assertTrue(engine.push_task.cancelled())
+        self.assertEqual(engine.fsm.state, "SLEEPING")
+        self.assertTrue(engine.fsm.data["manual_stop_hold"])
+
+    async def test_terminal_preflight_allows_exactly_one_push(self):
+        process = AsyncMock()
+        process.returncode = 0
+        process.stdout.read.side_effect = [b"Kernel version 28 successfully pushed.", b""]
+        process.wait.return_value = 0
+        with patch.object(gpu, "read_kaggle_status", new=AsyncMock(return_value="COMPLETE")) as status, \
+             patch.object(gpu.shutil, "which", return_value="kaggle"), \
+             patch.object(gpu.asyncio, "create_subprocess_exec", new=AsyncMock(return_value=process)) as launch:
+            await gpu.push_kernel(CONFIG.for_model(gpu.QWEN4), "a" * 43)
+        status.assert_awaited_once()
+        launch.assert_awaited_once()
+        self.assertEqual(launch.await_args.args[1:3], ("kernels", "push"))
+
+    async def test_status_failure_pauses_without_submission(self):
+        engine = gpu.GPU(CONFIG)
+        with patch.object(gpu, "read_kaggle_status", new=AsyncMock(side_effect=TimeoutError)), \
+             patch.object(gpu.asyncio, "create_subprocess_exec", new_callable=AsyncMock) as launch:
+            self.assertTrue(await engine.wake())
+            await engine.push_task
+        launch.assert_not_awaited()
+        self.assertTrue(engine.fsm.data["manual_stop_hold"])
+        self.assertEqual(engine.status()["phase_label"], "Paused · cooling down")
 
     async def test_server_text_does_not_inflate_model_speed_windows(self):
         metrics = telemetry.Metrics(started=100)

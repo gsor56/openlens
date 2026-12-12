@@ -134,6 +134,14 @@ def stage_kernel(config: KaggleConfig, directory: Path, wake_token: str = "") ->
 
 
 async def push_kernel(config: KaggleConfig, wake_token: str) -> None:
+    try:
+        status = await read_kaggle_status(config)
+    except (OSError, TimeoutError) as error:
+        raise WakePushError("Kaggle status could not be checked. GPU paused to avoid a duplicate session.", rejected=True, paused=True) from error
+    if status in {"QUEUED", "RUNNING"}:
+        raise ExistingKernel(status)
+    if status not in {"ERROR", "CANCEL_ACKNOWLEDGED", "COMPLETE", "CANCELED", "CANCELLED"}:
+        raise WakePushError("Kaggle status is unknown. GPU paused to avoid a duplicate session; check Kaggle before starting again.", rejected=True, paused=True)
     executable = shutil.which("kaggle")
     if not executable:
         raise WakePushError("The Kaggle CLI is not installed on the router.")
@@ -170,9 +178,37 @@ async def push_kernel(config: KaggleConfig, wake_token: str) -> None:
 
 
 class WakePushError(RuntimeError):
-    def __init__(self, message, *, rejected=False):
+    def __init__(self, message, *, rejected=False, paused=False):
         super().__init__(message)
         self.rejected = rejected
+        self.paused = paused
+
+
+class ExistingKernel(RuntimeError):
+    def __init__(self, status):
+        super().__init__("Kaggle already reports " + status + "; no duplicate version submitted.")
+        self.status = status
+
+
+async def read_kaggle_status(config, *, quota=False):
+    executable = shutil.which("kaggle")
+    if not executable or not config.token:
+        return "UNKNOWN"
+    command = ["quota"] if quota else ["kernels", "status", config.kernel]
+    process = await asyncio.create_subprocess_exec(executable, *command,
+        env={**os.environ, "KAGGLE_API_TOKEN": config.token}, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 10)
+        detail = re.sub(r"https?://\S+|[A-Za-z0-9_-]{32,}", "[redacted]", output.decode("utf-8", "replace").replace(config.token, "[redacted]"))[-1500:]
+        LOGGER.info("Kaggle %s diagnostic (exit %d): %s", "quota" if quota else "status", process.returncode, detail)
+        match = re.search(rb"\b(QUEUED|RUNNING|ERROR|CANCEL_ACKNOWLEDGED|COMPLETE|CANCELED|CANCELLED)\b", output.upper())
+        return match[1].decode() if match and process.returncode == 0 else "UNKNOWN"
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
 
 
 async def quick_tunnel_origin() -> str:
@@ -194,7 +230,7 @@ def check_push_result(returncode: int, output: bytes) -> None:
     if b"not valid dataset sources" in normalized:
         raise WakePushError("Kaggle did not accept the configured private datasets.", rejected=True)
     if b"maximum batch gpu session count" in normalized:
-        raise WakePushError("Kaggle maximum batch GPU session count of 2 reached. Stop the stale Kaggle batch sessions before starting another GPU.", rejected=True)
+        raise WakePushError("Kaggle maximum batch GPU session count of 2 reached. GPU paused; stop the stale Kaggle batch sessions before starting another GPU.", rejected=True, paused=True)
     if not returncode and re.search(rb"(?m)^kernel version (?:\d+ )?successfully pushed\.", normalized):
         return
     if re.search(rb"\b(?:quota|resource exhausted|resource_exhausted)\b", normalized):
@@ -261,9 +297,9 @@ class GPU:
             storage_ready = False
             failure = "The router's GPU wake state is unavailable."
             wake = WakeState(None, None, None, 0, 0)
-        waiting = wake.model_id is not None
+        waiting = wake.model_id is not None or self.fsm.state in BUSY - {"LIVE"}
         active = MODEL_IDS[self.route.model] if self.route else None
-        target = active or wake.model_id or self.config.default_model
+        target = active or wake.model_id or self.fsm.data["model_id"] or self.config.default_model
         operator_only = self.operator_only
         blocked_until = max(wake.cooldown_until, wake.lease_until)
         if not active and not waiting and not failure:
@@ -282,7 +318,15 @@ class GPU:
         labels = {"SLEEPING": "Sleeping", "QUEUED_ON_KAGGLE": "Queued on Kaggle (waiting for free T4)",
                   "BOOTING": "Booting & loading model (~4-5 min for Qwen4 / ~2-3 min for Qwen3)",
                   "WARMING_UP": "Warming up GPU...", "LIVE": "Live", "COOLDOWN": "Cooling down (60s)"}
-        return {"state": phase, "phase_label": labels[phase], "manual_stop_hold": self.fsm.data["manual_stop_hold"],
+        queued_since = self.fsm.data["queued_since"]
+        queued_elapsed = max(0, int(timestamp - queued_since)) if queued_since is not None else None
+        label = labels[phase]
+        if phase == "QUEUED_ON_KAGGLE" and queued_elapsed is not None:
+            label += f" · {queued_elapsed // 60}m {queued_elapsed % 60}s elapsed"
+        elif self.fsm.data["manual_stop_hold"] and phase in {"SLEEPING", "COOLDOWN"}:
+            label = "Paused" if phase == "SLEEPING" else "Paused · cooling down"
+        notice = self.fsm.data["reason"] if self.fsm.data["manual_stop_hold"] else failure or self.fsm.data["reason"]
+        return {"state": phase, "phase_label": label, "manual_stop_hold": self.fsm.data["manual_stop_hold"], "queued_elapsed_sec": queued_elapsed,
                 "model": GPU_MODELS[target]["name"], "active_model": self.route.model if self.route else None,
                 "model_id": target, "active_model_id": active, "default_model": self.config.default_model, "presets": presets,
                 "devices": "2× T4" if self.registered else None, "wake_available": presets[target]["wake_available"],
@@ -291,7 +335,7 @@ class GPU:
                 "uptime_sec": max(0, int(now - self.registered.started)) if self.registered else None,
                 "idle_remaining_sec": max(0, min(IDLE_TIMEOUT, int(IDLE_TIMEOUT - (now - self.last_inference))))
                 if self.registered and not humans and not self.inflight else None,
-                "retry_after_sec": max(0, int(blocked_until - timestamp + 0.999)) if not active else 0, "notice": failure or None,
+                "retry_after_sec": max(0, int(blocked_until - timestamp + 0.999)) if not active else 0, "notice": notice or None,
                 "automatic_wake": self.config.auto_wake and not operator_only and not self.fsm.data["manual_stop_hold"] and self.config.for_model(self.config.default_model).can_wake,
                 "wake_token_ttl_sec": WAKE_TOKEN_TTL}
 
@@ -301,11 +345,11 @@ class GPU:
             timeout_reason = self.fsm.tick(wall_time())
             if timeout_reason:
                 self.fail(timeout_reason)
+            if self.fsm.state in BUSY:
+                return False
             if not automatic:
                 self.fsm.data["manual_stop_hold"] = False
                 self.fsm.save()
-            if self.fsm.state in BUSY:
-                return False
             if automatic and (self.fsm.state != "SLEEPING" or self.fsm.data["manual_stop_hold"]):
                 return False
             if (not config.can_wake or (automatic and (not config.auto_wake or self.operator_only)) or self.registered
@@ -329,12 +373,21 @@ class GPU:
         try:
             await push_kernel(config, wake_token)
             LOGGER.info("Kaggle push accepted: model=%s, %.1fs", config.model_id, time.monotonic() - started)
+        except ExistingKernel as error:
+            async with self.lock:
+                if not self.registered:
+                    self.wakes.terminate(wall_time(), cooldown=0)
+                    self.failure = str(error)
+                    self.fsm.transition("QUEUED_ON_KAGGLE" if error.status == "QUEUED" else "BOOTING", reason=self.failure, model_id=config.model_id)
+            LOGGER.info("%s", error)
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, TimeoutError) as error:
             failure = str(error) if isinstance(error, WakePushError) else "The router could not prepare the Kaggle wake."
             LOGGER.warning("Kaggle wake not confirmed: model=%s, %.1fs, %s", config.model_id, time.monotonic() - started, failure)
             async with self.lock:
                 if not self.registered:
                     if isinstance(error, WakePushError) and error.rejected:
+                        if error.paused:
+                            self.fsm.data["manual_stop_hold"] = True
                         self.fail(failure)
                     else:
                         self.failure = failure
@@ -441,12 +494,17 @@ class GPU:
 
     async def stop_worker(self):
         async with self.lock:
+            pushing = self.push_task if self.push_task and not self.push_task.done() else None
+            if pushing:
+                pushing.cancel()
             self.fsm.data["manual_stop_hold"] = True
             upstream = self.route
             self.wakes.terminate(wall_time(), cooldown=0)
             self.registered = None
             self.failure = ""
             self.fsm.transition("SLEEPING", reason="GPU paused manually - click Start GPU to resume", now=wall_time())
+        if pushing:
+            await asyncio.gather(pushing, return_exceptions=True)
         if upstream:
             task = asyncio.create_task(self.shutdown(upstream))
             self.shutdown_tasks.add(task)
@@ -470,24 +528,7 @@ class GPU:
             return {"stop": False}
 
     async def kaggle_status(self, *, quota=False):
-        executable = shutil.which("kaggle")
-        if not executable or not self.config.token:
-            return "UNKNOWN"
-        command = ["quota"] if quota else ["kernels", "status", self.config.kernel]
-        process = await asyncio.create_subprocess_exec(executable, *command,
-            env={**os.environ, "KAGGLE_API_TOKEN": self.config.token}, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        try:
-            output, _ = await asyncio.wait_for(process.communicate(), 10)
-            if quota or process.returncode:
-                detail = re.sub(r"https?://\S+|[A-Za-z0-9_-]{32,}", "[redacted]", output.decode("utf-8", "replace").replace(self.config.token, "[redacted]"))[-1500:]
-                LOGGER.info("Kaggle %s diagnostic (exit %d): %s", "quota" if quota else "status", process.returncode, detail)
-            match = re.search(rb"\b(QUEUED|RUNNING|ERROR|CANCEL_ACKNOWLEDGED|COMPLETE|CANCELED|CANCELLED)\b", output.upper())
-            return match[1].decode() if match and process.returncode == 0 else "UNKNOWN"
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
+        return await read_kaggle_status(self.config, quota=quota)
 
     async def monitor(self) -> None:
         reconciled = 0

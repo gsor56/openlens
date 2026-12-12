@@ -679,7 +679,7 @@
   const banner=$('#gpu-banner');
   const locked=gpu?.active_model_id&&gpuIds.includes(modelChoice)&&gpu.active_model_id!==modelChoice;
   banner.hidden=!fallback&&!gpu?.manual_stop_hold&&!locked;
-  if(!banner.hidden)$('#gpu-banner-text').textContent=gpu?.manual_stop_hold?'GPU paused manually — click Start GPU to resume':locked?modelLabels[gpu.active_model_id]+' is currently active on GPU':(gpu?.phase_label||'GPU unavailable')+' · Replies use '+label;
+  if(!banner.hidden)$('#gpu-banner-text').textContent=gpu?.manual_stop_hold?(gpu?.notice||'GPU paused manually — click Start GPU to resume'):locked?modelLabels[gpu.active_model_id]+' is currently active on GPU':(gpu?.phase_label||'GPU unavailable')+' · Replies use '+label;
  }
  function selectModel(model){
   if(busy||settings.provider!=='openlens'||(!Object.hasOwn(modelLabels,model)&&!nvidiaViews.get(model)?.ready))return false;

@@ -26,7 +26,7 @@
   $('#gpu-card').dataset.state=gpu?.state||'unknown';
   $('#gpu-state').textContent=gpu?.phase_label||({live:'Live on 2× T4',waking:'Waking GPU',sleeping:'Sleeping'})[gpu?.state]||'—';
   const detail=$('#gpu-detail');
-  detail.textContent=gpu?.manual_stop_hold?'GPU paused manually — click Start GPU to resume':gpu?.notice||'';
+  detail.textContent=gpu?.notice||(gpu?.manual_stop_hold?'GPU paused manually — click Start GPU to resume':'');
   detail.hidden=!detail.textContent;
   $('#gpu-model').textContent=gpu?.active_model||'—';
   for(const [id,node] of [['qwen4-35b-a3b','#live-qwen4'],['qwen3-30b-a3b','#live-qwen3']]){

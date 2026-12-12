@@ -56,7 +56,10 @@ class GPUState:
         if self.state == "COOLDOWN" and timestamp >= self.data["cooldown_until"]:
             self.transition("SLEEPING", reason=self.data["reason"], now=timestamp)
         elif self.state == "QUEUED_ON_KAGGLE" and timestamp - self.data["queued_since"] >= 720:
-            reason = "Kaggle T4 queue timed out"
+            queue_reason = "Kaggle T4 queue timed out; existing session remains queued. Automatic retries paused."
+            if not self.data["manual_stop_hold"] or self.data["reason"] != queue_reason:
+                self.data.update(manual_stop_hold=True, reason=queue_reason)
+                self.save()
         elif self.state == "LIVE" and timestamp - self.data["last_heartbeat"] >= 90:
             reason = "GPU missed 3 heartbeats (90s)"
         elif self.state in {"BOOTING", "WARMING_UP"} and timestamp - self.data["since"] >= 1200:
