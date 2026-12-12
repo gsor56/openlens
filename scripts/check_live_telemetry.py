@@ -14,7 +14,7 @@ from altare_ops import config
 
 async def probe(client, endpoint, model, key, *, research=False):
     started = time.monotonic()
-    payload = {"messages": [{"role": "user", "content": "Explain what NASA stands for. Cite your source." if research else "Reply exactly PONG."}],
+    payload = {"messages": [{"role": "user", "content": "Research https://openlens.cv/architecture/. Compare the router, Fast CPU, hosted API and Kaggle GPU roles; cite the page." if research else "Reply exactly PONG."}],
                "model": model, "client_id": "telemetry-" + uuid.uuid4().hex,
                "use_browser": research, "deep_read": research, "agent_mode": research}
     response = await client.post(endpoint + "/enqueue", json=payload)
@@ -31,7 +31,8 @@ async def probe(client, endpoint, model, key, *, research=False):
                 event = json.loads(message)
                 events.append(event)
                 if event["type"] == "error":
-                    raise RuntimeError(event.get("message", "Cloud inference failed"))
+                    statuses = [str(frame["upstream_status"]) for frame in events if "upstream_status" in frame]
+                    raise RuntimeError(event.get("message", "Cloud inference failed") + (" (upstream HTTP " + ", ".join(statuses) + ")" if statuses else ""))
                 if event["type"] == "done":
                     break
         assert events and events[-1]["type"] == "done", "Missing completion"

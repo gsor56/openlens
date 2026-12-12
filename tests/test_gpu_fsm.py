@@ -68,6 +68,44 @@ class StateTests(unittest.TestCase):
 
 
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_stop_shuts_down_worker_and_aborts_heartbeat(self):
+        engine = gpu.GPU(CONFIG)
+        token = await self.issue(engine)
+        await engine.claim(gpu.QWEN4, token, WORKER_KEY)
+        with patch.object(engine, "healthy", new=AsyncMock(return_value=True)):
+            self.assertEqual((await engine.register(TUNNEL, gpu.QWEN4, worker_key=WORKER_KEY, bearer=WORKER_KEY))[1], 200)
+        route = engine.route
+        with patch.object(engine, "shutdown", new_callable=AsyncMock) as shutdown:
+            await engine.stop_worker()
+            if engine.shutdown_tasks:
+                await asyncio.gather(*engine.shutdown_tasks)
+            shutdown.assert_awaited_once_with(route)
+        self.assertIsNone(engine.route)
+        self.assertTrue(engine.fsm.data["manual_stop_hold"])
+        self.assertEqual(await engine.heartbeat(WORKER_KEY, {}), {"stop": True})
+
+    async def test_definite_batch_limit_rejection_releases_wake_immediately(self):
+        engine = gpu.GPU(CONFIG)
+        def rejected(*args):
+            gpu.check_push_result(0, b"Kernel push error: Maximum batch GPU session count of 2 reached.")
+        with patch.object(gpu, "push_kernel", new=AsyncMock(side_effect=rejected)):
+            self.assertTrue(await engine.wake())
+            await engine.push_task
+        self.assertEqual(engine.fsm.state, "COOLDOWN")
+        self.assertIsNone(engine.wakes.state(time.time()).model_id)
+        self.assertIn("session count of 2", engine.failure)
+
+    async def test_server_text_does_not_inflate_model_speed_windows(self):
+        metrics = telemetry.Metrics(started=100)
+        metrics.chunk("Source excerpt", now=102)
+        result = metrics.snapshot("hosted", "hosted_api", final=True, now=102)
+        self.assertEqual(result["model_id"], "server_response")
+        self.assertEqual(result["tok_per_sec"], 0)
+        with tempfile.TemporaryDirectory() as directory:
+            store = telemetry.Summary(Path(directory) / "metrics_summary.json")
+            store.record(result)
+            self.assertEqual(store.snapshot(), {})
+
     async def test_openai_usage_after_finish_is_exact_not_double_counted(self):
         frames = [{"choices": [{"delta": {"content": "hello"}, "finish_reason": None}]},
                   {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"completion_tokens": 2}},

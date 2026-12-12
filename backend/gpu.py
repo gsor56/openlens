@@ -170,7 +170,9 @@ async def push_kernel(config: KaggleConfig, wake_token: str) -> None:
 
 
 class WakePushError(RuntimeError):
-    pass
+    def __init__(self, message, *, rejected=False):
+        super().__init__(message)
+        self.rejected = rejected
 
 
 async def quick_tunnel_origin() -> str:
@@ -190,13 +192,15 @@ async def quick_tunnel_origin() -> str:
 def check_push_result(returncode: int, output: bytes) -> None:
     normalized = output.lower()
     if b"not valid dataset sources" in normalized:
-        raise WakePushError("Kaggle did not accept the configured private datasets.")
+        raise WakePushError("Kaggle did not accept the configured private datasets.", rejected=True)
+    if b"maximum batch gpu session count" in normalized:
+        raise WakePushError("Kaggle maximum batch GPU session count of 2 reached. Stop the stale Kaggle batch sessions before starting another GPU.", rejected=True)
     if not returncode and re.search(rb"(?m)^kernel version (?:\d+ )?successfully pushed\.", normalized):
         return
     if re.search(rb"\b(?:quota|resource exhausted|resource_exhausted)\b", normalized):
-        raise WakePushError("Kaggle reported a quota or capacity limit.")
+        raise WakePushError("Kaggle reported a quota or capacity limit.", rejected=True)
     if re.search(rb"\b(?:401|403)\s+client error\b|\b(?:unauthorized|permission denied|not authenticated)\b", normalized):
-        raise WakePushError("Kaggle denied the kernel push. Check the router's account access.")
+        raise WakePushError("Kaggle denied the kernel push. Check the router's account access.", rejected=True)
     raise WakePushError("Kaggle did not confirm the kernel push. Check the private kernel and Dataset access.")
 
 
@@ -330,7 +334,10 @@ class GPU:
             LOGGER.warning("Kaggle wake not confirmed: model=%s, %.1fs, %s", config.model_id, time.monotonic() - started, failure)
             async with self.lock:
                 if not self.registered:
-                    self.failure = failure
+                    if isinstance(error, WakePushError) and error.rejected:
+                        self.fail(failure)
+                    else:
+                        self.failure = failure
 
     async def healthy(self, upstream: Upstream, *, verify_stream=False) -> bool:
         stage = "model inventory"
@@ -462,15 +469,19 @@ class GPU:
             self.fsm.save()
             return {"stop": False}
 
-    async def kaggle_status(self):
+    async def kaggle_status(self, *, quota=False):
         executable = shutil.which("kaggle")
         if not executable or not self.config.token:
             return "UNKNOWN"
-        process = await asyncio.create_subprocess_exec(executable, "kernels", "status", self.config.kernel,
+        command = ["quota"] if quota else ["kernels", "status", self.config.kernel]
+        process = await asyncio.create_subprocess_exec(executable, *command,
             env={**os.environ, "KAGGLE_API_TOKEN": self.config.token}, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
             output, _ = await asyncio.wait_for(process.communicate(), 10)
+            if quota or process.returncode:
+                detail = re.sub(r"https?://\S+|[A-Za-z0-9_-]{32,}", "[redacted]", output.decode("utf-8", "replace").replace(self.config.token, "[redacted]"))[-1500:]
+                LOGGER.info("Kaggle %s diagnostic (exit %d): %s", "quota" if quota else "status", process.returncode, detail)
             match = re.search(rb"\b(QUEUED|RUNNING|ERROR|CANCEL_ACKNOWLEDGED|COMPLETE|CANCELED|CANCELLED)\b", output.upper())
             return match[1].decode() if match and process.returncode == 0 else "UNKNOWN"
         finally:
@@ -480,6 +491,10 @@ class GPU:
 
     async def monitor(self) -> None:
         reconciled = 0
+        if self.config.token:
+            with suppress(OSError, TimeoutError):
+                await self.kaggle_status()
+                await self.kaggle_status(quota=True)
         while True:
             await asyncio.sleep(1)
             now = time.monotonic()

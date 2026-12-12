@@ -176,7 +176,7 @@
  function scrollDown(){stickToBottom=true;scrollBox.scrollTop=scrollBox.scrollHeight;jump.hidden=true;}
  function showMetrics(node,metrics){
   node.hidden=!metrics;if(!metrics)return;
-  const engine=({kaggle_gpu:'Kaggle 2\u00d7 T4',fast_cpu:'Fast CPU',hosted_api:'Hosted API'})[metrics.backend_kind]||'Model';
+  const engine=metrics.model_id==='server_response'?'Server response':({kaggle_gpu:'Kaggle 2\u00d7 T4',fast_cpu:'Fast CPU',hosted_api:'Hosted API'})[metrics.backend_kind]||'Model';
   node.textContent=`${Number(metrics.tok_per_sec).toFixed(1)} tok/s \u00b7 ${metrics.ttft_ms==null?'\u2014':(metrics.ttft_ms/1000).toFixed(1)+'s'} TTFT \u00b7 ${metrics.tokens_estimated?'~':''}${metrics.completion_tokens} tok \u00b7 ${engine}`;
   node.dataset.final=String(metrics.final===true);node.title=metrics.final?'Final generation metrics':'Live generation metrics';
  }
