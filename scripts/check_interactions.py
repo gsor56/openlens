@@ -345,7 +345,7 @@ async def check_model_switcher(browser, origin):
             return await route.fulfill(status=204, headers=headers)
         if route.request.url.endswith('/health'):
             payload = {'status': 'ok', 'model_id': 'fast', 'model_ready': True, 'active_jobs': 1,
-                       'default_model': 'qwen4-35b-a3b', 'gpu': {'state':'waking','boot_estimate_sec':90,
+                       'default_model': 'qwen4-35b-a3b', 'gpu': {'state':'BOOTING','phase_label':'Booting & loading model (~4–5 min for Qwen4 / ~2–3 min for Qwen3)',
                        'presets': {'qwen4-35b-a3b': {'state':'waking'}, 'qwen3-30b-a3b': {'state':'pending'}}},
                        'models': [{'id':'fast','ready':True},{'id':'qwen4-35b-a3b','ready':False},{'id':'qwen3-30b-a3b','ready':False}]}
             return await route.fulfill(json=payload, headers=headers)
@@ -354,7 +354,8 @@ async def check_model_switcher(browser, origin):
             return await route.fulfill(json={'job_id': 'route-test', 'position': 0}, headers=headers)
         if route.request.url.endswith('/stream/route-test'):
             frames = [{'type': 'thinking', 'phase': 'answer', 'content': 'Check 6 × 7.'},
-                      {'type': 'token', 'content': f'Answer from the {requests[-1]["model"]} fixture.'}, {'type': 'done'}]
+                      {'type': 'token', 'content': f'Answer from the {requests[-1]["model"]} fixture.'},
+                      {'type': 'metrics', 'tok_per_sec': 21.8, 'ttft_ms': 1600, 'completion_tokens': 310, 'backend_kind': 'fast_cpu', 'final': True}, {'type': 'done'}]
             return await route.fulfill(content_type='text/event-stream', headers=headers,
                 body=''.join(f'data: {json.dumps(frame)}\n\n' for frame in frames))
         await route.fulfill(status=404, headers=headers)
@@ -363,7 +364,8 @@ async def check_model_switcher(browser, origin):
         await page.route(origin + '/config.json', lambda route: route.fulfill(json={'endpoint': endpoint}))
         await page.route(endpoint + '/**', mock)
         await page.goto(origin + '/chat/')
-        await expect(page.locator('#gpu-banner')).to_contain_text('35B GPU waking')
+        await expect(page.locator('#gpu-banner')).to_contain_text('Booting & loading model')
+        await expect(page.locator('#gpu-toggle')).to_have_text('Stop GPU')
         model = page.locator('#composer #model-preset')
         menu = page.get_by_role('menu', name='Available models')
         everyday = menu.locator('[data-model=fast]')
@@ -395,6 +397,8 @@ async def check_model_switcher(browser, origin):
         await page.locator('#prompt').fill('Compute the example.')
         await page.locator('#send-button').click()
         await expect(page.get_by_text('Answer from the fast fixture.')).to_be_visible()
+        await expect(page.locator('.telemetry-pill')).to_contain_text('21.8 tok/s · 1.6s TTFT · 310 tok · Fast CPU')
+        await expect(page.locator('.telemetry-pill')).to_have_attribute('data-final', 'true')
         await expect(page.locator('.thinking-pill summary')).to_contain_text('Thought for')
         assert not await page.locator('.thinking-pill').evaluate('details => details.open')
         await page.get_by_role('button', name='Edit & resend').click()
@@ -419,13 +423,14 @@ async def check_live_and_launch(browser, origin):
     page = await context.new_page()
     errors, frames, wakes = [], [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    state = {'state': 'sleeping', 'wake_available': True, 'retry_after_sec': 0, 'boot_estimate_sec': 90}
+    state = {'state': 'SLEEPING', 'phase_label': 'Sleeping', 'wake_available': True, 'retry_after_sec': 0}
     active = {'chat': 0, 'docs': 0, 'home': 0, 'live': 0}
     channel = None
 
     def snapshot():
         return {'type': 'presence', 'active_humans': sum(active.values()), 'pages': active, 'gpu': state,
-                'router': {'status': 'ok', 'fallback_ready': True, 'model_ready': True, 'fallback_model': 'Qwen3-1.7B'}}
+                'router': {'status': 'ok', 'fallback_ready': True, 'model_ready': True, 'fallback_model': 'Qwen3-1.7B'},
+                'metrics': {'fast': {'avg_tok_s': 21.8, 'median_ttft_ms': 1600}}}
 
     def socket(connection):
         nonlocal channel
@@ -448,9 +453,13 @@ async def check_live_and_launch(browser, origin):
             return await route.fulfill(status=204, headers=headers)
         if path == '/api/gpu/wake':
             wakes.append(route.request.post_data_json)
-            state.update(state='waking', boot_elapsed_sec=4)
+            state.update(state='QUEUED_ON_KAGGLE', phase_label='Queued on Kaggle (waiting for free T4)', boot_elapsed_sec=4, manual_stop_hold=False)
             channel.send(json.dumps(snapshot()))
             return await route.fulfill(json={**state, 'started': True}, headers=headers)
+        if path == '/api/gpu/stop':
+            state.update(state='SLEEPING', phase_label='Sleeping', manual_stop_hold=True)
+            channel.send(json.dumps(snapshot()))
+            return await route.fulfill(json=state, headers=headers)
         if path == '/health':
             return await route.fulfill(json={'status': 'ok', 'model_ready': True, 'gpu': state}, headers=headers)
         return await route.fulfill(json=snapshot(), headers=headers)
@@ -468,10 +477,16 @@ async def check_live_and_launch(browser, origin):
         await page.mouse.move(30, 130)
         await expect(page.locator('#humans-live')).to_have_text('1')
         await expect(page.locator('#gpu-state')).to_have_text('Sleeping')
-        await page.get_by_role('button', name='Wake GPU Now').click()
-        await expect(page.locator('#gpu-state')).to_have_text('Waking GPU')
+        await expect(page.locator('#model-speeds')).to_contain_text('21.8 tok/s · 1.6s TTFT')
+        await page.get_by_role('button', name='Start GPU', exact=True).click()
+        await expect(page.locator('#gpu-state')).to_have_text('Queued on Kaggle (waiting for free T4)')
+        await expect(page.locator('#wake-gpu')).to_have_text('Stop GPU')
+        await page.get_by_role('button', name='Stop GPU', exact=True).click()
+        await expect(page.locator('#gpu-detail')).to_contain_text('GPU paused manually')
+        await page.get_by_role('button', name='Start GPU', exact=True).click()
         assert wakes[0]['session_id'] == frames[-1]['session_id']
-        state.update(state='live', active_model='Qwen3-30B-A3B-abliterated', uptime_sec=3)
+        state.update(state='LIVE', phase_label='Live on 2× T4', active_model='Qwen3-30B-A3B-abliterated', active_model_id='qwen3-30b-a3b', uptime_sec=3,
+                     presets={'qwen3-30b-a3b': {'state': 'live', 'wake_available': False}, 'qwen4-35b-a3b': {'state': 'sleeping', 'wake_available': False}})
         channel.send(json.dumps(snapshot()))
         await expect(page.locator('#gpu-state')).to_have_text('Live on 2× T4')
         await page.screenshot(path=str(OUT/'live-mobile.png'))

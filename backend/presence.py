@@ -38,9 +38,10 @@ class Session:
 
 
 class Presence:
-    def __init__(self, gpu, router_status):
+    def __init__(self, gpu, router_status, metrics_status=lambda: {}):
         self.gpu = gpu
         self.router_status = router_status
+        self.metrics_status = metrics_status
         self.sessions: dict[str, Session] = {}
         self.humans_since: float | None = None
         self.previous = None
@@ -91,7 +92,7 @@ class Presence:
         self.prune(now)
         total, counts = self.tally(now)
         return {"type": "presence", "active_humans": total, "pages": counts, "gpu": self.gpu.status(total, now=now),
-                "router": self.router_status(), "heartbeat_sec": HEARTBEAT_SEC}
+                "router": self.router_status(), "metrics": self.metrics_status(), "heartbeat_sec": HEARTBEAT_SEC}
 
     def broadcast(self):
         snapshot = self.snapshot()

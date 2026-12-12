@@ -1,6 +1,12 @@
 # OpenLens
 
-An independent AI workspace with live web research, steerable reads, and browser-local conversations. GitHub Pages serves the frontend, Altare runs the router and Fast CPU model, and a private Kaggle kernel can serve either Qwen4 35B or Qwen3 30B on two T4s (neither is currently verified in public chat). There is no server chat database or persistent cross-chat memory.
+An independent AI workspace with live web research, steerable reads, and browser-local conversations. GitHub Pages serves the frontend, Altare runs the router and Fast CPU model, and a private Kaggle kernel can serve either Qwen4 35B or Qwen3 30B on two T4s (both verified sequentially on December 11, 2026; availability depends on Kaggle capacity). There is no server chat database or persistent cross-chat memory.
+
+## GPU Lifecycle And Telemetry
+
+The router persists six GPU phases in `data/gpu_state.json`: `SLEEPING`, `QUEUED_ON_KAGGLE`, `BOOTING`, `WARMING_UP`, `LIVE`, and `COOLDOWN`. Verified interaction on any page can wake one worker after six seconds; manually stopping it sets a durable hold. Start GPU or an explicit Kaggle-model chat clears that hold. Selecting another GPU model never replaces a queued, booting, warming, or live worker. Kaggle is polled every 15 seconds during startup, queues time out after 12 minutes, and three missed 30-second worker heartbeats trigger fallback.
+
+Chat and Research emit live `metrics` frames every approximately 500 ms and a locked summary before `done`. Token counts use native timings or provider usage; omitted usage is explicitly marked estimated using UTF-8 streamed bytes divided by four, rounded up. Aggregate-only windows of 50 completions per model persist in `data/metrics_summary.json` and appear in `/api/live/stats`, presence snapshots, and `/live/`. No prompts, responses, identities, or cross-chat memory are stored in these files.
 
 [Chat](https://gsor56.github.io/openlens/chat/) · [Live](https://gsor56.github.io/openlens/live/) · [Architecture](https://gsor56.github.io/openlens/architecture/) · [Status](https://gsor56.github.io/openlens/status/) · [Agent handoff](AGENTS.md)
 

@@ -25,6 +25,7 @@ RUNTIME_FILES = (
     "backend/tools/python_sandbox.py", "kaggle_gpu/kernel.py", "kaggle_gpu/kernel-metadata.json",
     "kaggle_gpu/models.json", "backend/gpu_catalog.py", "backend/gpu.py", "backend/gpu_wake.py", "backend/presence.py",
     "backend/server.py", "backend/nvidia.py", "backend/nvidia_models.json", "backend/images.py",
+    "backend/gpu_fsm.py", "backend/telemetry.py",
 )
 
 

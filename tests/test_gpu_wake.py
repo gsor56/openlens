@@ -142,9 +142,12 @@ class WakeCredentials(unittest.IsolatedAsyncioTestCase):
             await engine.wake(model_id=gpu.QWEN4)
             await engine.push_task
             old = push.await_args.args[1]
-        self.assertEqual(engine.status()["state"], "waking")
+        self.assertEqual(engine.status()["state"], "QUEUED_ON_KAGGLE")
         self.assertFalse(await engine.wake(model_id=gpu.QWEN4))
-        self.now += WAKE_TOKEN_TTL
+        self.now += 720
+        engine.fail(engine.fsm.tick(self.now))
+        self.assertEqual(engine.status()["state"], "COOLDOWN")
+        self.now += 60
         token = await self.issue(engine, gpu.QWEN4)
         self.assertNotEqual(old, token)
         with patch.object(engine, "healthy", new=AsyncMock(side_effect=[False, True])) as verify:
@@ -300,7 +303,7 @@ class WakeEndpoints(unittest.TestCase):
             self.assertIn(rejected.headers["X-OpenLens-GPU-Request-Id"], logs.output[0])
             self.assertNotIn(token, logs.output[0])
             status = client.get("/api/gpu/status").json()
-            self.assertEqual(status["state"], "waking")
+            self.assertEqual(status["state"], "WARMING_UP")
             self.assertTrue(status["boot_claimed"])
             probe.assert_not_awaited()
             registered = client.post("/api/gpu/register", json={**claim, "url": TUNNEL},

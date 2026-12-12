@@ -32,7 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
-from . import images, inference, research
+from . import images, inference, research, telemetry
 from .gpu import GPU, WAKE_LEDGER_FILE, WAKE_OPERATOR_ONLY_FILE, KaggleConfig
 from .gpu_wake import STORAGE_ERRORS
 from .gpu_catalog import GPU_MODELS, MODEL_IDS
@@ -46,7 +46,9 @@ LLAMA_URL = os.getenv("LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
 API_SECRET = os.getenv("API_SECRET", os.getenv("OPENLENS_API_SECRET", ""))
 UPSTREAM = inference.Upstream.from_env()
 model_runtime = ModelRuntime(LLAMA_URL, managed=os.getenv("OPENLENS_MANAGED_MODELS") == "1")
-gpu = GPU(KaggleConfig.from_env(), ledger_path=WAKE_LEDGER_FILE, operator_only_path=WAKE_OPERATOR_ONLY_FILE)
+gpu = GPU(KaggleConfig.from_env(), ledger_path=WAKE_LEDGER_FILE, operator_only_path=WAKE_OPERATOR_ONLY_FILE,
+          state_path=Path(os.getenv("OPENLENS_DATA_DIR", "data")) / "gpu_state.json")
+metrics_summary = telemetry.Summary(Path(os.getenv("OPENLENS_DATA_DIR", "data")) / "metrics_summary.json")
 nvidia_models = NvidiaModels()
 python_sandbox = PythonSandbox()
 SERVER_STARTED = time.monotonic()
@@ -197,6 +199,19 @@ class GPUClaim(BaseModel):
     worker_api_key: SecretStr = Field(min_length=32, max_length=128)
 
 
+class GPUHeartbeat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    vram_used_mb: int = Field(default=0, ge=0, le=100000)
+    idle_remaining_s: int = Field(default=0, ge=0, le=900)
+    active_requests: int = Field(default=0, ge=0, le=100)
+
+
+class GPUFailure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    tail_logs: str = Field(default="", max_length=4000)
+
+
 @dataclass(frozen=True)
 class AgentTarget:
     key: str
@@ -273,6 +288,8 @@ class Job:
     auto_routed: bool = False
     slot: str = ""
     tool_results: list[str] = field(default_factory=list)
+    metrics: telemetry.Metrics | None = None
+    metrics_final: bool = False
 
     @property
     def uses_tools(self):
@@ -304,8 +321,36 @@ def client_address(request: Request) -> str:
 
 
 async def emit(job: Job, event_type: str, **data):
+    if event_type in {"token", "thinking"} and data.get("content"):
+        if job.metrics is None:
+            job.metrics = telemetry.Metrics(job.created)
+        job.metrics.chunk(data["content"])
+    if event_type == "done" and not job.image and not job.metrics_final:
+        await emit_metrics(job, final=True)
     # Backpressure plus a short deadline prevents abandoned clients blocking FIFO.
     await asyncio.wait_for(job.events.put({"type": event_type, **data}), timeout=10)
+
+
+async def emit_metrics(job, *, final=False):
+    if job.metrics is None:
+        job.metrics = telemetry.Metrics(job.created)
+    if job.metrics_final:
+        return
+    kind = "kaggle_gpu" if job.upstream and job.upstream.relay else "hosted_api" if job.upstream else "fast_cpu"
+    summary = job.metrics.snapshot(served_model(job), kind, final=final)
+    if final:
+        job.metrics_final = True
+    await emit(job, "metrics", **summary)
+    if final:
+        metrics_summary.record(summary)
+        presence.broadcast()
+
+
+async def metrics_updates(job):
+    while not job.metrics_final:
+        await asyncio.sleep(0.5)
+        if job.metrics and job.metrics.first is not None and not job.metrics_final:
+            await emit_metrics(job)
 
 
 async def public_url(url: str) -> bool:
@@ -542,6 +587,11 @@ async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt:
     hosted = hosted_route(upstream)
     wait_deadline = nvidia_models.clock() + MAX_RATE_WAIT if hosted else None
     on_wait = (lambda seconds: provider_wait_status(provider_job, seconds)) if provider_job else None
+    context_token = telemetry.current.set(None) if options.get("schema") is not None else None
+    meter = telemetry.current.get()
+    exact_before = meter.exact_calls if meter else 0
+    text_before = len(meter.text) if meter else 0
+    generation_text = []
     if tracked:
         gpu.inflight += 1
         gpu.last_inference = time.monotonic()
@@ -558,6 +608,7 @@ async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt:
                 async with asyncio.timeout(provider_timeout if hosted else None):
                     async with contextlib.aclosing(stream) as chunks:
                         async for kind, content in chunks:
+                            generation_text.append(content)
                             streamed = True
                             visible |= kind == "content" and bool(content)
                             yield kind, content
@@ -598,6 +649,12 @@ async def model_attempt(client: httpx.AsyncClient, messages: list[dict], prompt:
             raise nvidia_models.interrupted(upstream.model) from None
         raise
     finally:
+        if meter is not None and generation_text and meter.exact_calls == exact_before:
+            meter.missing_calls += 1
+            text = meter.text[text_before:] if meter.observed_upstream else "".join(generation_text)
+            meter.estimated_tokens += (len(text.encode("utf-8")) + 3) // 4
+        if context_token is not None:
+            telemetry.current.reset(context_token)
         if tracked:
             gpu.inflight -= 1
             gpu.last_inference = time.monotonic()
@@ -1510,6 +1567,9 @@ class QueueManager:
 
     async def run_job(self, job: Job):
         began = time.monotonic()
+        job.metrics = telemetry.Metrics(job.created)
+        context_token = telemetry.current.set(job.metrics)
+        updates = asyncio.create_task(metrics_updates(job)) if not job.image else None
         try:
             async with asyncio.timeout(300):
                 if job.upstream and (not job.upstream.relay or job.upstream is gpu.route):
@@ -1530,6 +1590,10 @@ class QueueManager:
             logging.getLogger("uvicorn.error").warning("Job failed: route=%s research=%s type=%s", job.slot, job.payload.research_enabled, type(error).__name__)
             with contextlib.suppress(TimeoutError):
                 await emit(job, "error", message="The backend could not complete this request. Check model readiness or try again.")
+        finally:
+            if updates:
+                updates.cancel()
+            telemetry.current.reset(context_token)
 
     async def worker(self):
         while True:
@@ -1570,7 +1634,7 @@ def router_view():
             "wake_requires_key": bool(API_SECRET), "uptime_sec": int(time.monotonic() - SERVER_STARTED)}
 
 
-presence = Presence(gpu, router_view)
+presence = Presence(gpu, router_view, metrics_summary.snapshot)
 
 
 async def probe_fast():
@@ -1680,6 +1744,8 @@ async def gpu_register(payload: GPURegistration, request: Request, response: Res
     headers = gpu_response_headers()
     request_id = headers["X-OpenLens-GPU-Request-Id"]
     scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    if gpu.wakes.credential(request.headers.get("x-wake-token", ""), bearer if scheme.lower() == "bearer" else "", time.time()) == "aborted":
+        return {"abort": True}
     model_id = payload.model if payload.model in GPU_MODELS else MODEL_IDS.get(payload.model, "unknown")
     logger = logging.getLogger("uvicorn.error")
     try:
@@ -1695,7 +1761,7 @@ async def gpu_register(payload: GPURegistration, request: Request, response: Res
         raise HTTPException(status, "The GPU registration was invalid, occupied, or not healthy.", headers=headers)
     presence.broadcast()
     response.headers.update(headers)
-    return {"state": "live", "lease": lease}
+    return {"state": "LIVE", "lease": lease}
 
 
 @app.post("/api/gpu/claim", status_code=204)
@@ -1703,6 +1769,8 @@ async def gpu_claim(payload: GPUClaim, request: Request):
     headers = gpu_response_headers()
     request_id = headers["X-OpenLens-GPU-Request-Id"]
     logger = logging.getLogger("uvicorn.error")
+    if gpu.wakes.credential(request.headers.get("x-wake-token", ""), "", time.time()) == "aborted":
+        return JSONResponse({"abort": True}, headers=headers)
     try:
         reason = await gpu.claim(payload.model, request.headers.get("x-wake-token", ""), payload.worker_api_key.get_secret_value())
     except STORAGE_ERRORS as error:
@@ -1745,6 +1813,48 @@ async def gpu_wake(payload: GPUWake, request: Request):
     started = await gpu.wake(model_id=payload.model)
     presence.broadcast()
     return {**presence.snapshot()["gpu"], "started": started}
+
+
+async def gpu_operator(payload, request):
+    if API_SECRET:
+        await authorize(request)
+    elif not gpu.config.verify(request.headers.get("x-gpu-secret", "")):
+        if not (payload.session_id and presence.verified(payload.session_id)):
+            raise HTTPException(403, "Interact with this visible OpenLens page before controlling the GPU.")
+
+
+@app.post("/api/gpu/stop")
+async def gpu_stop(payload: GPUWake, request: Request):
+    await gpu_operator(payload, request)
+    await gpu.stop_worker()
+    presence.broadcast()
+    return presence.snapshot()["gpu"]
+
+
+@app.post("/api/gpu/heartbeat")
+async def gpu_heartbeat(payload: GPUHeartbeat, request: Request):
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    result = await gpu.heartbeat(bearer if scheme.lower() == "bearer" else "", payload)
+    if result is None:
+        raise HTTPException(403, "Invalid worker credential.")
+    return {**result, "active_humans": presence.snapshot()["active_humans"]}
+
+
+@app.post("/api/gpu/failed")
+async def gpu_failed(payload: GPUFailure, request: Request):
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    async with gpu.lock:
+        credential = gpu.wakes.credential(request.headers.get("x-wake-token", ""), bearer if scheme.lower() == "bearer" else "", time.time())
+        if credential == "invalid" and not gpu.config.verify(request.headers.get("x-gpu-secret", "")):
+            raise HTTPException(403, "Invalid worker credential.")
+        if credential == "aborted":
+            return {"abort": True}
+        reason = re.sub(r"https?://\S+|[A-Za-z0-9_-]{32,}", "[redacted]", payload.reason)
+        tail = re.sub(r"https?://\S+|[A-Za-z0-9_-]{32,}", "[redacted]", payload.tail_logs)
+        gpu.fail(reason)
+        logging.getLogger("uvicorn.error").warning("GPU failure tail: %s", tail)
+    presence.broadcast()
+    return {"state": "COOLDOWN"}
 
 
 @app.websocket("/ws/presence")
@@ -1799,6 +1909,8 @@ async def websocket_presence(websocket: WebSocket):
 
 @app.post("/enqueue", dependencies=[Depends(authorize)])
 async def enqueue(payload: EnqueueRequest, request: Request):
+    if gpu_selection(payload.model):
+        await gpu.wake(model_id=gpu_selection(payload.model))
     explicit_image = nvidia_models.capability(payload.model) == "image"
     image = explicit_image or images.requested(payload.messages[-1].content)
     upstream = gpu_upstream(payload.model)

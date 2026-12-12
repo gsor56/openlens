@@ -17,6 +17,7 @@ import tempfile
 import time
 from time import time as wall_time
 from urllib.parse import urlsplit
+from .gpu_fsm import GPUState, BUSY
 
 import httpx
 
@@ -207,10 +208,19 @@ class Registration:
 
 
 class GPU:
-    def __init__(self, config: KaggleConfig, *, ledger_path: Path | None = None, operator_only_path: Path | None = None):
+    def __init__(self, config: KaggleConfig, *, ledger_path: Path | None = None, operator_only_path: Path | None = None, state_path: Path | None = None):
         self.config = config
         self.lock = asyncio.Lock()
         self.wakes = WakeLedger(ledger_path)
+        self.fsm = GPUState(state_path)
+        if state_path is not None and not Path(state_path).exists():
+            try:
+                previous = self.wakes.state(wall_time())
+                if previous.model_id:
+                    phase = "WARMING_UP" if previous.boot_until is not None else "QUEUED_ON_KAGGLE"
+                    self.fsm.transition(phase, model_id=previous.model_id, now=previous.issued_at)
+            except STORAGE_ERRORS:
+                LOGGER.warning("GPU lifecycle migration could not read the wake ledger")
         self.operator_only_path = operator_only_path
         self.registered: Registration | None = None
         self.push_task: asyncio.Task | None = None
@@ -218,6 +228,7 @@ class GPU:
         self.last_check = 0.0
         self.last_inference = 0.0
         self.inflight = 0
+        self.shutdown_tasks = set()
 
     @property
     def route(self) -> Upstream | None:
@@ -237,6 +248,7 @@ class GPU:
     def status(self, humans: int = 0, *, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
         timestamp = wall_time()
+        self.fsm.tick(timestamp)
         storage_ready = True
         failure = self.failure
         try:
@@ -262,23 +274,36 @@ class GPU:
             state = "live" if key == active else "waking" if waiting and key == target else "sleeping" if can_wake else "pending"
             presets[key] = {"state": state, "wake_available": can_wake and storage_ready and not operator_only and not active and not waiting
                             and timestamp >= blocked_until, "context": spec["context"]}
-        return {"state": "live" if self.registered else "waking" if waiting else "sleeping",
+        phase = self.fsm.state
+        labels = {"SLEEPING": "Sleeping", "QUEUED_ON_KAGGLE": "Queued on Kaggle (waiting for free T4)",
+                  "BOOTING": "Booting & loading model (~4-5 min for Qwen4 / ~2-3 min for Qwen3)",
+                  "WARMING_UP": "Warming up GPU...", "LIVE": "Live", "COOLDOWN": "Cooling down (60s)"}
+        return {"state": phase, "phase_label": labels[phase], "manual_stop_hold": self.fsm.data["manual_stop_hold"],
                 "model": GPU_MODELS[target]["name"], "active_model": self.route.model if self.route else None,
                 "model_id": target, "active_model_id": active, "default_model": self.config.default_model, "presets": presets,
                 "devices": "2× T4" if self.registered else None, "wake_available": presets[target]["wake_available"],
                 "boot_elapsed_sec": max(0, int(timestamp - wake.issued_at)) if wake.issued_at is not None else None,
                 "boot_claimed": wake.boot_until is not None,
-                "boot_estimate_sec": BOOT_ESTIMATE,
                 "uptime_sec": max(0, int(now - self.registered.started)) if self.registered else None,
                 "idle_remaining_sec": max(0, min(IDLE_TIMEOUT, int(IDLE_TIMEOUT - (now - self.last_inference))))
                 if self.registered and not humans and not self.inflight else None,
                 "retry_after_sec": max(0, int(blocked_until - timestamp + 0.999)) if not active else 0, "notice": failure or None,
-                "automatic_wake": self.config.auto_wake and not operator_only and self.config.for_model(self.config.default_model).can_wake,
+                "automatic_wake": self.config.auto_wake and not operator_only and not self.fsm.data["manual_stop_hold"] and self.config.for_model(self.config.default_model).can_wake,
                 "wake_token_ttl_sec": WAKE_TOKEN_TTL}
 
     async def wake(self, *, automatic=False, model_id=None) -> bool:
         config = self.config.for_model(model_id or self.config.default_model)
         async with self.lock:
+            timeout_reason = self.fsm.tick(wall_time())
+            if timeout_reason:
+                self.fail(timeout_reason)
+            if not automatic:
+                self.fsm.data["manual_stop_hold"] = False
+                self.fsm.save()
+            if self.fsm.state in BUSY:
+                return False
+            if automatic and (self.fsm.state != "SLEEPING" or self.fsm.data["manual_stop_hold"]):
+                return False
             if (not config.can_wake or (automatic and (not config.auto_wake or self.operator_only)) or self.registered
                     or (self.push_task and not self.push_task.done())):
                 return False
@@ -291,6 +316,7 @@ class GPU:
                 LOGGER.error("Kaggle wake not submitted: model=%s storage=%s", config.model_id, type(error).__name__)
                 return False
             self.failure = ""
+            self.fsm.transition("QUEUED_ON_KAGGLE", model_id=config.model_id, now=wall_time())
             self.push_task = asyncio.create_task(self.push(config, wake_token))
             return True
 
@@ -339,6 +365,7 @@ class GPU:
             reason = self.wakes.claim(model_id, wake_token, worker_key, wall_time())
             if not reason:
                 self.failure = ""
+                self.fsm.transition("WARMING_UP", model_id=model_id, now=wall_time())
             return reason
 
     async def register(self, url: str, model: str, *, wake_token: str | None = None, shared: str = "",
@@ -368,9 +395,11 @@ class GPU:
                 return (self.registered.lease, 200) if self.registered.upstream == upstream else ("", 409)
             if problem:
                 return "", 409
-            if not await self.healthy(upstream, verify_stream=True):
+        if not await self.healthy(upstream, verify_stream=True):
+            async with self.lock:
                 self.failure = "Worker reached the router, but its authenticated model or inference check did not pass."
                 return "", 503
+        async with self.lock:
             lease = secrets.token_urlsafe(32)
             problem = self.wakes.register(model_id, wake_token, bearer, lease, key, wall_time())
             if problem:
@@ -380,24 +409,94 @@ class GPU:
             self.registered = Registration(upstream, lease, now)
             self.last_inference = self.last_check = now
             self.failure = ""
+            self.fsm.transition("LIVE", model_id=model_id, now=wall_time())
             return self.registered.lease, 200
 
     async def unregister(self, lease: str, *, bearer: str = "", shared: str = "") -> bool:
         async with self.lock:
             if self.wakes.unregister(lease, bearer, self.config.verify(shared), wall_time()):
                 self.registered = None
+                self.wakes.terminate(wall_time())
+                self.fsm.transition("COOLDOWN", reason="GPU worker shut down", now=wall_time())
                 return True
             return False
 
     def route_failed(self, upstream: Upstream) -> None:
         if self.route is upstream:
+            self.fail("The GPU connection was lost. Fast CPU remains available when ready.")
+
+    def fail(self, reason):
+        self.registered = None
+        self.failure = reason[:500]
+        self.wakes.terminate(wall_time())
+        self.fsm.transition("COOLDOWN", reason=self.failure, now=wall_time())
+        LOGGER.warning("GPU released: %s", self.failure)
+
+    async def stop_worker(self):
+        async with self.lock:
+            self.fsm.data["manual_stop_hold"] = True
+            upstream = self.route
+            self.wakes.terminate(wall_time(), cooldown=0)
             self.registered = None
-            self.failure = "The GPU connection was lost. Fast CPU remains available when ready."
+            self.failure = ""
+            self.fsm.transition("SLEEPING", reason="GPU paused manually - click Start GPU to resume", now=wall_time())
+        if upstream:
+            task = asyncio.create_task(self.shutdown(upstream))
+            self.shutdown_tasks.add(task)
+            task.add_done_callback(self.shutdown_tasks.discard)
+
+    async def shutdown(self, upstream):
+        with suppress(httpx.HTTPError):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                await client.post(upstream.base_url.removesuffix("/v1") + "/shutdown",
+                                  headers={"Authorization": "Bearer " + upstream.api_key})
+
+    async def heartbeat(self, bearer, payload):
+        async with self.lock:
+            credential = self.wakes.credential("", bearer, wall_time())
+            if credential == "aborted":
+                return {"stop": True}
+            if credential != "valid" or not self.registered:
+                return None
+            self.fsm.data["last_heartbeat"] = wall_time()
+            self.fsm.save()
+            return {"stop": False}
+
+    async def kaggle_status(self):
+        executable = shutil.which("kaggle")
+        if not executable or not self.config.token:
+            return "UNKNOWN"
+        process = await asyncio.create_subprocess_exec(executable, "kernels", "status", self.config.kernel,
+            env={**os.environ, "KAGGLE_API_TOKEN": self.config.token}, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), 10)
+            match = re.search(rb"\b(QUEUED|RUNNING|ERROR|CANCEL_ACKNOWLEDGED|COMPLETE|CANCELED|CANCELLED)\b", output.upper())
+            return match[1].decode() if match and process.returncode == 0 else "UNKNOWN"
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
 
     async def monitor(self) -> None:
+        reconciled = 0
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(1)
             now = time.monotonic()
+            reason = self.fsm.tick(wall_time())
+            if reason:
+                async with self.lock:
+                    self.fail(reason)
+            if self.fsm.state in BUSY - {"LIVE"} and now - reconciled >= 15:
+                reconciled = now
+                try:
+                    status = await self.kaggle_status()
+                    async with self.lock:
+                        reason = self.fsm.reconcile(status, now=wall_time())
+                        if reason:
+                            self.fail(reason)
+                except (OSError, TimeoutError):
+                    LOGGER.warning("Kaggle status temporarily unavailable")
             upstream = self.route
             if upstream and now - self.last_check >= 20:
                 self.last_check = now
@@ -408,3 +507,5 @@ class GPU:
         if self.push_task:
             self.push_task.cancel()
             await asyncio.gather(self.push_task, return_exceptions=True)
+        if self.shutdown_tasks:
+            await asyncio.gather(*self.shutdown_tasks, return_exceptions=True)

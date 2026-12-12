@@ -78,18 +78,20 @@
  document.addEventListener('visibilitychange',()=>{send();if(document.visibilityState==='visible'){clearTimeout(retry);retry=null;connect();}});
  addEventListener('pagehide',()=>{clearTimeout(retry);retry=null;socket?.close();});
  addEventListener('pageshow',event=>{if(event.persisted)connect();});
- async function wake(key='',preferred='',model=null){
+ async function control(action,key='',preferred='',model=null){
   const choices=await discover();
   const origin=backend||choices[0];
   if(!origin)throw Error('No shared router is published.');
   if(key&&preferred&&origin!==preferred)throw Error('The key is not for the current shared router.');
   if(!key&&(!interacted||webdriver))throw Error('Interact with this visible page before waking the GPU.');
-  const response=await fetch(origin+'/api/gpu/wake',{method:'POST',headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
+  const response=await fetch(origin+'/api/gpu/'+action,{method:'POST',headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
    body:JSON.stringify({session_id:sessionId,...(model?{model}:{})}),signal:AbortSignal.timeout(7000)});
   const data=await response.json();
   if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'GPU wake returned HTTP '+response.status+'.');
   return data;
  }
- window.OpenLensPresence={discover,onUpdate,wake,root};
+ const wake=(key='',preferred='',model=null)=>control('wake',key,preferred,model);
+ const stop=(key='',preferred='')=>control('stop',key,preferred);
+ window.OpenLensPresence={discover,onUpdate,wake,stop,root};
  discover().then(connect,schedule);
 })();

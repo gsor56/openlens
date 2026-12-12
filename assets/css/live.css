@@ -26,3 +26,4 @@
 @media(max-width:720px){.live-grid{grid-template-columns:1fr}}
 @media(max-width:400px){.live-hero dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){[data-connected=true] .presence-beacon{animation:none}}
+#model-speeds p{font-size:.82rem;overflow-wrap:anywhere;color:var(--muted,#888);font-variant-numeric:tabular-nums}

@@ -1,6 +1,7 @@
 """Private Kaggle worker with per-launch registration and inference credentials."""
 
 import asyncio
+from collections import deque
 from contextlib import nullcontext, suppress
 import errno
 import hashlib
@@ -47,13 +48,14 @@ TUNNEL_PATTERN = re.compile(rb"https://[a-z0-9-]+\.trycloudflare\.com\b")
 IDLE_SEC = 900
 THINK_BUDGET = 128
 COLD_LOAD_SEC = 600
-WARMUP_SEC = 90
+WARMUP_SEC = 180 if MODEL_ID == "qwen4-35b-a3b" else 90
 SCRATCH_RESERVE = 2_000_000_000
 QWEN4_SCRATCH_MIN = 35_000_000_000
 LOCAL = "http://127.0.0.1:8080"
 RELAY = "http://127.0.0.1:8081"
 ROUTER_HEADERS = {"User-Agent": "OpenLens-Kaggle/1.0"}
 DIAGNOSTIC_HEADERS = ("content-type", "server", "date", "cf-ray", "cf-mitigated", "x-openlens-gpu-router", "x-openlens-gpu-request-id")
+TAIL_LOGS = deque(maxlen=12)
 
 
 def log_router_response(label, response, *credentials):
@@ -239,6 +241,7 @@ class Activity:
     def __init__(self):
         self.last = time.monotonic()
         self.inflight = False
+        self.stopping = False
 
     def expired(self, humans: int, now: float | None = None) -> bool:
         return humans == 0 and not self.inflight and (time.monotonic() if now is None else now) - self.last >= IDLE_SEC
@@ -256,6 +259,13 @@ def relay_app(client, secret: str, activity: Activity):
         return hmac.compare_digest(headers.get("authorization", "").encode(), ("Bearer " + secret).encode())
 
     headers = {"Authorization": "Bearer " + secret, "Accept-Encoding": "identity"}
+
+    @relay.post("/shutdown")
+    async def shutdown(request: Request):
+        if not authorized(request.headers):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        activity.stopping = True
+        return {"stop": True}
 
     @relay.get("/health")
     @relay.get("/v1/models")
@@ -413,6 +423,7 @@ async def report_cuda_stages(process, boot_complete: asyncio.Event) -> None:
         *lines, tail = text.split(b"\n")
         for row in lines:
             line = row.decode("utf-8", "replace").strip()
+            TAIL_LOGS.append(re.sub(r"https?://\S+|/proc/\S+|[A-Za-z0-9_-]{32,}", "[redacted]", line)[:250])
             if details < 8 and problems.search(line):
                 safe = re.sub(r"https?://\S+|/proc/\S+|[A-Za-z0-9_-]{32,}", "[redacted]", line)
                 print("CUDA diagnostic: " + safe[:320], flush=True)
@@ -436,6 +447,8 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
                                                 json={"model": MODEL_ID, "worker_api_key": worker_key})
             log_router_response("Boot claim", response, auth["X-Wake-Token"], worker_key)
             response.raise_for_status()
+            if response.status_code != 204 and response.json().get("abort"):
+                return
         auth = bearer
     weights, local_weights = stage_weights(root, model_path(root, dataset), MODEL_ID, SPEC)
     server_bin, tunnel_bin, env = binaries(root)
@@ -515,6 +528,8 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
                                                  headers=auth, timeout=100)
                     log_router_response("Registration", response, worker_key, auth.get("X-GPU-Secret"))
                     if response.is_success:
+                        if response.json().get("abort"):
+                            return
                         lease = response.json()["lease"]
                         break
                     if response.status_code in {400, 401, 403, 409, 422}:
@@ -526,24 +541,48 @@ async def serve(root: Path, router: str, dataset: str, auth: dict, worker_key: s
             print(f"Registered {MODEL_ID} with OpenLens.", flush=True)
             stage = "serving"
             last_router_contact = time.monotonic()
+            next_heartbeat = 0
+            humans = 0
             while llama.returncode is None and tunnel.returncode is None and not relay_task.done():
-                async with asyncio.timeout(10):
+                if activity.stopping:
+                    break
+                if time.monotonic() >= next_heartbeat:
+                    next_heartbeat = time.monotonic() + 30
                     try:
-                        response = await client.get(router + "/api/live/stats", timeout=5)
+                        memory = await asyncio.to_thread(subprocess.run, ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                                                         capture_output=True, text=True, timeout=5)
+                        used = sum(int(row.strip()) for row in memory.stdout.splitlines() if row.strip().isdigit())
+                        response = await client.post(router + "/api/gpu/heartbeat", headers=bearer, timeout=5,
+                            json={"vram_used_mb": used, "idle_remaining_s": max(0, int(IDLE_SEC - (time.monotonic() - activity.last))),
+                                  "active_requests": int(activity.inflight)})
+                        if response.status_code == 403:
+                            break
                         response.raise_for_status()
+                        if response.json().get("stop"):
+                            break
                         humans = response.json()["active_humans"]
                         if type(humans) is int and humans >= 0:
                             last_router_contact = time.monotonic()
                             if activity.expired(humans):
                                 print("GPU idle for 15 minutes; shutting down.", flush=True)
                                 break
-                    except (httpx.HTTPError, KeyError, ValueError):
+                    except (httpx.HTTPError, KeyError, ValueError, subprocess.SubprocessError):
                         pass
-                if time.monotonic() - last_router_contact > 120 and activity.expired(0):
+                if activity.expired(humans) or time.monotonic() - last_router_contact > 90:
                     break
-                await asyncio.sleep(15)
+                await asyncio.sleep(1)
+            if not activity.stopping and (llama.returncode is not None or tunnel.returncode is not None or relay_task.done()):
+                raise RuntimeError("GPU llama-server, tunnel, or relay exited unexpectedly")
         except (TimeoutError, httpx.TimeoutException) as error:
             print(f"Timed out during {stage} after {time.monotonic()-started:.1f}s: {type(error).__name__}.", flush=True)
+            with suppress(httpx.HTTPError):
+                await client.post(router + "/api/gpu/failed", headers=auth, timeout=5,
+                    json={"reason": f"Timed out during {stage}: {type(error).__name__}", "tail_logs": "\n".join(TAIL_LOGS)})
+            raise
+        except Exception as error:
+            with suppress(httpx.HTTPError):
+                await client.post(router + "/api/gpu/failed", headers=auth, timeout=5,
+                    json={"reason": f"{stage}: {type(error).__name__}: {str(error)[:250]}", "tail_logs": "\n".join(TAIL_LOGS)})
             raise
         finally:
             if lease:
@@ -589,16 +628,24 @@ def main() -> None:
         raise SystemExit("Configure the HTTPS Altare origin and private Kaggle input slug before starting.")
     auth = registration_headers()
     worker_key = secrets.token_urlsafe(32)
-    check_devices()
-    print(f"Verified two T4 GPUs; registration mode: {'one-time wake' if 'X-Wake-Token' in auth else 'manual'}.", flush=True)
-    with tempfile.TemporaryDirectory(prefix="openlens-gpu-", dir="/tmp") as directory:
-        try:
+    try:
+        check_devices()
+        print(f"Verified two T4 GPUs; registration mode: {'one-time wake' if 'X-Wake-Token' in auth else 'manual'}.", flush=True)
+        with tempfile.TemporaryDirectory(prefix="openlens-gpu-", dir="/tmp") as directory:
             asyncio.run(serve(Path(directory), router, dataset, auth, worker_key))
-        except (KeyboardInterrupt, asyncio.CancelledError):
-            pass
-        except Exception as error:
-            print(f"OpenLens GPU stopped: {type(error).__name__}", flush=True)
-            raise SystemExit(1) from None
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    except Exception as error:
+        reason = f"{type(error).__name__}: {str(error)[:250]}"
+        for credential in (*auth.values(), worker_key):
+            reason = reason.replace(credential, "[redacted]")
+        with suppress(Exception):
+            request = Request(router + "/api/gpu/failed", data=json.dumps({"reason": reason, "tail_logs": "\n".join(TAIL_LOGS)}).encode(),
+                              headers={**ROUTER_HEADERS, **auth, "Content-Type": "application/json"}, method="POST")
+            with urlopen(request, timeout=5) as response:
+                response.read(1024)
+        print(f"OpenLens GPU stopped: {type(error).__name__}", flush=True)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

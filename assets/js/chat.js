@@ -156,6 +156,7 @@
   const content=document.createElement('div');content.className='message-content';
   if(!message.generatedImage)richText(content,answerText(message.content));
   article.append(content);if(message.generatedImage)showImage(article,message);
+  const metrics=document.createElement('div');metrics.className='telemetry-pill';article.append(metrics);showMetrics(metrics,message.metrics);
   if(message.sources?.length){
    const sources=document.createElement('div');sources.className='sources';
    message.sources.forEach(source=>{
@@ -173,6 +174,12 @@
   return article;
  }
  function scrollDown(){stickToBottom=true;scrollBox.scrollTop=scrollBox.scrollHeight;jump.hidden=true;}
+ function showMetrics(node,metrics){
+  node.hidden=!metrics;if(!metrics)return;
+  const engine=({kaggle_gpu:'Kaggle 2\u00d7 T4',fast_cpu:'Fast CPU',hosted_api:'Hosted API'})[metrics.backend_kind]||'Model';
+  node.textContent=`${Number(metrics.tok_per_sec).toFixed(1)} tok/s \u00b7 ${metrics.ttft_ms==null?'\u2014':(metrics.ttft_ms/1000).toFixed(1)+'s'} TTFT \u00b7 ${metrics.tokens_estimated?'~':''}${metrics.completion_tokens} tok \u00b7 ${engine}`;
+  node.dataset.final=String(metrics.final===true);node.title=metrics.final?'Final generation metrics':'Live generation metrics';
+ }
  scrollBox.addEventListener('scroll',()=>{stickToBottom=scrollBox.scrollHeight-scrollBox.scrollTop-scrollBox.clientHeight<55;jump.hidden=stickToBottom||!current()?.messages.length;},{passive:true});
  scrollBox.addEventListener('wheel',event=>{if(event.deltaY<0&&scrollBox.scrollTop>0){stickToBottom=false;jump.hidden=false;}},{passive:true});
  jump.addEventListener('click',scrollDown);
@@ -450,6 +457,7 @@
    }
    if(event.type==='workspace'&&researchView)recordPreview(event);
    if(event.type==='workspace'&&event.kind==='python')recordActivity(answer,event.title,event.excerpt||event.text||event.title);
+   if(event.type==='metrics'){answer.metrics=event;showMetrics($('#messages .assistant:last-child .telemetry-pill'),event);}
    if(event.type==='thinking')addThinking(answer,event);
    if(event.type==='sources')answer.sources=event.sources||[];
    if(event.type==='image'&&typeof event.artifact_id==='string'&&/^[a-z0-9_-]{32}$/i.test(event.artifact_id))artifactId=event.artifact_id;
@@ -557,6 +565,14 @@
   return settings.provider==='openlens'&&(ready===false||modelChoice==='fast'&&fast===false);
  }
  function gpuState(){return presenceState?.backend===base()&&presenceState.data?.gpu||modelState()?.gpu;}
+ const gpuToggle=document.createElement('button');gpuToggle.type='button';gpuToggle.id='gpu-toggle';gpuToggle.className='header-save';gpuToggle.textContent='Start GPU';
+ $('#connection-status').before(gpuToggle);
+ gpuToggle.addEventListener('click',async()=>{
+  gpuToggle.disabled=true;
+  const stopping=['QUEUED_ON_KAGGLE','BOOTING','WARMING_UP','LIVE','waking','live'].includes(gpuState()?.state);
+  try{await (stopping?presence.stop(settings.apiKey||'',base()):presence.wake(settings.apiKey||'',base(),gpuIds.includes(modelChoice)?modelChoice:null));await checkHealth();}
+  catch(error){toast(error.message);}finally{gpuToggle.disabled=false;renderModelControls();}
+ });
  function presetState(gpu,id){
   if(gpu?.presets?.[id])return gpu.presets[id];
   if(id===gpuIds[1]&&gpu&&!gpu.presets)return {state:gpu.state==='sleeping'&&!gpu.wake_available?'pending':gpu.state,wake_available:gpu.wake_available};
@@ -629,6 +645,8 @@
  }
  function renderModelControls(){
   const data=modelState(),gpu=gpuState();
+  gpuToggle.hidden=settings.provider!=='openlens';
+  gpuToggle.textContent=['QUEUED_ON_KAGGLE','BOOTING','WARMING_UP','LIVE','waking','live'].includes(gpu?.state)?'Stop GPU':'Start GPU';
   modelPicker.hidden=settings.provider!=='openlens';
   autoOption.hidden=modelPicker.hidden||data?.routing?.auto!==true;autoToggle.disabled=busy;
   const defaultId=gpuIds.includes(data?.default_model)?data.default_model:gpuIds[0];
@@ -659,8 +677,9 @@
   if(chosen&&!chosen.ready)modelTrigger.title=label+' · '+(chosen.note||modelBadges.unverified);
   $('#model-state').textContent=chosen?(chosen.ready?'':modelTrigger.title):data?.model_error||(fallback?modelTrigger.title:'');
   const banner=$('#gpu-banner');
-  banner.hidden=!fallback;
-  if(!banner.hidden)$('#gpu-banner-text').textContent=modelLabels[modelChoice]+(presets[modelChoice].status==='waking'?' waking (~'+(gpu.boot_estimate_sec||90)+'s)':' pending')+' · Replies use '+label;
+  const locked=gpu?.active_model_id&&gpuIds.includes(modelChoice)&&gpu.active_model_id!==modelChoice;
+  banner.hidden=!fallback&&!gpu?.manual_stop_hold&&!locked;
+  if(!banner.hidden)$('#gpu-banner-text').textContent=gpu?.manual_stop_hold?'GPU paused manually — click Start GPU to resume':locked?modelLabels[gpu.active_model_id]+' is currently active on GPU':(gpu?.phase_label||'GPU unavailable')+' · Replies use '+label;
  }
  function selectModel(model){
   if(busy||settings.provider!=='openlens'||(!Object.hasOwn(modelLabels,model)&&!nvidiaViews.get(model)?.ready))return false;

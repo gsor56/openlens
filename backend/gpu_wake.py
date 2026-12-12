@@ -65,6 +65,7 @@ class WakeLedger:
                             lease_id TEXT, worker_id TEXT, lease_until REAL NOT NULL DEFAULT 0
                         );
                         INSERT OR IGNORE INTO wake_gate(slot, cooldown_until) VALUES (1, 0);
+                        CREATE TABLE IF NOT EXISTS wake_aborted (credential TEXT PRIMARY KEY, until REAL NOT NULL);
                     """)
                     self.initialized = True
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -177,3 +178,32 @@ class WakeLedger:
             db.execute("UPDATE wake_gate SET lease_id = NULL, worker_id = NULL, lease_until = 0, cooldown_until = ?",
                        (now + WAKE_COOLDOWN,))
             return True
+
+    def credential(self, token: str, bearer: str, now: float) -> str:
+        supplied = token or bearer
+        if not supplied or not KEY.fullmatch(supplied):
+            return "invalid"
+        credential = digest(supplied)
+        with self.transaction() as db:
+            if db.execute("SELECT 1 FROM wake_aborted WHERE credential = ? AND until > ?", (credential, now)).fetchone():
+                return "aborted"
+            if token:
+                row = db.execute("SELECT 1 FROM wake_tokens WHERE token_id = ? AND (expires_at > ? OR boot_until > ?)",
+                                 (credential, now, now)).fetchone()
+            else:
+                row = db.execute("SELECT 1 FROM wake_tokens WHERE worker_id = ? AND boot_until > ?", (credential, now)).fetchone()
+                row = row or db.execute("SELECT 1 FROM wake_gate WHERE worker_id = ? AND lease_until > ?", (credential, now)).fetchone()
+            return "valid" if row else "invalid"
+
+    def terminate(self, now: float, cooldown=60):
+        with self.transaction(write=True) as db:
+            db.execute("DELETE FROM wake_aborted WHERE until <= ?", (now,))
+            for row in db.execute("SELECT token_id, worker_id FROM wake_tokens WHERE expires_at > ? OR boot_until > ?", (now, now)).fetchall():
+                for credential in row:
+                    if credential:
+                        db.execute("INSERT OR REPLACE INTO wake_aborted VALUES (?, ?)", (credential, now + KERNEL_TIMEOUT))
+            worker = db.execute("SELECT worker_id FROM wake_gate").fetchone()[0]
+            if worker:
+                db.execute("INSERT OR REPLACE INTO wake_aborted VALUES (?, ?)", (worker, now + KERNEL_TIMEOUT))
+            db.execute("UPDATE wake_tokens SET used = 1, worker_id = NULL, boot_until = NULL, expires_at = MIN(expires_at, ?)", (now,))
+            db.execute("UPDATE wake_gate SET lease_id = NULL, worker_id = NULL, lease_until = 0, cooldown_until = ?", (now + cooldown,))

@@ -43,7 +43,7 @@ class WorkerControl(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum(await asyncio.gather(*(engine.wake() for _ in range(12)))), 1)
             await asyncio.wait_for(began.wait(), 1)
             launch.assert_awaited_once()
-            self.assertEqual(engine.status()["state"], "waking")
+            self.assertEqual(engine.status()["state"], "QUEUED_ON_KAGGLE")
             await engine.close()
             engine.waking_since = None
             self.assertFalse(await engine.wake())
@@ -309,7 +309,7 @@ class RouterIntegration(unittest.TestCase):
             self.client.delete("/jobs/" + ticket.json()["job_id"])
         self.assertEqual(self.client.post("/models/switch", json={"model": "deep"}).status_code, 404)
         self.client.post("/api/gpu/unregister", json={"lease": registered.json()["lease"]}, headers=headers).raise_for_status()
-        self.assertEqual(self.client.get("/api/gpu/status").json()["state"], "sleeping")
+        self.assertEqual(self.client.get("/api/gpu/status").json()["state"], "COOLDOWN")
 
 
 class RelayIntegration(unittest.IsolatedAsyncioTestCase):

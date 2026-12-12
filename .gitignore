@@ -1,4 +1,7 @@
 .env
+data/gpu_state.json
+data/metrics_summary.json
+data/*.tmp
 .env.*
 !.env.example
 .venv/

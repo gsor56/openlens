@@ -123,3 +123,5 @@
  .launch-copy p{font-size:.83rem;max-width:34ch}.launch-emblem #launch-hosted-logo{width:62px;height:62px;border-radius:17px}
  .model-trigger{max-width:min(10.5rem,43vw)}.model-badge{max-width:4.75rem}
 }
+:root .telemetry-pill{font-size:11px;color:var(--muted,#888);margin:10px 0 6px;opacity:.8;font-variant-numeric:tabular-nums}
+:root .telemetry-pill[data-final="false"]{opacity:.6}

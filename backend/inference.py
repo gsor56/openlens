@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .gpu_catalog import GPU_MODELS, QWEN4
+from .telemetry import current
 
 ASSISTANT = "<|im_start|>assistant\n"
 THINK_OPEN = "<think>\n"
@@ -96,9 +97,13 @@ async def continuation(client: httpx.AsyncClient, base_url: str, prompt: str, ou
                 finished = True
                 break
             event = json.loads(data)
+            if current.get() is not None and (event.get("timings") or event.get("usage")):
+                current.get().usage(event)
             if event.get("error"):
                 raise RuntimeError("Model generation failed")
             if content := event.get("content"):
+                if current.get() is not None:
+                    current.get().observe(content)
                 yield content
             if event.get("stop") is True:
                 finished = True
@@ -209,7 +214,9 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                                        else {"type": "json_object"})
     parser = TaggedThought()
     result = outcome if outcome is not None else Finish()
+    body["stream_options"] = {"include_usage": True}
     finished = False
+    usage_event = None
     async with aclosing(upstream_frames(client, upstream, body, headers, read_timeout=read_timeout or (65 if hosted else 300))) as frames:
         async for data in frames:
             if data == "[DONE]":
@@ -217,6 +224,8 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                 result.reason = result.reason or "done"
                 break
             event = json.loads(data)
+            if current.get() is not None and (event.get("timings") or event.get("usage")):
+                usage_event = event
             if event.get("error"):
                 raise RuntimeError("Upstream generation failed")
             choices = event.get("choices") or []
@@ -224,6 +233,8 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                 continue
             choice = choices[0]
             delta = choice.get("delta") or {}
+            if current.get() is not None and any(isinstance(delta.get(key), str) and delta[key] for key in ("content", "reasoning_content", "reasoning")):
+                current.get().observe((delta.get("reasoning_content") or delta.get("reasoning") or "") + (delta.get("content") or ""))
             result.tool_requested |= bool(delta.get("tool_calls") or delta.get("function_call"))
             result.declined |= bool(delta.get("refusal"))
             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
@@ -240,9 +251,11 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                 result.tool_requested |= result.reason in {"tool_calls", "function_call"}
                 result.declined |= result.reason == "content_filter"
                 finished = True
-                break
+                continue
     if not finished:
         raise TruncatedStream("Upstream stream ended without completion")
+    if current.get() is not None and usage_event is not None:
+        current.get().usage(usage_event)
     for kind, part in parser.feed("", final=True):
         if kind == "content" or visible_thought:
             yield kind, part
