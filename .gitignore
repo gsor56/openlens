@@ -6,6 +6,7 @@ VM_OWNER_SECRET.txt
 test-results-*.txt
 test-vm.txt
 vm-fixtures/
+WORK_LOG.local.md
 altare-backups/
 .env.*
 !.env.example
