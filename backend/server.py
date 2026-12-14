@@ -18,6 +18,7 @@ import secrets
 import socket
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -1722,6 +1723,43 @@ app.add_middleware(CORSMiddleware, allow_origins=origins,
                    expose_headers=["Retry-After", "Content-Disposition"],
                    allow_credentials=False, max_age=86400)
 app.include_router(vm_router(home_vm))
+
+_trending_cache = {}
+
+
+@app.get("/api/trending")
+async def trending_searches(geo: str = "US"):
+    geo = geo.upper()
+    if not re.fullmatch(r"[A-Z]{2}", geo):
+        raise HTTPException(422, "Use a two-letter country code.")
+    now = time.time()
+    cached = _trending_cache.get(geo)
+    if cached and now - cached["fetched_at"] < 900:
+        return cached
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(8, connect=4),
+                                     follow_redirects=False) as client:
+            response = await client.get("https://trends.google.com/trending/rss", params={"geo": geo},
+                                        headers={"Accept": "application/rss+xml, application/xml"})
+        response.raise_for_status()
+        root = ET.fromstring(response.content)
+        items = []
+        for item in root.findall("./channel/item")[:8]:
+            title = (item.findtext("title") or "").strip()
+            traffic = (item.findtext("{https://trends.google.com/trending/rss}approx_traffic") or "").strip()
+            published = (item.findtext("pubDate") or "").strip()
+            if title:
+                items.append({"title": title[:180], "traffic": traffic[:32], "published_at": published[:80]})
+        if not items:
+            raise ValueError("Google Trends returned no search topics.")
+        result = {"geo": geo, "fetched_at": now, "items": items}
+        _trending_cache[geo] = result
+        return result
+    except (httpx.HTTPError, ET.ParseError, ValueError) as error:
+        if cached:
+            return cached
+        logging.getLogger("uvicorn.error").warning("Google Trends feed unavailable: %s", type(error).__name__)
+        raise HTTPException(502, "Google Trends is temporarily unavailable.") from None
 
 
 @app.get("/")

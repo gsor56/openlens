@@ -43,6 +43,7 @@ jobs:
       - name: Run Playwright fixture checks
         run: |
           OPENLENS_QA_OUT=vm-fixtures python scripts/check_interactions.py
+          OPENLENS_QA_OUT=vm-fixtures python scripts/check_landing.py
           python tests/test_vm_browser.py
       - uses: actions/upload-artifact@v4
         if: always()

@@ -130,6 +130,77 @@ class VMTests(unittest.IsolatedAsyncioTestCase):
             await vm.download("/data/home/link")
         self.assertEqual(error.exception.status_code, 403)
 
+    async def test_human_takeover_pauses_bash_until_handback(self):
+        vm = self.vm()
+        vm.machine_id = "m_1"
+        human = True
+        checked = asyncio.Event()
+        async def request(*args, **kwargs):
+            checked.set()
+            return {"controller": "human" if human else "agent"}
+        vm._request = request
+        vm._exec = AsyncMock(return_value={"exitCode": 0, "stdout": "Linux"})
+        task = asyncio.create_task(vm.bash("uname -a"))
+        await asyncio.wait_for(checked.wait(), 1)
+        self.assertFalse(task.done())
+        vm._exec.assert_not_awaited()
+        human = False
+        result = await asyncio.wait_for(task, 2)
+        self.assertEqual(result["stdout"], "Linux")
+
+    async def test_waiting_takeover_is_cancellable_without_running_command(self):
+        vm = self.vm()
+        vm.machine_id = "m_1"
+        checked = asyncio.Event()
+        async def request(*args, **kwargs):
+            checked.set()
+            return {"controller": "human"}
+        vm._request = request
+        vm._exec = AsyncMock()
+        task = asyncio.create_task(vm.bash("touch /data/home/should-not-run"))
+        await asyncio.wait_for(checked.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        vm._exec.assert_not_awaited()
+        self.assertFalse(vm.action_lock.locked())
+
+    async def test_takeover_waits_for_current_action_then_blocks_desktop(self):
+        vm = self.vm()
+        vm.machine_id = "m_1"
+        started, release = asyncio.Event(), asyncio.Event()
+        human = False
+        async def request(*args, **kwargs):
+            nonlocal human
+            action = kwargs.get("body", {}).get("action")
+            if action == "takeover":
+                human = True
+            elif action == "handback":
+                human = False
+            return {"controller": "human" if human else "agent"}
+        async def execute(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return {"exitCode": 0}
+        vm._request = request
+        vm._machine = AsyncMock(return_value={"id": "m_1", "state": "running"})
+        vm._exec = AsyncMock(side_effect=execute)
+        command = asyncio.create_task(vm.bash("uname -a"))
+        await started.wait()
+        takeover = asyncio.create_task(vm.desktop_action("takeover"))
+        await asyncio.sleep(0)
+        self.assertFalse(takeover.done())
+        release.set()
+        await command
+        await takeover
+        click = asyncio.create_task(vm.desktop_action("click", x=100, y=200))
+        await asyncio.sleep(0)
+        self.assertFalse(click.done())
+        self.assertEqual(vm._exec.await_count, 1)
+        await vm.desktop_action("handback")
+        await asyncio.wait_for(click, 2)
+        self.assertEqual(vm._exec.await_count, 2)
+
 
 class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_text_only_vision_bridge(self):

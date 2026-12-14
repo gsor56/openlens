@@ -1,14 +1,14 @@
 @@ deep-reading
 Related: live-search reading-sources research
 ## Read the document behind the search hit
-The Read pages toggle lets the Altare router try full public documents when a snippet is thin. Its first route is bounded async HTTP, not a browser process. The reader extracts the lead, headings, table content and useful links, then ranks chunks against the current question. That means the model can see the subject overview before a keyword-heavy footnote. The 30B Kaggle worker does not crawl websites: it receives a compact subset of the results from this same pipeline, just like the CPU model.
+The Read pages toggle lets the OpenLens Router try full public documents when a snippet is thin. Its first route is bounded async HTTP, not a browser process. The reader extracts the lead, headings, table content and useful links, then ranks chunks against the current question. That means the model can see the subject overview before a keyword-heavy footnote. The 30B Cloud GPU worker does not crawl websites: it receives a compact subset of the results from this same pipeline, just like the CPU model.
 
 Before retrieving a page, the reader checks its scheme and host and rejects local, credential-bearing and otherwise unsupported targets. Redirects must stay within the public-fetch rules. GitHub blob URLs can be normalized to raw content for small text reads. This is still a public reader, not a way to sign in to an account or operate a browser remotely. Links from extracted pages can be offered to Research as discovered targets; the presence of a link in the preview does not make the link a source the model has used.
 ## Extraction paths and trade-offs
 | Path | Strength | Failure boundary |
 | HTTP plus Trafilatura | Fast, recall-oriented content extraction with tables | May miss client-rendered or paywalled sections |
 | Semantic HTML fallback | Retains useful headings, paragraphs, lists and native table cells | Still cannot execute JavaScript or recover missing API responses |
-| Optional Chromium | Can recover content rendered after JavaScript | Off by default for Research; serialized to avoid exhausting Altare RAM |
+| Optional Chromium | Can recover content rendered after JavaScript | Off by default for Research; serialized to avoid exhausting OpenLens Router RAM |
 | Snippet or no source | Preserves retrieval when page reading fails | Cannot support details absent from the excerpt |
 
 For broad questions use the lead as the overview and request narrower ranked sections for details. Search terms matching list names or table headings improve the odds that useful rows survive packing. If a web page has pagination, retrieve a few relevant pages explicitly; the agent cannot infer omitted rows or crawl a whole site beyond its bounded research actions.
@@ -28,7 +28,7 @@ Related: writing-prompts conversation-history reading-sources
 ## Draft locally, revise deliberately
 Provide a source draft, audience, and concrete edit request. OpenLens can retain headings, turn prose into a checklist, draft an alternate introduction, or compare versions. The browser applies edits to the active conversation only; it does not have access to documents from other chats or a user's file tree. Place the text to revise under a clear boundary and say which names, units, citations or obligations may not be changed. For private documents, create a redacted excerpt first and ensure that the selected endpoint is appropriate for the text.
 
-When an edit requires no current facts, turn Search off. The router can go directly to inference, and external search should not receive text merely because an assistant is revising phrasing. With 30B selected, that turn may route to Kaggle when it is live or the CPU while waking. Choose Fast explicitly if you want a stable comparison against the same local runtime. Do not claim a style improvement is a reliable measure of model quality without checking both outputs against the same brief.
+When an edit requires no current facts, turn Search off. The router can go directly to inference, and external search should not receive text merely because an assistant is revising phrasing. With 30B selected, that turn may route to Cloud GPU when it is live or the CPU while waking. Choose Fast explicitly if you want a stable comparison against the same local runtime. Do not claim a style improvement is a reliable measure of model quality without checking both outputs against the same brief.
 ## Select a revision workflow
 | Objective | Ask for | Final inspection |
 | Copy edit | Fix grammar, retain terminology | Names, numbers, negations and quoted text |
@@ -57,7 +57,7 @@ Related: writing-prompts learning account-security
 ## Turn code help into a checkable result
 OpenLens is useful for small snippets, function contracts, test inputs, and explanations of compiler or runtime errors. Supply the language version, required inputs and outputs, and the relevant error, then ask for a minimal fix and tests. Do not paste production credentials or a whole environment dump. Direct Fast chat is suitable for a syntax question; request Search or Research when exact current library and documented API details matter. A generated patch is text, so review and test it before adopting it.
 
-The optional `run_python` tool runs on the Altare router, not in the browser or the Kaggle inference process. It is intended for offline arithmetic, data parsing, and self-contained verification with the Python standard library. The active model can request the tool only when it is offered in a bounded agent decision. The file reader is a separate read-only Research capability for operator-enabled directories; it is not a source of code, packages, or credentials for the sandbox.
+The optional `run_python` tool runs on the OpenLens Router, not in the browser or the Cloud GPU inference process. It is intended for offline arithmetic, data parsing, and self-contained verification with the Python standard library. The active model can request the tool only when it is offered in a bounded agent decision. The file reader is a separate read-only Research capability for operator-enabled directories; it is not a source of code, packages, or credentials for the sandbox.
 ## Choose the right validation path
 | Method | Can check | Cannot check |
 | Explanatory chat | Proposed algorithm, edge cases, sample code | Whether the code was executed |
@@ -130,4 +130,4 @@ Tool focus and model reasoning are distinct. A `thinking` delta is a model-produ
 ## Handle deadlines and weak synthesis
 There are up to three Research action steps, and manual pauses share that gather deadline. Source reads have their own shorter wall budgets. The agent can finish with less than exhaustive evidence; this is expected when a site needs authentication, an extracted page is missing rows, or the planner's answer is invalid. If an answer times out after visible text, OpenLens keeps the partial answer and can show collected material separately. Open the cited URL and verify each consequential claim before relying on it.
 ## Keep research aimed at a decision
-Give a bounded question and say when to stop: two official references, an exact configuration table, or a decision matrix with missing values marked. More links and full pages do not necessarily help. The Altare queue serializes work, and irrelevant pages take latency and model context away from sources that matter. Switch to one-shot search for a single current number when a trusted source already gives it; use Research when following a link or applying a comparison to several passages changes the outcome.
+Give a bounded question and say when to stop: two official references, an exact configuration table, or a decision matrix with missing values marked. More links and full pages do not necessarily help. The OpenLens Router queue serializes work, and irrelevant pages take latency and model context away from sources that matter. Switch to one-shot search for a single current number when a trusted source already gives it; use Research when following a link or applying a comparison to several passages changes the outcome.

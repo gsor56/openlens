@@ -3,12 +3,12 @@ Related: research model-limitations server-resources
 ## Define the decision before asking for a winner
 Start with options, hard requirements, and the trade-offs you are willing to make. “Which model is better?” leaves the criterion unstated. “Which OpenLens route should answer lightweight formatting edits when 30B is waking?” supplies the workload and an availability bound. In a project comparison, record which quantities are stipulated, independently measured, inferred from provider terms, or unknown. If an option fails a genuine hard requirement, leave it out of the ranking rather than hiding the failure in a weighted average.
 
-The route and the delivery channel are separate decisions. In OpenLens, the same Altare queue and WebSocket stream can carry the 1.7B CPU fallback, a registered Kaggle 30B worker, or an operator-managed upstream. Comparing those routes without recording which model served each turn will confuse availability with model quality. Record the route event and tie timing to the actual answer, not just to the first status pill.
+The route and the delivery channel are separate decisions. In OpenLens, the same OpenLens Router queue and WebSocket stream can carry the 1.7B CPU fallback, a registered Cloud GPU 30B worker, or an operator-managed upstream. Comparing those routes without recording which model served each turn will confuse availability with model quality. Record the route event and tie timing to the actual answer, not just to the first status pill.
 ## Build a matrix with observable criteria
 | Criterion | How to record it | What not to infer |
 | Availability | Router readiness, GPU state and actual route at submission | A sleeping GPU means the entire site is down |
 | Latency | Queue wait, retrieval, first thinking/answer token, completion | The WebSocket increased native tokens per second |
-| Data boundary | Where prompts, sources and tool outputs travel | Private model storage means queries never leave Altare |
+| Data boundary | Where prompts, sources and tool outputs travel | Private model storage means queries never leave OpenLens Router |
 | Evidence quality | Supported requirements, exact sources and missing rows | A longer answer or larger model guarantees accuracy |
 
 Treat published capacity separately from measured performance. For example, two T4 devices supply a deployment target and the router's 4 GB budget is a host limit; neither proves a browser latency target. A comparison should quote a benchmark with hardware, model artifact, output length and warmed state rather than repurposing a launch estimate.
@@ -31,8 +31,8 @@ OpenLens is the chat and Research workspace maintained under gsor56. It prepares
 When asked an identity question, the normal path avoids live web search. The router supplies a stable first system message identifying OpenLens and the engine for that job. A clean greeting does not receive a dummy “context” turn. If a provider is supplied by the user, its own model and message handling may differ; the local shared router's metadata cannot prove what an unrelated provider loaded.
 ## What the model selector controls
 | Choice or field | Meaning | Operational effect |
-| `model: gpu` | User prefers Qwen3-30B-A3B Abliterated | Use it if a verified Kaggle worker is registered; fallback otherwise |
-| `model: fast` | User explicitly wants Qwen3-1.7B Abliterated | Stay on the Altare CPU route, independent of GPU presence |
+| `model: gpu` | User prefers Qwen3-30B-A3B Abliterated | Use it if a verified Cloud GPU worker is registered; fallback otherwise |
+| `model: fast` | User explicitly wants Qwen3-1.7B Abliterated | Stay on the OpenLens Router CPU route, independent of GPU presence |
 | `model_id` in a route event | Route selected for this job | May be `gpu`, `fast`, or an operator's `upstream` |
 | `/health` model | Currently reported default route | Can change while a different job is already queued |
 
@@ -106,14 +106,14 @@ More retrieval can add time and irrelevant text without improving coverage. A sm
 @@ model-licenses
 Related: model-and-identity self-hosting privacy-and-storage
 ## Inventory the software and model artifacts separately
-The repository's MIT license covers OpenLens code. It does not transfer that license to llama.cpp binaries, Cloudflare tooling, browser dependencies, the model weights, or data obtained during Research. Keep a record of each package, revision, provenance and applicable terms when redistributing a build. A private dataset is an access-control setting, not a permission to redistribute material outside the license or provider rules.
+The repository's MIT license covers OpenLens code. It does not transfer that license to llama.cpp binaries, secure edge tunnel tooling, browser dependencies, the model weights, or data obtained during Research. Keep a record of each package, revision, provenance and applicable terms when redistributing a build. A private dataset is an access-control setting, not a permission to redistribute material outside the license or provider rules.
 
 The GPU worker pins a specific `Q4_K_M` GGUF from the mradermacher repository. Its model card declares Apache 2.0 and names the abliterated upstream. The dataset helper verifies a known artifact's byte count and SHA-256 and labels the dataset with the declared license. Review the pinned and upstream license notices separately, including any changes introduced by fine-tuning or quantization. The CPU fallback uses its own Huihui Qwen3 1.7B artifact and revision; do not infer its provenance from the GPU card.
 ## Track the boundaries that matter
 | Asset | Primary record | Do not assume |
 | OpenLens application | Repository LICENSE and commit | That every third-party program inherits MIT |
 | Quantized model | Model card, upstream license, revision and checksum | That a provider's copyright notice can be removed |
-| Private Kaggle Dataset | Dataset ID, visibility, version and provider rules | That private publishing removes redistribution obligations |
+| Private Cloud GPU Dataset | Dataset ID, visibility, version and provider rules | That private publishing removes redistribution obligations |
 | Search content | Original site's terms and source attribution | That all facts and page text have the same reuse rules |
 | Generated response | Your review, provider terms and source material | That generated output is automatically safe to publish |
 
@@ -123,7 +123,7 @@ Pinning gives reproducibility, not a warranty. A trusted SHA-256 check identifie
 {"kind":"gguf","repository":"mradermacher/Qwen3-30B-A3B-abliterated-GGUF","revision":"5eed9fdfc8dd2a614fa0f344befbb68d9e049978","artifact":"Qwen3-30B-A3B-abliterated.Q4_K_M.gguf","declared_license":"apache-2.0","visibility":"private"}
 ```
 
-Write the inventory without embedding credentials, private prompt data, or an unrestricted link to a private dataset. In operation, the Kaggle mount is opened read-only and is selected by filename, size and GGUF header to avoid hashing gigabytes on every boot. Hash verification is done when preparing the dataset and on a fallback download. Store the verified dataset version in operator notes so replacement of the underlying bytes is a controlled change.
+Write the inventory without embedding credentials, private prompt data, or an unrestricted link to a private dataset. In operation, the Cloud GPU mount is opened read-only and is selected by filename, size and GGUF header to avoid hashing gigabytes on every boot. Hash verification is done when preparing the dataset and on a fallback download. Store the verified dataset version in operator notes so replacement of the underlying bytes is a controlled change.
 ## Handle an unverified substitute
 If the expected file is missing or the fetched bytes do not match, do not substitute an unknown GGUF with the same marketing name. Confirm dataset ownership and visibility, the pinned revision, and byte count. If you need to upgrade an artifact, review its changes, licenses, compatibility and checksums before changing the pin; retest both the runtime and fallback paths. An interrupted download is not a completed or redistributable asset.
 ## Keep reviews cheap and repeatable

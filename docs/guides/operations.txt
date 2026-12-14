@@ -1,18 +1,18 @@
 @@ self-hosting
 Related: connect-a-backend server-resources account-security
 ## Deploy three services with clear responsibilities
-GitHub Pages serves static HTML, CSS, JavaScript, and public endpoint discovery. The Altare Linux container runs the FastAPI router on loopback port 8000 and local llama-server on 8080. A Cloudflare Tunnel exposes the router, while the separate private Kaggle script owns the CUDA model and its outbound tunnel. Keep one router process and one FIFO worker: running multiple Uvicorn workers would split process-local tickets and presence, allow duplicate launches, and make reported queue depth misleading.
+GitHub Pages serves static HTML, CSS, JavaScript, and public endpoint discovery. The OpenLens Router Linux container runs the FastAPI router on loopback port 8000 and local llama-server on 8080. A secure edge tunnel exposes the router, while the separate private Cloud GPU script owns the CUDA model and its outbound tunnel. Keep one router process and one FIFO worker: running multiple Uvicorn workers would split process-local tickets and presence, allow duplicate launches, and make reported queue depth misleading.
 
-Test CPU fallback first. The server install prepares the pinned CPU binary, a verified Fast Q4_K_S GGUF, Python dependencies and optional Chromium. It does not fetch the 30B file or remove previously stored weights. Use a stable public HTTPS origin and publish it in `config.json` only after checking it from outside the host. When a temporary Quick Tunnel rotates, both browser discovery and the Altare origin passed to the next Kaggle job must be updated. Replacing just the page link does not repair worker registration.
+Test CPU fallback first. The server install prepares the pinned CPU binary, a verified Fast Q4_K_S GGUF, Python dependencies and optional Chromium. It does not fetch the 30B file or remove previously stored weights. Use a stable public HTTPS origin and publish it in `config.json` only after checking it from outside the host. When a temporary Quick Tunnel rotates, both browser discovery and the OpenLens Router origin passed to the next Cloud GPU job must be updated. Replacing just the page link does not repair worker registration.
 ## Place each artifact where it is used
 | Item | Host | Reason |
-| Fast GGUF and llama runtime | Altare disk and RAM | Ready for fallback without downloading in a request |
-| Q4_K_M 30B GGUF | Private Kaggle Dataset | Read-only mount, no upload from the workstation |
-| Kaggle CLI credential | Altare environment | Runs the private configured kernel; never shipped to Pages |
-| GPU shared secret | Altare and Kaggle Secrets | Authenticates registration and the inference relay |
+| Fast GGUF and llama runtime | OpenLens Router disk and RAM | Ready for fallback without downloading in a request |
+| Q4_K_M 30B GGUF | Private Cloud GPU Dataset | Read-only mount, no upload from the workstation |
+| Cloud GPU CLI credential | OpenLens Router environment | Runs the private configured kernel; never shipped to Pages |
+| GPU shared secret | OpenLens Router and Cloud GPU Secrets | Authenticates registration and the inference relay |
 | Public routing identifiers | Kernel staging and Pages discovery as appropriate | No administrative tokens in config or source |
 
-Run `kaggle_gpu/upload_model_dataset.py` inside a Kaggle preparation notebook, publish only its verified `model/` output as a private dataset, and attach it to the private script. Enable `GPU_SHARED_SECRET` access for that kernel in Kaggle Secrets and run a first smoke test manually. Then configure Altare's wake settings and ensure its virtual environment has the supported Kaggle CLI. A configured token alone does not grant a notebook access to an unauthorized secret or private dataset. Treat worker logs, boot times and quota acceptance as separate checks.
+Run `kaggle_gpu/upload_model_dataset.py` inside a Cloud GPU preparation notebook, publish only its verified `model/` output as a private dataset, and attach it to the private script. Enable `GPU_SHARED_SECRET` access for that kernel in Cloud GPU Secrets and run a first smoke test manually. Then configure OpenLens Router's wake settings and ensure its virtual environment has the supported Cloud GPU CLI. A configured token alone does not grant a notebook access to an unauthorized secret or private dataset. Treat worker logs, boot times and quota acceptance as separate checks.
 ## Example operator setup
 ```bash
 export CORS_ORIGINS=https://gsor56.github.io
@@ -25,22 +25,22 @@ bash backend/install.sh
 bash backend/start.sh
 ```
 
-The metadata asks for `NvidiaTeslaT4`. The kernel checks that two T4 devices are actually available before announcing that preset; availability is controlled by Kaggle. Python execution is optional and requires Linux namespaces, bubblewrap and libseccomp. A container that denies isolation must leave the tool disabled instead of loosening its runtime security to get a green health check.
+The metadata asks for `NvidiaTeslaT4`. The kernel checks that two T4 devices are actually available before announcing that preset; availability is controlled by Cloud GPU. Python execution is optional and requires Linux namespaces, bubblewrap and libseccomp. A container that denies isolation must leave the tool disabled instead of loosening its runtime security to get a green health check.
 ## Verify and roll back carefully
-Validate public health and a Fast chat stream, a verified presence heartbeat, a single Kaggle wake, authenticated model registration and a genuine 30B token. Then test a failed registration, CPU fallback, disconnect cancellation and idle shutdown. Keep the previous router release and endpoint metadata for rollback. On each upgrade verify source files and config before restarting; do not change native CPU settings and routing together if you need to diagnose a regression.
+Validate public health and a Fast chat stream, a verified presence heartbeat, a single Cloud GPU wake, authenticated model registration and a genuine 30B token. Then test a failed registration, CPU fallback, disconnect cancellation and idle shutdown. Keep the previous router release and endpoint metadata for rollback. On each upgrade verify source files and config before restarting; do not change native CPU settings and routing together if you need to diagnose a regression.
 ## Account for host limits
-The operator target is 4,096 MB RAM, 125% CPU and 15,360 MB disk on Altare. Rare failure bursts can matter more than average usage. Watch cgroup peaks, compiler concurrency and optional browser/sandbox work. Measure launch and inference after deploying; provider quotas, artifact transfer and DNS mean a 90-second estimate is not a service agreement.
+The operator target is 4,096 MB RAM, 125% CPU and 15,360 MB disk on OpenLens Router. Rare failure bursts can matter more than average usage. Watch cgroup peaks, compiler concurrency and optional browser/sandbox work. Measure launch and inference after deploying; provider quotas, artifact transfer and DNS mean a 90-second estimate is not a service agreement.
 
 @@ server-resources
 Related: self-hosting slow-responses model-and-identity
 ## Router capacity and inference capacity are different
-The reference Altare allocation is 4,096 MB RAM, 125% CPU and 15,360 MB disk, with no accelerator. It handles a single FIFO job at a time: bounded search and reading, planning, optional local Python, and inference stream delivery. The verified local Fast configuration uses 1 decode thread, 2 batch threads, no polling, one llama slot, a 4,096-token context and a 105% process CPU target. Fast remains resident under normal operation even when Kaggle serves a request; it does not share that host's GPU memory.
+The reference OpenLens Router allocation is 4,096 MB RAM, 125% CPU and 15,360 MB disk, with no accelerator. It handles a single FIFO job at a time: bounded search and reading, planning, optional local Python, and inference stream delivery. The verified local Fast configuration uses 1 decode thread, 2 batch threads, no polling, one llama slot, a 4,096-token context and a 105% process CPU target. Fast remains resident under normal operation even when Cloud GPU serves a request; it does not share that host's GPU memory.
 
-On Kaggle, the pinned Q4_K_M artifact occupies 18,556,686,304 bytes before any KV cache or runtime memory. It would not fit the Altare disk allocation, which is why it belongs only in the private Kaggle Dataset or a Kaggle temporary fallback download. The worker targets two T4 devices, 16,384 context and one slot. Device memory is per card, not a universally shared 32 GB memory region; verify each card under a representative long-context workload.
+On Cloud GPU, the pinned Q4_K_M artifact occupies 18,556,686,304 bytes before any KV cache or runtime memory. It would not fit the OpenLens Router disk allocation, which is why it belongs only in the private Cloud GPU Dataset or a Cloud GPU temporary fallback download. The worker targets two T4 devices, 16,384 context and one slot. Device memory is per card, not a universally shared 32 GB memory region; verify each card under a representative long-context workload.
 ## Resource and concurrency budget
 | Component | Limit or target | How to observe |
-| Altare CPU model | 105% process limit, one local slot and small batches | Native logs, cgroup `cpu.stat`, warm and cold timing |
-| Altare total RAM | 4 GB operational target | `memory.current`, peak and OOM counters |
+| OpenLens Router CPU model | 105% process limit, one local slot and small batches | Native logs, cgroup `cpu.stat`, warm and cold timing |
+| OpenLens Router total RAM | 4 GB operational target | `memory.current`, peak and OOM counters |
 | Optional Python | 512 MiB address space, ten seconds, one job at a time | Isolation probe, tool status and sufficient cgroup headroom |
 | Optional Chromium | Serialized, generally disabled for Research | Reader timings and peak memory with the active CPU model |
 | GPU inference | Two T4s, 1:1 layer split, 16K context, one slot | Per-device `nvidia-smi` and verified route event |
@@ -64,9 +64,9 @@ Changing quantization can reduce memory traffic but also affect quality or compa
 @@ slow-responses
 Related: server-resources connection-errors writing-prompts
 ## Separate startup, queue, retrieval and decode
-A slow answer is not a single metric. The GitHub Pages workspace may take time to discover the router. The Altare queue may already have an active job. Research may search, open a page, wait for steering and then synthesize. A model still needs to prefill before it generates anything. A GPU may be waking independently while the current turn already uses Fast. Read the route and phase events to locate the wait instead of judging speed from the first animation appearing on screen.
+A slow answer is not a single metric. The GitHub Pages workspace may take time to discover the router. The OpenLens Router queue may already have an active job. Research may search, open a page, wait for steering and then synthesize. A model still needs to prefill before it generates anything. A GPU may be waking independently while the current turn already uses Fast. Read the route and phase events to locate the wait instead of judging speed from the first animation appearing on screen.
 
-The dashboard reports a 90-second estimated boot time for a fresh Kaggle worker. It reports actual elapsed boot time separately; dataset access, dependencies, provider scheduling and DNS can take longer, or fail without any ready worker. CPU fallback is designed to keep the workspace useful during that period. If you want to measure GPU throughput, wait for registration and verify the route from the test request.
+The dashboard reports a 90-second estimated boot time for a fresh Cloud GPU worker. It reports actual elapsed boot time separately; dataset access, dependencies, provider scheduling and DNS can take longer, or fail without any ready worker. CPU fallback is designed to keep the workspace useful during that period. If you want to measure GPU throughput, wait for registration and verify the route from the test request.
 ## Diagnose latency by observable event
 | Symptom | Likely phase | Best next check |
 | “Waiting for your turn” | Shared FIFO is occupied | Queue depth and earlier work; do not resend |
@@ -90,9 +90,9 @@ Compact model prompts and a static first prefix let llama-server reuse some pref
 @@ connection-errors
 Related: connect-a-backend self-hosting slow-responses
 ## Isolate the failed hop
-“Server unavailable” in the workspace refers to discovery or a failed public health probe. It does not prove that llama-server or the Altare container stopped. A common failure is a Quick Tunnel address that changed after restart: local loopback remains healthy while the previously published HTTPS endpoint no longer reaches the API. Compare the router's current tunnel address with the public configuration and verify it from the Pages origin. For a custom override, test the configured endpoint directly instead of assuming it follows the project default.
+“Server unavailable” in the workspace refers to discovery or a failed public health probe. It does not prove that llama-server or the OpenLens Router container stopped. A common failure is a Quick Tunnel address that changed after restart: local loopback remains healthy while the previously published HTTPS endpoint no longer reaches the API. Compare the router's current tunnel address with the public configuration and verify it from the Pages origin. For a custom override, test the configured endpoint directly instead of assuming it follows the project default.
 
-Distinguish the two public paths. The browser calls the Altare router; Kaggle registers a different tunnel and accepts model traffic only from the router with a worker credential. A GPU that is sleeping or unreachable should not break the frontend health when CPU is ready. A healthy static page, registered GPU, open WebSocket and successful inference are four different observations. The `/status/` page shows recorded samples as well as a live probe; old data is not evidence that a new URL works.
+Distinguish the two public paths. The browser calls the OpenLens Router; Cloud GPU registers a different tunnel and accepts model traffic only from the router with a worker credential. A GPU that is sleeping or unreachable should not break the frontend health when CPU is ready. A healthy static page, registered GPU, open WebSocket and successful inference are four different observations. The `/status/` page shows recorded samples as well as a live probe; old data is not evidence that a new URL works.
 ## Interpret the symptoms
 | Observation | Meaning | Action |
 | Asset 404 only on a deep route | Relative path escaped or missed `/openlens/` | Use directory routes and resolve discovery relative to the site script |
@@ -112,9 +112,9 @@ curl -i -X OPTIONS "$ALTARE_PUBLIC_URL/enqueue" \
   -H 'Access-Control-Request-Headers: content-type'
 ```
 
-Check JSON rather than a Cloudflare error page, exact CORS origin, and the live model-ready field. Tests performed directly on loopback bypass CORS and tunnel behavior. For a real deployed release also test a browser job's `done` frame and the Live page's heartbeat; the above probes cannot establish transport quality or inference availability by themselves.
+Check JSON rather than a secure edge tunnel error page, exact CORS origin, and the live model-ready field. Tests performed directly on loopback bypass CORS and tunnel behavior. For a real deployed release also test a browser job's `done` frame and the Live page's heartbeat; the above probes cannot establish transport quality or inference availability by themselves.
 ## Change the discovery URL only after verification
-If Cloudflare rotated a Quick Tunnel, confirm public HTTPS and API health, then publish both discovery entries consistently. The workspace shares a startup config download with presence and reloads it on failed health; custom overrides are intentionally not replaced. A stable named origin prevents this failure class and is the preferred callback for Kaggle workers. Do not publish a temporary address from a private log until it is actually reachable and points to the intended service.
+If secure edge tunnel rotated a Quick Tunnel, confirm public HTTPS and API health, then publish both discovery entries consistently. The workspace shares a startup config download with presence and reloads it on failed health; custom overrides are intentionally not replaced. A stable named origin prevents this failure class and is the preferred callback for Cloud GPU workers. Do not publish a temporary address from a private log until it is actually reachable and points to the intended service.
 ## Keep recovery evidence separate from telemetry noise
 Record the timestamp, published origin, HTTP status, whether the actual model was ready, and whether WebSocket or fallback carried a complete job. Avoid putting tickets, secrets or user prompts in shared diagnostics. Separate sampled status history from observed time with a live browser; the timer may survive refresh, but neither stale samples nor repeated preflights establish reliable inference.
 

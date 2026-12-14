@@ -2,12 +2,38 @@
 (() => {
  const root = new URL('../../', document.currentScript.src);
  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+ window.OpenLensDisplayLabel=value=>String(value||'').replace(/Queued on Kaggle/g,'Queued for Cloud GPU').replace(/Kaggle/g,'Cloud GPU').replace(/Altare(?:\.gg)?/g,'OpenLens Router').replace(/InstaBox/g,'OpenLens Cloud VM').replace(/Daytona/g,'Cloud Sandbox').replace(/Cloudflare/g,'secure edge tunnel');
  const theme = document.querySelector('#motion-toggle');
  let dark=false;
  try { dark=localStorage.getItem('openlens.theme')==='dark'; } catch {}
  function applyTheme(){document.documentElement.dataset.theme=dark?'dark':'light';if(theme){theme.setAttribute('aria-pressed',String(dark));theme.setAttribute('aria-label',dark?'Switch to light theme':'Switch to dark theme');}}
  applyTheme();
- theme?.addEventListener('click',()=>{dark=!dark;applyTheme();try{localStorage.setItem('openlens.theme',dark?'dark':'light');}catch{}});
+ let changingTheme=false;
+ function themeRevealFrames(originX,originY,reach){
+  const sparks=Array.from({length:64},(_,index)=>({angle:index/64*Math.PI*2,lead:22+Math.random()*68,size:1.4+Math.random()*3}));
+  const circle=(centerX,centerY,radius)=>{const size=Math.max(.01,radius).toFixed(2);return 'M '+(centerX-radius).toFixed(2)+' '+centerY.toFixed(2)+' a '+size+' '+size+' 0 1 0 '+(radius*2).toFixed(2)+' 0 a '+size+' '+size+' 0 1 0 '+(-radius*2).toFixed(2)+' 0';};
+  return Array.from({length:21},(_,index)=>{const progress=index/20,radius=reach*progress;let path=circle(originX,originY,radius);for(const spark of sparks){const distance=radius+spark.lead*(1-progress);path+=' '+circle(originX+Math.cos(spark.angle)*distance,originY+Math.sin(spark.angle)*distance,spark.size*Math.sin(progress*Math.PI));}return{clipPath:'path("'+path+'")',offset:progress};});
+ }
+ function themeParticles(originX,originY,toDark){
+  const canvas=document.createElement('canvas');canvas.className='theme-particles';canvas.setAttribute('aria-hidden','true');document.body.append(canvas);
+  const context=canvas.getContext('2d');if(!context){canvas.remove();return;}
+  const ratio=Math.min(devicePixelRatio,2);canvas.width=innerWidth*ratio;canvas.height=innerHeight*ratio;context.scale(ratio,ratio);
+  const started=performance.now(),reach=Math.hypot(Math.max(originX,innerWidth-originX),Math.max(originY,innerHeight-originY));
+  const particles=Array.from({length:110},(_,index)=>{const angle=index/110*Math.PI*2+Math.random()*.15;return{angle,speed:.72+Math.random()*.42,size:.6+Math.random()*1.8,drift:Math.random()*18};});
+  function draw(now){const progress=Math.min(1,(now-started)/950);context.clearRect(0,0,innerWidth,innerHeight);for(const particle of particles){const distance=reach*progress*particle.speed;const opacity=Math.sin(progress*Math.PI)*.65;context.fillStyle=toDark?'rgba(191,211,162,'+opacity+')':'rgba(94,120,76,'+opacity+')';context.beginPath();context.arc(originX+Math.cos(particle.angle)*distance,originY+Math.sin(particle.angle)*distance+Math.sin(progress*8+particle.angle)*particle.drift,particle.size*(1-progress*.5),0,Math.PI*2);context.fill();}if(progress<1)requestAnimationFrame(draw);else canvas.remove();}
+  requestAnimationFrame(draw);
+ }
+ theme?.addEventListener('click',async()=>{
+  if(changingTheme)return;
+  const bounds=theme.getBoundingClientRect(),originX=bounds.left+bounds.width/2,originY=bounds.top+bounds.height/2;
+  const update=()=>{dark=!dark;applyTheme();try{localStorage.setItem('openlens.theme',dark?'dark':'light');}catch{}};
+  if(reduced.matches){update();return;}
+  changingTheme=true;
+  try{
+   if(document.startViewTransition){const transition=document.startViewTransition(update);await transition.ready;const radius=Math.hypot(Math.max(originX,innerWidth-originX),Math.max(originY,innerHeight-originY));document.documentElement.animate(themeRevealFrames(originX,originY,radius),{duration:700,easing:'cubic-bezier(.2,.65,.2,1)',pseudoElement:'::view-transition-new(root)'});themeParticles(originX,originY,dark);await transition.finished;}
+   else{update();themeParticles(originX,originY,dark);}
+  }catch{applyTheme();}finally{changingTheme=false;}
+ });
  const triggers=[...document.querySelectorAll('.nav-toggle,[data-open-menu]')];
  if(triggers.length){
   const backdrop=document.createElement('div');backdrop.className='menu-backdrop';backdrop.hidden=true;
@@ -17,6 +43,7 @@
   for(const [title,url] of [['Home','./'],['Chat','chat/'],['Docs','architecture/'],['Live','live/'],['Status','status/']]){const a=document.createElement('a');a.textContent=title;a.href=new URL(url,root);primary.append(a);}
   const existing=document.querySelector('.nav nav');
   existing?.querySelectorAll('a').forEach(link=>{if(![...primary.children].some(a=>a.href===link.href))primary.append(link.cloneNode(true));});
+  menu.setAttribute('data-lenis-prevent','');
   document.body.append(backdrop,menu);
   let opener=null, inertNodes=[], oldOverflow='';
   function close(){if(menu.hidden)return;menu.hidden=true;backdrop.hidden=true;triggers.forEach(b=>b.setAttribute('aria-expanded','false'));inertNodes.forEach(([el,value])=>el.inert=value);document.body.style.overflow=oldOverflow;opener?.focus();}

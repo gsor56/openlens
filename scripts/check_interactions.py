@@ -479,7 +479,7 @@ async def check_live_and_launch(browser, origin):
         await expect(page.locator('#gpu-state')).to_have_text('Sleeping')
         await expect(page.locator('#model-speeds')).to_contain_text('21.8 tok/s · 1.6s TTFT')
         await page.get_by_role('button', name='Start GPU', exact=True).click()
-        await expect(page.locator('#gpu-state')).to_have_text('Queued on Kaggle (waiting for free T4)')
+        await expect(page.locator('#gpu-state')).to_have_text('Queued for Cloud GPU (waiting for free T4)')
         await expect(page.locator('#wake-gpu')).to_have_text('Stop GPU')
         await page.get_by_role('button', name='Stop GPU', exact=True).click()
         await expect(page.locator('#gpu-detail')).to_contain_text('GPU paused manually')

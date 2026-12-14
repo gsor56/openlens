@@ -58,9 +58,11 @@ async def run_vm_agent(job, vm, client):
     tools = []
     screenshot = None
     native_vision = bool(job.upstream and job.upstream.model == "nvidia/nemotron-3.5-super-vl-120b-a12b")
-    await server.emit(job, "status", phase="vm", message="Connecting to your private home VM…")
+    await server.emit(job, "status", phase="vm", message="Preparing the task workspace…")
     await vm.start()
+    await server.emit(job, "workspace", kind="vm_ready", title="Task workspace ready", step=0, status="ready")
     for step in range(12):
+        await vm.wait_for_agent()
         instruction = ("Use the private Linux VM only for actions the user explicitly requested. "
             "Choose vm_bash with cmd/cwd/timeout_seconds; vm_desktop with desktop_action open/screenshot/click/type/press "
             "and relevant fields; or final with response. vm_bash runs as root using sudo. Never request or reveal credentials. "

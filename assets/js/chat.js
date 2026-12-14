@@ -176,7 +176,7 @@
  function scrollDown(){stickToBottom=true;scrollBox.scrollTop=scrollBox.scrollHeight;jump.hidden=true;}
  function showMetrics(node,metrics){
   node.hidden=!metrics;if(!metrics)return;
-  const engine=metrics.model_id==='server_response'?'Server response':({kaggle_gpu:'Kaggle 2\u00d7 T4',fast_cpu:'Fast CPU',hosted_api:'Hosted API'})[metrics.backend_kind]||'Model';
+  const engine=metrics.model_id==='server_response'?'Server response':({kaggle_gpu:'Cloud GPU 2\u00d7 T4',fast_cpu:'Fast CPU',hosted_api:'Hosted API'})[metrics.backend_kind]||'Model';
   node.textContent=`${Number(metrics.tok_per_sec).toFixed(1)} tok/s \u00b7 ${metrics.ttft_ms==null?'\u2014':(metrics.ttft_ms/1000).toFixed(1)+'s'} TTFT \u00b7 ${metrics.tokens_estimated?'~':''}${metrics.completion_tokens} tok \u00b7 ${engine}`;
   node.dataset.final=String(metrics.final===true);node.title=metrics.final?'Final generation metrics':'Live generation metrics';
  }
@@ -394,6 +394,7 @@
   stopRequested=true;renderResearchControls();status('Stopping response…');
   if(activeRequest.provider==='openai'){cancelResult='Stopped receiving. Your provider may continue processing.';controller.abort();}
   else if(pendingTicket)await stopTicket();
+  else if(window.OpenLensVM?.enabled()){cancelResult='Stopped before the task was queued.';controller.abort();}
   else status('Waiting for a job ticket so the server can cancel it…');
  }
  async function send(text,revision=editing?.chat===activeId?editing.index:null){
@@ -406,8 +407,8 @@
   const connection={base:base(),provider:settings.provider,model:settings.model,headers:headers()};
   if(!connection.base){openSettings();toast('Connect an OpenLens backend to start chatting.');return;}
   if(!safeUrl(connection.base))return toast('Enter a valid HTTP or HTTPS endpoint.');
-  const vmMode=window.OpenLensVM?.enabled()===true;
-  if(vmMode&&(!settings.vmOwnerKey||connection.provider!=='openlens'))return toast('VM Home requires an OpenLens connection and VM owner key.');
+  const vmMode=window.OpenLensVM?.enabled()===true||window.OpenLensVM?.isRequest(question)===true;
+  if(vmMode&&(!settings.vmOwnerKey||connection.provider!=='openlens')){openSettings();$('#settings-feedback').textContent='Add your workspace access key to let OpenLens work on this task.';return;}
   const agentMode=!vmMode&&researchAvailable()&&$('#research-toggle').checked;
   clearResearch();
   let chat=current();
@@ -473,6 +474,11 @@
    if(event.type==='done'){gotDone=true;$('#queue-banner').hidden=true;}
   };
   try{
+   if(vmMode){
+    window.OpenLensVM.begin();
+    if(!await window.OpenLensVM.activate(controller.signal))throw new Error('The task workspace could not be started.');
+    if(stopRequested)throw new DOMException('Stopped','AbortError');
+   }
    if(connection.provider==='openai'){
     status('Waiting for your model…');
     const response=await request(connection.base+'/chat/completions',{method:'POST',headers:connection.headers,signal:controller.signal,body:JSON.stringify({model:connection.model||undefined,messages:history,temperature:.2,stream:true})});
@@ -526,6 +532,7 @@
    answer.error=stopRequested?(cancelResult||'Stopped receiving. Server cancellation was not verified.'):error.message;
   }
   finally{
+   if(vmMode)window.OpenLensVM?.finish(answer.error||'Task finished. You can review the steps and saved files.');
    if(frame!==null)cancelAnimationFrame(frame);
    endThinking(answer);
    if(researchView){researchView.state=answer.error?(stopRequested?'stopped':'failed'):'complete';researchView.error='';if(answer.error)logResearch(answer.error);}
@@ -569,7 +576,15 @@
  }
  function gpuState(){return presenceState?.backend===base()&&presenceState.data?.gpu||modelState()?.gpu;}
  const gpuToggle=document.createElement('button');gpuToggle.type='button';gpuToggle.id='gpu-toggle';gpuToggle.className='header-save';gpuToggle.textContent='Start GPU';
- $('#connection-status').before(gpuToggle);
+ const sidebarActions=document.createElement('nav');sidebarActions.className='sidebar-actions';sidebarActions.setAttribute('aria-label','Workspace actions');
+ const homeLink=$('.header-tools a[aria-label="Back to OpenLens home"]');homeLink.textContent='Home';
+ const settingsAction=$('#header-settings');settingsAction.textContent='Settings';settingsAction.setAttribute('aria-label','Connection settings');
+ $('.header-live').textContent='Live status';
+ sidebarActions.append($('.header-live'),$('#save-chat'),gpuToggle,settingsAction,homeLink);
+ const researchAction=$('#research-view');researchAction.textContent='Research workspace';sidebarActions.append(researchAction);
+ $('.sidebar-bottom').before(sidebarActions);$('#settings-button').hidden=true;
+ $('.sidebar-bottom a[href="../live/"]').hidden=true;
+ const connectionStatus=$('#connection-status');$('.sidebar-bottom').after(connectionStatus);
  gpuToggle.addEventListener('click',async()=>{
   gpuToggle.disabled=true;
   const stopping=['QUEUED_ON_KAGGLE','BOOTING','WARMING_UP','LIVE','waking','live'].includes(gpuState()?.state);
@@ -682,7 +697,7 @@
   const banner=$('#gpu-banner');
   const locked=gpu?.active_model_id&&gpuIds.includes(modelChoice)&&gpu.active_model_id!==modelChoice;
   banner.hidden=!fallback&&!gpu?.manual_stop_hold&&!locked;
-  if(!banner.hidden)$('#gpu-banner-text').textContent=gpu?.manual_stop_hold?(gpu?.notice||'GPU paused manually — click Start GPU to resume'):locked?modelLabels[gpu.active_model_id]+' is currently active on GPU':(gpu?.phase_label||'GPU unavailable')+' · Replies use '+label;
+  if(!banner.hidden)$('#gpu-banner-text').textContent=window.OpenLensDisplayLabel(gpu?.manual_stop_hold?(gpu?.notice||'GPU paused manually — click Start GPU to resume'):locked?modelLabels[gpu.active_model_id]+' is currently active on GPU':(gpu?.phase_label||'GPU unavailable')+' · Replies use '+label);
  }
  function selectModel(model){
   if(busy||settings.provider!=='openlens'||(!Object.hasOwn(modelLabels,model)&&!nvidiaViews.get(model)?.ready))return false;
@@ -759,6 +774,7 @@
    const label=!endpoint?'No server connected':connection.provider==='openai'?'Custom provider':online
     ?(data.heavy_load?'Busy: '+data.queue_size+' queued':''):data?(data.model_loading?'Model loading':'Backend initializing'):'Server unavailable';
    status.classList.toggle('online',online);$('#connection-label').textContent=label;status.hidden=online&&!label;
+   if(online)loadTrending();
   }finally{
    checkingHealth=false;
    const data=modelState();
@@ -767,6 +783,30 @@
   }
  }
  window.addEventListener('focus',()=>{if(!busy)checkHealth();});
+ let topicsEndpoint='',topicsLoading=false,topicsUpdated=0;
+ async function loadTrending(){
+  if(topicsLoading||settings.provider!=='openlens'||!base())return;
+  const endpoint=base();if(topicsEndpoint===endpoint&&Date.now()-topicsUpdated<900000)return;
+  topicsLoading=true;
+  try{
+   const language=navigator.language||'en-US',region=language.match(/-([A-Z]{2})$/)?.[1]||'US';
+   const response=await fetch(endpoint+'/api/trending?geo='+region,{headers:headers(),signal:AbortSignal.timeout(10000),cache:'no-store'});
+   if(!response.ok)throw Error('Topics unavailable');const data=await response.json();
+   if(endpoint!==base()||!Array.isArray(data.items))return;
+   const container=$('#daily-prompts');container.replaceChildren();
+   for(const item of data.items.slice(0,4)){
+    if(typeof item.title!=='string')continue;
+    const button=document.createElement('button');button.type='button';button.className='suggestion';
+    button.dataset.prompt='Search the web for the latest on '+item.title+'. Explain why it is trending today and cite reliable sources.';
+    button.title=item.title+(item.traffic?' · '+item.traffic+' trending searches':'');
+    const label=document.createElement('span'),title=document.createElement('span'),traffic=document.createElement('small'),arrow=document.createElement('b');title.textContent='What’s driving '+item.title+' today?';traffic.textContent=item.traffic?item.traffic+' searches':'';arrow.textContent='↗';label.append(title,traffic,arrow);button.append(label);container.append(button);
+   }
+   const date=new Date(data.fetched_at*1000),fresh=Date.now()-date.getTime()<1800000;
+   $('#daily-topics-label').textContent=(fresh?'Trending today':'Recent trends')+' · '+data.geo+' · '+date.toLocaleDateString(undefined,{month:'short',day:'numeric'});
+   $('#daily-topics').hidden=!container.children.length;topicsEndpoint=endpoint;topicsUpdated=Date.now();
+  }catch{$('#daily-topics').hidden=true;}finally{topicsLoading=false;}
+ }
+ setInterval(loadTrending,900000);window.addEventListener('focus',loadTrending);
  window.addEventListener('pagehide',()=>{
   if(pendingTicket&&activeRequest?.provider==='openlens'&&!stopRequested){
    fetch(activeRequest.base+'/jobs/'+encodeURIComponent(pendingTicket),{method:'DELETE',headers:activeRequest.headers,keepalive:true}).catch(()=>{});
@@ -792,7 +832,7 @@
   else if(busy){event.preventDefault();stopResponse();}
  });
  $('#save-chat').addEventListener('click',()=>{const chat=current();if(!chat?.messages.length)return toast('Start a conversation first.');const blob=new Blob([JSON.stringify({application:'OpenLens',exportedAt:new Date().toISOString(),conversation:chat},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='openlens-chat-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);});
- $('#composer').addEventListener('submit',e=>{e.preventDefault();if(busy){if(e.submitter===$('#send-button'))stopResponse();return;}send($('#prompt').value);});$('#prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy)send($('#prompt').value);}});$('#prompt').addEventListener('input',()=>{updateComposer();});document.querySelectorAll('[data-prompt]').forEach(b=>b.addEventListener('click',()=>{$('#prompt').value=b.dataset.prompt;updateComposer();$('#prompt').focus();}));$('#new-chat').addEventListener('click',newChat);
+ $('#composer').addEventListener('submit',e=>{e.preventDefault();if(busy){if(e.submitter===$('#send-button'))stopResponse();return;}send($('#prompt').value);});$('#prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy)send($('#prompt').value);}});$('#prompt').addEventListener('input',()=>{updateComposer();});$('#daily-prompts').addEventListener('click',event=>{const button=event.target.closest('[data-prompt]');if(!button||busy)return;$('#prompt').value=button.dataset.prompt;$('#web-toggle').checked=true;updateToggles();updateComposer();$('#prompt').focus();});$('#new-chat').addEventListener('click',newChat);
  sidebarToggle.addEventListener('click',()=>{
   if(mobileLayout.matches){mobileSidebar=true;syncSidebar();sidebarDismiss.focus({preventScroll:true});}
   else{desktopSidebarCollapsed=!desktopSidebarCollapsed;write('sidebar-collapsed',desktopSidebarCollapsed);syncSidebar();}

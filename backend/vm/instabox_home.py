@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import shlex
@@ -42,6 +43,7 @@ class HomeVM:
         self.client_factory = client_factory
         self.clock = clock
         self.lock = asyncio.Lock()
+        self.action_lock = asyncio.Lock()
         self.machine_id = ""
         self.cooldown_until = 0.0
         self._read_state()
@@ -190,6 +192,7 @@ class HomeVM:
             "Live" if raw == "running" else "Sleeping")
         return {"state": state, "machine_id": self.machine_id or machine.get("id"),
                 "name": self.name, "desktop_running": bool((desktop or {}).get("running")),
+                "controller": (desktop or {}).get("controller"),
                 "max_run_minutes": machine.get("maxRunMinutes"),
                 "cooldown_until": cooldown or machine.get("cooldownUntil")}
 
@@ -356,7 +359,34 @@ class HomeVM:
             raise HTTPException(502, "InstaBox command stream was interrupted.") from None
         raise HTTPException(502, "InstaBox command stream ended without an exit result.")
 
+    @asynccontextmanager
+    async def agent_control(self):
+        while True:
+            await self.action_lock.acquire()
+            try:
+                desktop = await self._request("POST", f"/machines/{quote(self.machine_id, safe='')}/desktop",
+                                              body={"action": "status"}, mutating=True)
+                if desktop.get("controller") != "human":
+                    break
+            except BaseException:
+                self.action_lock.release()
+                raise
+            self.action_lock.release()
+            await asyncio.sleep(1)
+        try:
+            yield
+        finally:
+            self.action_lock.release()
+
+    async def wait_for_agent(self):
+        async with self.agent_control():
+            pass
+
     async def bash(self, command: str, cwd="/data/home", timeout=30, on_output=None):
+        async with self.agent_control():
+            return await self._bash(command, cwd, timeout, on_output)
+
+    async def _bash(self, command: str, cwd="/data/home", timeout=30, on_output=None):
         if not command.strip() or len(command.encode()) > 12000:
             raise HTTPException(422, "Command is empty or exceeds 12 KB.")
         if not cwd.startswith("/data/home") or ".." in Path(cwd).parts or (cwd != "/data/home" and not cwd.startswith("/data/home/")):
@@ -372,13 +402,13 @@ class HomeVM:
         if not machine:
             raise HTTPException(409, "Start the VM first.")
         if action in {"takeover", "handback"}:
-            return await self._request("POST", f"/machines/{quote(self.machine_id, safe='')}/desktop",
+            async with self.action_lock:
+                return await self._request("POST", f"/machines/{quote(self.machine_id, safe='')}/desktop",
                                        body={"action": action}, mutating=True)
-        if action in {"open", "click", "type", "press"}:
-            desktop = await self._request("POST", f"/machines/{quote(self.machine_id, safe='')}/desktop",
-                                          body={"action": "status"}, mutating=True)
-            if desktop.get("controller") == "human":
-                raise HTTPException(409, "Desktop is under human control. Switch to Watch Only to resume the agent.")
+        async with self.agent_control():
+            return await self._desktop_action(action, x=x, y=y, text=text, key=key, url=url)
+
+    async def _desktop_action(self, action: str, *, x=None, y=None, text=None, key=None, url=None):
         prefix = "export DISPLAY=:1; "
         if action == "screenshot":
             path = "/tmp/openlens-desktop.png"
