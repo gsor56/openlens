@@ -1,9 +1,9 @@
 {
-  "endpoint": "https://alex-leave-kelly-returned.trycloudflare.com",
+  "endpoint": "https://api.openlens.cv",
   "endpoints": [
-    "https://alex-leave-kelly-returned.trycloudflare.com"
+    "https://api.openlens.cv"
   ],
   "project": "OpenLens",
-  "notice": "Temporary tunnel; availability and URL can change.",
+  "notice": "OpenLens API",
   "deployment_status": "online"
 }

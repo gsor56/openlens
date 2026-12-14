@@ -3,7 +3,14 @@
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 mkdir -p runtime/logs
-exec > >(tee -a runtime/logs/bootstrap.log) 2>&1
+if [[ $(id -u) -eq 0 ]]; then chown -R 1000:1000 runtime/logs 2>/dev/null || true; fi
+LOG_DIR=runtime/logs
+if ! touch "$LOG_DIR/.write-check" 2>/dev/null; then
+  LOG_DIR="runtime/logs-$(id -u)"
+  mkdir -p "$LOG_DIR"
+fi
+rm -f "$LOG_DIR/.write-check" 2>/dev/null || true
+exec > >(tee -a "$LOG_DIR/bootstrap.log") 2>&1
 echo "[OpenLens] bootstrap $(date -u +%FT%TZ) uid=$(id -u)"
 if [[ -f runtime/install-complete ]]; then
   bash backend/install.sh --models-only

@@ -207,7 +207,11 @@ async def upstream_completion(client: httpx.AsyncClient, upstream: Upstream, mes
                     max_tokens=(GPU_SERVER_THINK_BUDGET if thought_tokens else 0) + answer_tokens, cache_prompt=True)
     if schema is not None:
         latest = dict(messages[-1])
-        latest["content"] += "\nReturn exactly one JSON object, with no code fence or other text: " + json.dumps(schema, separators=(",", ":"))
+        schema_text = "\nReturn exactly one JSON object, with no code fence or other text: " + json.dumps(schema, separators=(",", ":"))
+        if isinstance(latest["content"], list):
+            latest["content"] = [*latest["content"], {"type": "text", "text": schema_text}]
+        else:
+            latest["content"] += schema_text
         body["messages"] = [*messages[:-1], latest]
         if not hosted:
             body["response_format"] = ({"type": "json_object", "schema": schema} if upstream.relay

@@ -41,6 +41,8 @@ from .model_runtime import ModelRuntime
 from .nvidia import MAX_RATE_WAIT, PREFIX as NVIDIA_PREFIX, NvidiaError, NvidiaModels, limit, retry_seconds
 from .presence import Presence, PresenceFrame, SESSION_PATTERN, STALE_SEC
 from .tools.python_sandbox import CODE_LIMIT, MAX_RUNS, PythonSandbox
+from .vm.instabox_home import HomeVM
+from .vm.routes import create_router as vm_router
 
 LLAMA_URL = os.getenv("LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
 API_SECRET = os.getenv("API_SECRET", os.getenv("OPENLENS_API_SECRET", ""))
@@ -50,6 +52,7 @@ gpu = GPU(KaggleConfig.from_env(), ledger_path=WAKE_LEDGER_FILE, operator_only_p
           state_path=Path(os.getenv("OPENLENS_DATA_DIR", "data")) / "gpu_state.json")
 metrics_summary = telemetry.Summary(Path(os.getenv("OPENLENS_DATA_DIR", "data")) / "metrics_summary.json")
 nvidia_models = NvidiaModels()
+home_vm = HomeVM(Path(os.getenv("OPENLENS_DATA_DIR", "data")) / "vm_state.json")
 python_sandbox = PythonSandbox()
 SERVER_STARTED = time.monotonic()
 MAX_JOBS = min(100, max(1, int(os.getenv("MAX_JOBS", "100"))))
@@ -121,6 +124,7 @@ class EnqueueRequest(BaseModel):
     model: str = Field(default="gpu", max_length=128, pattern=r"^(?:fast|gpu|qwen4-35b-a3b|qwen3-30b-a3b|nvidia:[a-z0-9_.-]+/[a-z0-9_.-]+)$")
     auto_route: bool = False
     use_python: bool = False
+    vm_mode: bool = False
     temperature: float = Field(default=0.2, ge=0, le=0.2)
     client_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_.:-]+$")
 
@@ -290,11 +294,12 @@ class Job:
     tool_results: list[str] = field(default_factory=list)
     metrics: telemetry.Metrics | None = None
     metrics_final: bool = False
+    vm_authorized: bool = False
 
     @property
     def uses_tools(self):
         payload = self.payload
-        return not self.image and (payload.use_python or payload.research_enabled or needs_retrieval(payload))
+        return not self.image and (payload.vm_mode or payload.use_python or payload.research_enabled or needs_retrieval(payload))
 
 
 async def authorize(request: Request):
@@ -302,6 +307,17 @@ async def authorize(request: Request):
         request.headers.get("authorization", ""), "Bearer " + API_SECRET
     ):
         raise HTTPException(401, "A valid API secret is required.")
+
+
+def authorize_vm_key(key: str):
+    home_vm.require_configured()
+    if not key or not hmac.compare_digest(key.encode(), home_vm.owner_secret.encode()):
+        raise HTTPException(401, "A valid VM owner key is required.")
+
+
+def authorize_vm_job(job: Job | None, request: Request):
+    if job and job.payload.vm_mode:
+        authorize_vm_key(request.headers.get("x-vm-owner-key", ""))
 
 
 def client_address(request: Request) -> str:
@@ -1426,6 +1442,12 @@ async def generate(job: Job, manager: "QueueManager"):
     verify_python = bool(PYTHON_RELEASE_QUESTION.fullmatch(question.strip()))
     broad_trends = bool(research.BROAD_TRENDS.fullmatch(" ".join(question.split())))
     async with httpx.AsyncClient(trust_env=False) as client:
+        if payload.vm_mode:
+            from .vm.agent import run_vm_agent
+            if not job.vm_authorized:
+                raise HTTPException(403, "VM execution requires owner authorization.")
+            await run_vm_agent(job, home_vm, client)
+            return
         if payload.research_enabled:
             sources = await run_research(job, manager, client)
             await emit(job, "status", phase="agent", message="Writing answer…")
@@ -1571,7 +1593,7 @@ class QueueManager:
         context_token = telemetry.current.set(job.metrics)
         updates = asyncio.create_task(metrics_updates(job)) if not job.image else None
         try:
-            async with asyncio.timeout(300):
+            async with asyncio.timeout(900 if job.payload.vm_mode else 300):
                 if job.upstream and (not job.upstream.relay or job.upstream is gpu.route):
                     await generate(job, self)
                 else:
@@ -1586,6 +1608,9 @@ class QueueManager:
         except TimeoutError:
             with contextlib.suppress(TimeoutError):
                 await emit(job, "error", message="The job reached its time limit. Any partial answer is incomplete.")
+        except HTTPException as error:
+            with contextlib.suppress(TimeoutError):
+                await emit(job, "error", message=str(error.detail))
         except Exception as error:
             logging.getLogger("uvicorn.error").warning("Job failed: route=%s research=%s type=%s", job.slot, job.payload.research_enabled, type(error).__name__)
             with contextlib.suppress(TimeoutError):
@@ -1693,8 +1718,15 @@ async def bound_request_body(request: Request, call_next):
 origins = [s.strip() for s in os.getenv("ALLOWED_ORIGINS", os.getenv("CORS_ORIGINS", "https://openlens.cv,https://gsor56.github.io,http://127.0.0.1:8765,http://localhost:8765")).split(",") if s.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=["GET", "POST", "DELETE"],
-                   allow_headers=["Authorization", "Content-Type"],
+                   allow_headers=["Authorization", "Content-Type", "X-VM-Owner-Key"],
+                   expose_headers=["Retry-After", "Content-Disposition"],
                    allow_credentials=False, max_age=86400)
+app.include_router(vm_router(home_vm))
+
+
+@app.get("/")
+async def api_root():
+    return {"service": "OpenLens API", "status": "ok", "health": "/health"}
 
 
 @app.get("/health")
@@ -1909,10 +1941,14 @@ async def websocket_presence(websocket: WebSocket):
 
 @app.post("/enqueue", dependencies=[Depends(authorize)])
 async def enqueue(payload: EnqueueRequest, request: Request):
+    if payload.vm_mode:
+        authorize_vm_key(request.headers.get("x-vm-owner-key", ""))
     if gpu_selection(payload.model):
         await gpu.wake(model_id=gpu_selection(payload.model))
     explicit_image = nvidia_models.capability(payload.model) == "image"
-    image = explicit_image or images.requested(payload.messages[-1].content)
+    image = not payload.vm_mode and (explicit_image or images.requested(payload.messages[-1].content))
+    if payload.vm_mode and explicit_image:
+        raise HTTPException(422, "Choose a chat model for VM Home.")
     upstream = gpu_upstream(payload.model)
     try:
         if payload.model.startswith(NVIDIA_PREFIX) and payload.model.removeprefix(NVIDIA_PREFIX) not in nvidia_models.models:
@@ -1942,6 +1978,7 @@ async def enqueue(payload: EnqueueRequest, request: Request):
     if sum(j.ip_hash == ip_hash for j in pending) >= 10:
         raise HTTPException(429, "Too many pending requests from this network.")
     job = Job(secrets.token_urlsafe(24), owner, ip_hash, payload, model=model_runtime.model, upstream=upstream, image=image)
+    job.vm_authorized = payload.vm_mode
     manager.jobs[job.id] = job
     manager.pending.append(job.id)
     position = manager.position(job)
@@ -1993,6 +2030,11 @@ async def websocket_events(websocket: WebSocket, job_id: str):
             if not isinstance(key, str) or (API_SECRET and not hmac.compare_digest(key.encode(), API_SECRET.encode())):
                 await websocket.close(code=1008)
                 return
+            if job.payload.vm_mode:
+                owner_key = command.get("vm_owner_key", "")
+                if not isinstance(owner_key, str) or not home_vm.owner_secret or not hmac.compare_digest(owner_key.encode(), home_vm.owner_secret.encode()):
+                    await websocket.close(code=1008)
+                    return
             await websocket.send_json({"type": "ready"})
             start = await websocket.receive_json()
         if start != {"type": "start"} or job.id not in manager.jobs or job.delivery:
@@ -2040,8 +2082,9 @@ class JobStream(StreamingResponse):
 
 
 @app.get("/stream/{job_id}", dependencies=[Depends(authorize)])
-async def stream(job_id: str):
+async def stream(job_id: str, request: Request):
     job = manager.jobs.get(job_id)
+    authorize_vm_job(job, request)
     if not job:
         raise HTTPException(404, "Ticket expired or does not exist.")
     if job.delivery:
@@ -2066,6 +2109,7 @@ async def until_disconnect(request: Request):
 @app.get("/events/{job_id}", dependencies=[Depends(authorize)])
 async def event_window(job_id: str, request: Request):
     job = manager.jobs.get(job_id)
+    authorize_vm_job(job, request)
     if not job:
         raise HTTPException(404, "Ticket expired or does not exist.")
     if job.delivery not in {None, "poll"} or job.poll_inflight:
@@ -2099,8 +2143,9 @@ async def event_window(job_id: str, request: Request):
 
 
 @app.post("/jobs/{job_id}/control", dependencies=[Depends(authorize)])
-async def control_agent(job_id: str, command: AgentCommand):
+async def control_agent(job_id: str, command: AgentCommand, request: Request):
     job = manager.jobs.get(job_id)
+    authorize_vm_job(job, request)
     if not job:
         raise HTTPException(404, "Ticket expired or does not exist.")
     run = job.agent
@@ -2134,8 +2179,9 @@ async def control_agent(job_id: str, command: AgentCommand):
 
 
 @app.delete("/jobs/{job_id}", dependencies=[Depends(authorize)])
-async def cancel(job_id: str):
+async def cancel(job_id: str, request: Request):
     job = manager.jobs.get(job_id)
+    authorize_vm_job(job, request)
     if job:
         task = manager.remove(job)
         if task:

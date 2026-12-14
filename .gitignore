@@ -2,6 +2,11 @@
 data/gpu_state.json
 data/metrics_summary.json
 data/*.tmp
+VM_OWNER_SECRET.txt
+test-results-*.txt
+test-vm.txt
+vm-fixtures/
+altare-backups/
 .env.*
 !.env.example
 .venv/

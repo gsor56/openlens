@@ -197,7 +197,7 @@
  function setBusy(value){busy=value;$('.chat-main').classList.toggle('is-writing',value);$('#prompt').required=!value;$('#send-button').innerHTML=value?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';$('#send-button').setAttribute('aria-label',value?'Stop generating':'Send message');$('#send-button').title=value?'Stop generating (Esc)':'Send message';$('#new-chat').disabled=value;$('#settings-button').disabled=value;$('#header-settings').disabled=value;$('#launch-replay').disabled=value;updateToggles();updateComposer();}
  function queue(position,eta,heavy=true){$('#queue-banner').hidden=false;$('#queue-text').textContent=(heavy?'Server under heavy load — ':'Waiting for your turn — ')+'you are #'+position+' in queue (~'+Math.max(0,Math.round(eta||0))+'s wait)';}
  function status(text){$('#queue-banner').hidden=false;$('#queue-text').textContent=text;}
- function headers(){return settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{};}
+ function headers(){return {...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{}),...(settings.vmOwnerKey?{'X-VM-Owner-Key':settings.vmOwnerKey}:{})};}
  function base(){return settings.endpoint.replace(/\/+$/,'');}
  async function request(url, options={}){const res=await fetch(url,{...options,headers:{...(options.body!=null?{'Content-Type':'application/json'}:{}),...options.headers}});if(!res.ok){let detail;try{const data=await res.json();detail=typeof data.detail==='string'?data.detail:Array.isArray(data.detail)?data.detail[0]?.msg:data.message;}catch{}throw new Error(detail||'Server returned HTTP '+res.status+'.');}return res;}
  function showResearch(show){
@@ -359,7 +359,7 @@
    const timer=setTimeout(()=>finish(false),1800);
    if(signal.aborted){abort();return;}
    signal.addEventListener('abort',abort,{once:true});
-   socket.onopen=()=>{if(!settled)socket.send(JSON.stringify({type:'auth',key:connection.headers.Authorization?.slice(7)||''}));};
+   socket.onopen=()=>{if(!settled)socket.send(JSON.stringify({type:'auth',key:connection.headers.Authorization?.slice(7)||'',vm_owner_key:connection.headers['X-VM-Owner-Key']||''}));};
    socket.onmessage=message=>{
     if(settled)return;
     try{
@@ -406,7 +406,9 @@
   const connection={base:base(),provider:settings.provider,model:settings.model,headers:headers()};
   if(!connection.base){openSettings();toast('Connect an OpenLens backend to start chatting.');return;}
   if(!safeUrl(connection.base))return toast('Enter a valid HTTP or HTTPS endpoint.');
-  const agentMode=researchAvailable()&&$('#research-toggle').checked;
+  const vmMode=window.OpenLensVM?.enabled()===true;
+  if(vmMode&&(!settings.vmOwnerKey||connection.provider!=='openlens'))return toast('VM Home requires an OpenLens connection and VM owner key.');
+  const agentMode=!vmMode&&researchAvailable()&&$('#research-toggle').checked;
   clearResearch();
   let chat=current();
   if(!chat){chat={id:id(),title:question.slice(0,48),messages:[],createdAt:new Date().toISOString()};chats.push(chat);activeId=chat.id;}
@@ -436,6 +438,7 @@
   activeRequest=connection;controller=new AbortController();pendingTicket=null;stopRequested=false;cancelResult=null;stopPromise=null;
   let gotDone=false, artifactId=null;status('Connecting to your server…');
   const update=event=>{
+   if(event.type==='workspace'&&event.kind?.startsWith('vm_'))window.OpenLensVM?.event(event);
    if(event.type==='queue'&&event.position>0)queue(event.position,event.eta_sec,event.heavy_load);
    if(event.type==='status'){
     if(event.phase==='model_route'){
@@ -481,7 +484,7 @@
      if(event.choices?.[0]?.finish_reason)gotDone=true;if(event.error)throw new Error(event.error.message||'Provider error');
     });
    }else{
-    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,model:requestModel(),auto_route:!autoOption.hidden&&autoToggle.checked,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
+    const response=await request(connection.base+'/enqueue',{method:'POST',headers:connection.headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({messages:history,conversation_messages:chat.messages.length-1,use_browser:$('#web-toggle').checked,deep_read:$('#deep-toggle').checked,agent_mode:agentMode,vm_mode:vmMode,model:requestModel(),auto_route:!autoOption.hidden&&autoToggle.checked,use_python:!$('#python-option').hidden&&$('#python-toggle').checked,temperature:.2,client_id:clientId})});
     const ticket=await response.json();if(!ticket.job_id)throw new Error('Backend did not return a job ID.');pendingTicket=ticket.job_id;
     if(stopRequested){await stopTicket();throw new DOMException('Stopped','AbortError');}
     if(agentMode&&typeof ticket.agent_mode!=='boolean'){
@@ -769,9 +772,9 @@
    fetch(activeRequest.base+'/jobs/'+encodeURIComponent(pendingTicket),{method:'DELETE',headers:activeRequest.headers,keepalive:true}).catch(()=>{});
   }
  });
- function openSettings(){closeSidebar(true);$('#provider').value=settings.provider;$('#endpoint').value=settings.endpointOverride?settings.endpoint:'';$('#endpoint').placeholder=settings.endpointOverride?'https://your-backend.example.com':(settings.endpoint?'Shared default: '+settings.endpoint:'Leave empty for the shared server');$('#api-key').value=settings.apiKey||'';$('#model-id').value=settings.model||'';$('#model-field').hidden=settings.provider!=='openai';$('#settings-feedback').textContent='';$('#settings-modal').showModal();}
+ function openSettings(){closeSidebar(true);$('#provider').value=settings.provider;$('#endpoint').value=settings.endpointOverride?settings.endpoint:'';$('#endpoint').placeholder=settings.endpointOverride?'https://your-backend.example.com':(settings.endpoint?'Shared default: '+settings.endpoint:'Leave empty for the shared server');$('#api-key').value=settings.apiKey||'';$('#vm-owner-key').value=settings.vmOwnerKey||'';$('#model-id').value=settings.model||'';$('#model-field').hidden=settings.provider!=='openai';$('#settings-feedback').textContent='';$('#settings-modal').showModal();}
  $('#settings-button').addEventListener('click',openSettings);$('#header-settings').addEventListener('click',openSettings);document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>document.getElementById(b.dataset.close).close()));$('#provider').addEventListener('change',()=>$('#model-field').hidden=$('#provider').value!=='openai');
- $('#settings-form').addEventListener('submit',e=>{e.preventDefault();const endpoint=$('#endpoint').value.trim().replace(/\/+$/,'');if(endpoint&&!safeUrl(endpoint))return $('#settings-feedback').textContent='Enter a valid HTTP or HTTPS server URL.';if(location.protocol==='https:'&&endpoint.startsWith('http:')&&!/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(endpoint))return $('#settings-feedback').textContent='Use HTTPS for connections from this secure site.';if($('#provider').value==='openai'&&!$('#model-id').value.trim())return $('#settings-feedback').textContent='Enter the model ID for your provider.';settings={provider:$('#provider').value,endpoint,apiKey:$('#api-key').value.trim(),model:$('#model-id').value.trim(),endpointOverride:Boolean(endpoint)||$('#provider').value==='openai'};write('settings',settings);updateToggles();$('#settings-modal').close();checkHealth();toast('Connection settings saved in this browser.');});
+ $('#settings-form').addEventListener('submit',e=>{e.preventDefault();const endpoint=$('#endpoint').value.trim().replace(/\/+$/,'');if(endpoint&&!safeUrl(endpoint))return $('#settings-feedback').textContent='Enter a valid HTTP or HTTPS server URL.';if(location.protocol==='https:'&&endpoint.startsWith('http:')&&!/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(endpoint))return $('#settings-feedback').textContent='Use HTTPS for connections from this secure site.';if($('#provider').value==='openai'&&!$('#model-id').value.trim())return $('#settings-feedback').textContent='Enter the model ID for your provider.';settings={provider:$('#provider').value,endpoint,apiKey:$('#api-key').value.trim(),vmOwnerKey:$('#vm-owner-key').value.trim(),model:$('#model-id').value.trim(),endpointOverride:Boolean(endpoint)||$('#provider').value==='openai'};write('settings',settings);updateToggles();$('#settings-modal').close();checkHealth();toast('Connection settings saved in this browser.');});
  $('#test-connection').addEventListener('click',async()=>{const endpoint=($('#endpoint').value.trim()||($('#provider').value==='openlens'?settings.endpoint:'')).replace(/\/+$/,'');const feedback=$('#settings-feedback');if(!safeUrl(endpoint)){feedback.textContent='Enter a server URL first.';return;}feedback.textContent='Testing…';try{const provider=$('#provider').value,key=$('#api-key').value.trim();const r=await fetch(endpoint+(provider==='openai'?'/models':'/health'),{headers:key?{Authorization:'Bearer '+key}:{},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('HTTP '+r.status);await r.json();feedback.textContent='Connection verified. Save to use this server.';}catch(e){feedback.textContent='Unable to verify: '+(e.name==='TimeoutError'?'request timed out':e.message)+'. Check the URL, key, and server CORS settings.';}});
  function atConversationLimit(revision=editing?.chat===activeId?editing.index:null){return (revision??current()?.messages.length??0)+2>conversationLimit;}
  function updateComposer(){
