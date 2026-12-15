@@ -165,18 +165,16 @@
 .chat-body .chat-header{height:auto;min-height:58px;flex-wrap:wrap;padding:7px 24px;gap:8px}
 .chat-body .header-tools{margin-left:auto}
 .chat-body .header-tools>*:not(.nav-toggle){display:none!important}
-.daily-topics{padding:4px 24px 10px;border-bottom:1px solid var(--chat-edge)}
-.daily-topics[hidden]{display:none}
-.daily-topics-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--muted);font-size:10px;letter-spacing:.04em;padding:0 4px 3px}
-.daily-topics-heading a{color:var(--muted);font-size:10px;text-decoration:none}
-.daily-topics-heading a:hover{text-decoration:underline}
-.daily-topics .suggestions{display:flex;overflow-x:auto;gap:5px;margin:0;border:0;scrollbar-width:thin}
-.daily-topics .suggestion{flex:none;max-width:240px;border:1px solid transparent;border-radius:999px;padding:6px 10px;background:transparent;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.daily-topics .suggestion span{display:block;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:11px;margin:0}
-.daily-topics .suggestion span span{display:inline;overflow:visible;text-overflow:clip}
-.daily-topics .suggestion small{display:inline;margin-left:6px;color:var(--muted);font-size:9px;opacity:.75}
-.daily-topics .suggestion b{float:none;margin-left:6px;font-size:10px;opacity:.65}
-.daily-topics .suggestion:hover{background:var(--chat-soft);border-color:var(--chat-edge)}
+.chat-body .daily-topics{display:none}
+.chat-body .daily-topics[hidden]{display:none!important}
+.chat-body .chat-main.is-empty .composer-wrap>.daily-topics:not([hidden]){display:block;margin:12px 18px 0;padding:0}
+.chat-body .daily-topics .suggestions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px;margin:0;border:0}
+.chat-body .daily-topics .suggestion{min-width:0;padding:10px 12px;border:0;border-radius:8px;text-align:left;white-space:normal;overflow:visible;background:transparent}
+.chat-body .daily-topics .suggestion span{display:block;margin:0;overflow:visible;color:var(--muted);font-size:13px;line-height:1.55}
+.chat-body .daily-topics .suggestion small{margin-left:6px;color:var(--muted);font-size:10px;white-space:nowrap;opacity:.75}
+.chat-body .daily-topics .suggestion b{float:none;margin-left:6px;font-size:12px;opacity:0}
+.chat-body .daily-topics .suggestion:hover{background:var(--chat-soft)}
+.chat-body .daily-topics .suggestion:hover b{opacity:1}
 .chat-body .sidebar-actions{display:grid;gap:3px;margin-top:16px}
 .chat-body .sidebar-actions>*{display:flex;align-items:center;gap:11px;width:100%;min-height:38px;padding:7px 11px;border:0;border-radius:9px;background:transparent;color:var(--text);text-decoration:none;text-align:left;font:inherit;font-size:12px;cursor:pointer}
 .chat-body .sidebar-actions>*:before{width:16px;color:var(--muted);text-align:center}
@@ -189,8 +187,7 @@
 .chat-body .sidebar-actions>[hidden],.chat-body .sidebar-bottom>[hidden]{display:none!important}
 .chat-body .sidebar-actions>*:hover{background:var(--chat-soft)}
 .chat-body .sidebar-actions #gpu-toggle{justify-content:flex-start;font-weight:400}
-.task-workspace-open .daily-topics{padding-inline:16px}
-@media(max-width:767px){.chat-body .chat-header{padding-inline:12px}.daily-topics{padding-inline:12px}.daily-topics .suggestion{max-width:200px}.task-workspace-open .daily-topics{padding-inline:12px}}
+@media(max-width:767px){.chat-body .chat-header{padding-inline:12px}.chat-body .chat-main.is-empty .composer-wrap>.daily-topics{margin-inline:6px}.chat-body .daily-topics .suggestions{grid-template-columns:1fr}}
 @media(min-width:1300px){.task-workspace-open .workspace:not(.sidebar-collapsed){grid-template-columns:190px minmax(0,1fr)}.task-workspace-open .workspace:not(.sidebar-collapsed) .sidebar{display:flex;padding-inline:10px}}
 @media(max-width:1000px){.task-workspace-open .workspace .sidebar{display:flex}}
 @media(max-width:1000px){.task-workspace-open .workspace{margin-right:0}.vm-drawer{inset:20dvh 10px 10px;width:auto;max-height:80dvh;border-radius:22px;padding:18px}.vm-viewport{max-height:42dvh}.vm-heading{margin-bottom:14px}}

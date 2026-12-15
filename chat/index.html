@@ -5,7 +5,6 @@
 <div id="sidebar-scrim" class="sidebar-scrim" aria-hidden="true" hidden></div>
 <main class="chat-main is-empty">
 <header class="chat-header"><div class="model-picker"><button class="icon-button sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Toggle sidebar" aria-controls="chat-sidebar" aria-expanded="false"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 5v14"/></svg></button><span class="chat-title">OpenLens</span></div><div class="header-tools"><button type="button" class="icon-button nav-toggle" aria-label="Open menu" aria-expanded="false">&#9776;</button><a class="header-live" href="../live/">Live</a><button class="header-save" id="save-chat" type="button" title="Export this conversation">Save chat</button><button class="icon-button" id="research-view" type="button" aria-label="Research workspace" aria-controls="research-pane" aria-expanded="false" title="Research workspace" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14m3-10h1m-1 4h1"/></svg></button><div class="connection-status" id="connection-status" role="status"><span class="live-dot"></span><span id="connection-label">Connecting…</span></div><button class="icon-button" id="header-settings" aria-label="Server settings">⚙</button><a class="icon-button" href="../" aria-label="Back to OpenLens home">↗</a></div></header>
-<section class="daily-topics" id="daily-topics" aria-label="Trending searches" hidden><div class="daily-topics-heading"><span id="daily-topics-label">Trending searches</span><a href="https://trends.google.com/trending" target="_blank" rel="noopener noreferrer">Google Trends ↗</a></div><div class="suggestions" id="daily-prompts"></div></section>
 <div class="messages-scroll" id="messages-scroll">
  <section class="welcome" id="welcome"><h1>Where should we start?</h1></section>
  <section class="launch-intro" id="launch-intro" aria-label="What's New" aria-roledescription="carousel" aria-describedby="launch-swipe-help" tabindex="0" hidden>
@@ -45,7 +44,7 @@
 </div>
 <button class="send-button" id="send-button" type="submit" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
 </div></div></form>
-<p class="composer-footnote"><a href="../architecture/#terms">Usage &amp; privacy</a></p></div>
+<section class="daily-topics" id="daily-topics" aria-label="Suggested searches" hidden><div class="suggestions" id="daily-prompts"></div></section><p class="composer-footnote"><a href="../architecture/#terms">Usage &amp; privacy</a></p></div>
 </main>
 <aside class="research-pane" id="research-pane" aria-labelledby="research-title" hidden>
  <header class="research-header"><h2 id="research-title"><span class="research-pulse" aria-hidden="true"></span>Agent Activity</h2><div class="research-header-actions"><button class="research-stop" type="button" id="research-stop" aria-label="Stop research" hidden>Stop</button><button class="icon-button" type="button" id="research-close" aria-label="Close Agent Activity">✕</button></div></header>

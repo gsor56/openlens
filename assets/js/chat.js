@@ -801,8 +801,6 @@
     button.title=item.title+(item.traffic?' · '+item.traffic+' trending searches':'');
     const label=document.createElement('span'),title=document.createElement('span'),traffic=document.createElement('small'),arrow=document.createElement('b');title.textContent='What’s driving '+item.title+' today?';traffic.textContent=item.traffic?item.traffic+' searches':'';arrow.textContent='↗';label.append(title,traffic,arrow);button.append(label);container.append(button);
    }
-   const date=new Date(data.fetched_at*1000),fresh=Date.now()-date.getTime()<1800000;
-   $('#daily-topics-label').textContent=(fresh?'Trending today':'Recent trends')+' · '+data.geo+' · '+date.toLocaleDateString(undefined,{month:'short',day:'numeric'});
    $('#daily-topics').hidden=!container.children.length;topicsEndpoint=endpoint;topicsUpdated=Date.now();
   }catch{$('#daily-topics').hidden=true;}finally{topicsLoading=false;}
  }
