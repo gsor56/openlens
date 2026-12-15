@@ -158,6 +158,8 @@ async def check_socket_chat(browser, origin):
         path = route.request.url.removeprefix(endpoint)
         if path == '/health':
             payload = {'status': 'ok'}
+        elif path.startswith('/api/trending'):
+            payload = {'geo': 'US', 'items': []}
         elif path == '/enqueue':
             payload = {'job_id': 'socket-qa', 'websocket': True, 'event_polling': True}
         elif path == '/events/socket-qa':
