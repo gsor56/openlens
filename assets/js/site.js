@@ -4,8 +4,8 @@
  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
  window.OpenLensDisplayLabel=value=>String(value||'').replace(/Queued on Kaggle/g,'Queued for Cloud GPU').replace(/Kaggle/g,'Cloud GPU').replace(/Altare(?:\.gg)?/g,'OpenLens Router').replace(/InstaBox/g,'OpenLens Cloud VM').replace(/Daytona/g,'Cloud Sandbox').replace(/Cloudflare/g,'secure edge tunnel');
  const theme = document.querySelector('#motion-toggle');
- let dark=false;
- try { dark=localStorage.getItem('openlens.theme')==='dark'; } catch {}
+ let dark=true;
+ try { dark=localStorage.getItem('openlens.theme')!=='light'; } catch {}
  function applyTheme(){document.documentElement.dataset.theme=dark?'dark':'light';if(theme){theme.setAttribute('aria-pressed',String(dark));theme.setAttribute('aria-label',dark?'Switch to light theme':'Switch to dark theme');}}
  applyTheme();
  let changingTheme=false;

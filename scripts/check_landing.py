@@ -30,6 +30,14 @@ async def check_handoff(browser, origin, consent):
     page.on('pageerror', lambda error: errors.append(str(error)))
 
     async def api(route):
+        cors = {
+            'Access-Control-Allow-Origin': origin,
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'content-type',
+        }
+        if route.request.method == 'OPTIONS':
+            await route.fulfill(status=204, headers=cors)
+            return
         path = route.request.url.removeprefix(endpoint)
         if path == '/health':
             payload = {'status': 'ok', 'model_ready': True}
@@ -40,7 +48,7 @@ async def check_handoff(browser, origin, consent):
             payload = {'job_id': 'water-qa', 'websocket': True}
         else:
             raise AssertionError(path)
-        await route.fulfill(json=payload, headers={'Access-Control-Allow-Origin': origin})
+        await route.fulfill(json=payload, headers=cors)
 
     async def chat_socket(socket):
         def message(raw):

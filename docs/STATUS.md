@@ -1,5 +1,13 @@
 # OpenLens build status
 
+## Dark default and deployment pass - 2026-12-15
+
+Dark mode is now the default across the homepage, Chat, Live, Architecture, and generated topic pages. A saved light preference still selects light mode. In the existing Chrome session, Playwright checked a clean preference on the local del checkout: homepage and Chat both resolved to data-theme=dark; the Chat body computed to rgb(23, 23, 23) and its sidebar to rgb(27, 29, 26). Screenshot: local-ops/dark-default-home.png.
+
+Topic generation (scripts/build_topics.py --check), link validation (31 routes, 25 guide links, 978 local references), JavaScript syntax, and git diff --check passed. The standalone homepage fixture could not start because its configured Playwright Chromium executable is absent; existing Chrome provided the visible browser check. Pytest at repository root also tries to collect legacy .txt result artifacts; the scoped tests run showed a failure but was interrupted after continuing to hang, so no full-suite pass is claimed. GitHub Actions remains the complete test gate.
+
+Altare control-plane inspection succeeded. Uploaded the 29-file runtime allowlist and verified every remote file by read-back; the server source did not change in this pass, so no restart was sent. https://api.openlens.cv/health returned HTTP 200 with model_ready present and Access-Control-Allow-Origin: https://openlens.cv. Google Search Console listing is deferred at the user's request. The GitHub branch push and its Actions result are recorded when available.
+
 ## Chat setup controls and crawler files - 2026-12-15
 
 - Fixed a JavaScript syntax error in `assets/js/chat.js` caused by an unescaped apostrophe in the AI setup prompt. The parse error stopped all chat interactions from initializing, including model selection and sidebar controls.
