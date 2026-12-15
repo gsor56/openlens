@@ -9,6 +9,7 @@
 .setup-agent:hover,.setup-agent[aria-pressed=true]{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 52%,var(--border))}
 .setup-agent:focus-visible{outline-offset:2px}
 .model-picker>.chat-title{display:inline;color:inherit;font:inherit;border:0;padding:0}
+.chat-main.is-empty #welcome{pointer-events:none}
 .sidebar-dismiss{display:none}
 .sidebar-scrim{position:fixed;inset:0;z-index:79;background:#11151f54}
 .chat-body .site-menu{z-index:82}.chat-body .menu-backdrop{z-index:81}
