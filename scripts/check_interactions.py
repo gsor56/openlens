@@ -776,7 +776,15 @@ async def main(origin):
    await page.set_viewport_size({'width':width,'height':844})
    for route in ['chat.html','','topics/coding/']:
     await page.goto(origin+'/'+route)
-    assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,route)
+    viewport = await page.evaluate('''() => ({width: innerWidth, scroll: document.documentElement.scrollWidth,
+      overflow: [...document.querySelectorAll('body *')].map(element => {
+        const bounds = element.getBoundingClientRect();
+        return {tag: element.tagName, className: String(element.className), id: element.id,
+          left: bounds.left, right: bounds.right, width: bounds.width};
+      }).filter(bounds => bounds.right > innerWidth || bounds.left < 0).slice(0, 20)})''')
+    if viewport['scroll'] > viewport['width']:
+     await page.screenshot(path=str(OUT/f'overflow-{width}-{route.replace("/", "-") or "home"}.png'))
+    assert viewport['scroll'] <= viewport['width'], (width, route, viewport)
     await page.locator('.nav-toggle').click()
     await page.locator('.menu-topics a').last.wait_for()
     assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
