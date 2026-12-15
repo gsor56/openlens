@@ -118,10 +118,18 @@ async def main(origin):
         await expect(page.locator('#vm-drawer')).to_be_hidden()
         await expect(page.locator('#vm-open')).to_be_hidden()
         await expect(page.locator('#daily-prompts button')).to_have_count(4)
+        await expect(page.locator('.composer-wrap > #daily-topics')).to_be_visible()
+        await expect(page.locator('.chat-header + #daily-topics')).to_have_count(0)
+        await expect(page.locator('#daily-topics-label, .daily-topics-heading')).to_have_count(0)
+        await page.locator('#daily-prompts button').first.click()
+        await expect(page.locator('#prompt')).to_have_value('Search the web for the latest on fixture trending topic 1. Explain why it is trending today and cite reliable sources.')
+        await expect(page.locator('#web-toggle')).to_be_checked()
+        await page.locator('#web-toggle').uncheck()
         classification = await page.evaluate("({use:OpenLensVM.isRequest('Use the VM to check the current directory'),browse:OpenLensVM.isRequest('Browse the browser live for this task'),quoted:OpenLensVM.isRequest('Explain the phrase use the VM'),negative:OpenLensVM.isRequest('Do not use the VM')})")
         assert classification == {'use': True, 'browse': True, 'quoted': False, 'negative': False}, classification
         await page.locator('#prompt').fill('Use the VM to run uname -a and show the result.')
         await page.locator('#send-button').click()
+        await expect(page.locator('#daily-topics')).to_be_hidden()
         await expect(page.locator('#vm-frame')).to_be_visible(timeout=10000)
         assert await page.locator('#vm-frame').get_attribute('src') == 'https://desktop.fixture.invalid/session'
         await page.screenshot(path=str(OUT / 'vm-task-desktop.png'), animations='disabled')

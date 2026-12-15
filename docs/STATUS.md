@@ -1,5 +1,12 @@
 # OpenLens build status
 
+## Composer suggestions rollout - 2026-12-15
+
+- Published `13bae54` to `main` and Pages (deployment run 82 succeeded). Removed the Trends heading, Google Trends link, and header-level topics row. Four region-aware prompts still refresh from `/api/trending`, now below the composer and visible only in an empty conversation. The sidebar actions and hamburger are unchanged.
+- Real public Playwright at `https://openlens.cv/chat/` loaded four current feed topics, clicked one and verified it filled a web-search prompt. The topics started 12px below the composer; no heading/link remained. At 390px the document scroll width was exactly 390px. Screenshots in the control workspace: `artifacts/chat-dynamic-topics-live-desktop.png` and `artifacts/chat-dynamic-topics-live-mobile.png`. No new inference or VM job was run.
+- Branch Checks run 89 passed the Python and full Playwright fixture suite. The identical main commit's run 90 passed backend and syntax checks, but its browser fixture timed out awaiting Live presence `data-connected=true` in `check_live_and_launch`; the failure was outside the suggestions change. Added assertions to the existing VM/browser fixture for composer placement, removed heading, clickable dynamic prompt, and hiding after a conversation starts.
+- Earlier Altare follow-up is now complete: all 29 runtime files passed read-back, the panel restart produced readable UID 1000 logs and the named tunnel to port 8000, and live health/Trends returned HTTP 200 with Pages-origin CORS. This supersedes the restart/overflow blockers recorded in the older handoff below. No duplicate Kaggle push was made; queued-worker hold stays intact.
+
 ## Chat task workspace and daily search prompts — 2026-12-15
 
 - Chat's `Live status`, `Save chat`, GPU start/stop, `Settings`, home, and Research actions appear as labeled sidebar rows; the hamburger menu remains in the header. Static starter prompts are replaced with four region-aware Google Trends RSS entries. The backend validates the two-letter region, caches the feed for 15 minutes, and returns trend titles, query volume, and feed dates. Prompt labels and volume are populated from that feed; when the feed is unavailable the row stays hidden instead of presenting stale example prompts.
