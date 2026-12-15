@@ -1,5 +1,26 @@
 # OpenLens build status
 
+## Chat setup controls and crawler files - 2026-12-15
+
+- Fixed a JavaScript syntax error in `assets/js/chat.js` caused by an unescaped apostrophe in the AI setup prompt. The parse error stopped all chat interactions from initializing, including model selection and sidebar controls.
+- Kept the model selector visible before backend discovery completes, persisted the Research preference, preserved a model selected by AI setup, and made the desktop sidebar collapse smoothly. On mobile, the sidebar button now toggles open and closed.
+- Existing Chrome Playwright on the local preview confirmed all 38 model options open in the dropdown, and the collapse button moves the desktop sidebar from 260px to 0px with `aria-expanded` updated. `node --check assets/js/chat.js` and `git diff --check` pass.
+- SEO discovery and topic-guide checks pass: 5 discovery files, 25 guides, and 978 relative links/assets/fragments. The local preview's connection warnings are from its `http://127.0.0.1:4173` origin being rejected by production API CORS; they do not indicate the public API is down.
+- Google Search Console MCP is installed under ignored `del/.tools/google-search-console-mcp` (about 3 MB). Listing the property still requires private Google OAuth client credentials and sign-in; no credentials are configured and no Search Console property has been listed yet.
+
+## Homepage controls and Chat light theme - 2026-12-15
+
+- Homepage Search/Read pages/Model controls now share compact rounded styling. The prompt is a fixed-height single-line input; Enter immediately navigates to Chat with its trimmed prompt and selected model/search/read settings in the existing session handoff.
+- Chat light mode uses a quieter pale ocean background, a distinct white composer, clearer placeholder text, and a soft sidebar border. Dark styling remains intact. Restored the four mobile What’s New highlight chips and added previous/next controls with a model count.
+- Local Playwright at http://127.0.0.1:4173/ traversed all 37 unique carousel entries, confirmed all four mobile chips have visible dimensions, no 390px horizontal overflow, no page JavaScript errors, and checked light/dark screenshots. Homepage Enter navigation was intercepted locally to verify the handoff without sending inference; prompt/settings matched, and composer height stayed 127.6px with long input. The original 3840×2160 ocean video plays at 0.58 speed in the rounded frame.
+- Screenshots: artifacts/chat-light-desktop-final.png, chat-light-mobile-final.png, chat-light-empty-final.png, chat-dark-final.png, and home-ocean-controls-final.png in the control workspace. JavaScript syntax, git diff whitespace, SEO discovery, topic generation, and link checks pass. No deployment or backend/model/VM changes were made in this pass.
+
+## Homepage 4K ocean background - 2026-12-15
+
+- Replaced the earlier low-resolution winter video with the user-provided 3840×2160 white-blue ocean clip. The original silent H.264 file is retained at its full 4K resolution and plays at 58% speed in the existing rounded hero window. A local 1600×900 poster keeps the preview lightweight.
+- The existing light/dark overlay, rounded frame, reduced-motion poster fallback, and Chat background remain unchanged. The old homepage-only winter video and poster were removed.
+- Local Playwright verified 3840×2160 playback, 0.58 speed, 30px desktop / 24px mobile rounded frames, no horizontal overflow at 390px, and no page JavaScript errors. The old winter clip and poster are deleted. No deployment requested.
+
 ## Composer suggestions rollout - 2026-12-15
 
 - Published `13bae54` to `main` and Pages (deployment run 82 succeeded). Removed the Trends heading, Google Trends link, and header-level topics row. Four region-aware prompts still refresh from `/api/trending`, now below the composer and visible only in an empty conversation. The sidebar actions and hamburger are unchanged.

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://openlens.cv/sitemap.xml

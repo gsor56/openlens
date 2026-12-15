@@ -1,0 +1,12 @@
+/* TEAM */
+Project: OpenLens
+Description: Open-source AI workspace for chat, web research, and self-hosting.
+Source: https://github.com/gsor56/openlens
+Contact: https://github.com/gsor56/openlens/issues
+
+/* SITE */
+Standards: HTML5, CSS, JavaScript
+Hosting: GitHub Pages
+Sitemap: https://openlens.cv/sitemap.xml
+Human-readable sitemap: https://openlens.cv/sitemap.txt
+LLM guidance: https://openlens.cv/llms.txt

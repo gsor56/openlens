@@ -1,0 +1,20 @@
+# OpenLens
+
+> OpenLens is an open-source AI workspace for chat, web research, model routing, and self-hosting. Conversations stay in the browser; the service does not provide persistent cross-chat memory.
+
+## Product
+- [Home](https://openlens.cv/): Product overview and entry points.
+- [Chat](https://openlens.cv/chat/): AI chat, web search, research, model selection, and streamed replies.
+- [Live activity](https://openlens.cv/live/): Active session estimates, response-speed summaries, and GPU state.
+- [Server status](https://openlens.cv/status/): Live health checks and recorded availability.
+
+## Documentation
+- [Architecture Hub](https://openlens.cv/architecture/): System design, inference routing, privacy, self-hosting, and API overview.
+- [Hosted model usage and privacy](https://openlens.cv/third-party-models/): Third-party model routing and data handling.
+- [Technical guides](https://openlens.cv/sitemap.txt): Human-readable index of all public guides.
+- [XML sitemap](https://openlens.cv/sitemap.xml): Canonical public pages for search crawlers.
+- [Source code](https://github.com/gsor56/openlens): OpenLens repository.
+
+## Crawl policy
+- Public HTML and documentation are available to crawlers.
+- User conversations, owner-only VM endpoints, and private runtime data are not public site content.

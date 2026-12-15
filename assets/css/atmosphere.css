@@ -1,0 +1,33 @@
+.atmosphere{position:absolute;inset:0;overflow:hidden;pointer-events:none;background:#edf1f0;isolation:isolate}
+.atmosphere-poster,.atmosphere-video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center;filter:grayscale(1) invert(1) contrast(.65) brightness(1.27);opacity:.60}
+.atmosphere-video{opacity:0;transition:opacity .65s ease}.atmosphere-playing .atmosphere-video{opacity:.60}
+.atmosphere:after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 50% 49%,#fcfcfcbd,transparent 80%),linear-gradient(0deg,#fcfcfcaa,transparent 24%)}
+:root[data-theme=dark] .atmosphere{background:#071217}
+:root[data-theme=dark] .atmosphere-poster,:root[data-theme=dark] .atmosphere-video{filter:none;opacity:.85}
+:root[data-theme=dark] .atmosphere-video{opacity:0}:root[data-theme=dark] .atmosphere-playing .atmosphere-video{opacity:.85}
+:root[data-theme=dark] .atmosphere:after{background:radial-gradient(ellipse at 50% 48%,#071116c9,transparent 85%),linear-gradient(0deg,#07111699,transparent 30%)}
+.hero-art.atmosphere{height:auto;margin:0;inset:13px 18px 16px;border:1px solid #dbe7ec78;border-radius:30px;box-shadow:0 22px 80px #172c3926,inset 0 1px #ffffff55;overflow:hidden;background:#182c39}.hero-art.atmosphere:before{display:none}
+.hero-art.atmosphere .atmosphere-poster,.hero-art.atmosphere .atmosphere-video{filter:saturate(.92) contrast(.96) brightness(.9);opacity:.78}
+.hero-art.atmosphere .atmosphere-video{opacity:0}.hero-art.atmosphere.atmosphere-playing .atmosphere-video{opacity:.78}
+.hero-art.atmosphere:after{background:radial-gradient(ellipse at 50% 49%,#fcfcfcdf,#fcfcfc70 57%,transparent 91%),linear-gradient(0deg,#fcfcfccc,transparent 48%)}
+:root[data-theme=dark] .hero-art.atmosphere .atmosphere-poster,:root[data-theme=dark] .hero-art.atmosphere .atmosphere-video{filter:saturate(.92) contrast(.96) brightness(.9);opacity:.78}
+:root[data-theme=dark] .hero-art.atmosphere .atmosphere-video{opacity:0}:root[data-theme=dark] .hero-art.atmosphere.atmosphere-playing .atmosphere-video{opacity:.78}
+:root[data-theme=dark] .hero-art.atmosphere:after{background:radial-gradient(ellipse at 50% 48%,#071116df,#07111685 61%,transparent 94%),linear-gradient(0deg,#071116d9,transparent 64%)}
+.landing-body .hero{grid-template-columns:minmax(0,1fr);min-height:calc(100dvh - 86px);height:auto}
+.landing-nav{margin-block:0!important}
+.landing-body .hero h1{font-size:clamp(40px,5vw,60px);letter-spacing:-2.5px}
+@media(max-width:767px){.landing-body .hero{min-height:calc(100dvh - 70px)}}
+@media(max-width:767px){.hero-art.atmosphere{inset:9px 9px 12px;border-radius:24px}}
+:root[data-theme=dark] .hero-copy{--text:#eef2f1;--muted:#bccbc9;--surface:#132122;--border:#637e7c60;--accent:#b6d1c7}
+.home-composer{background:color-mix(in srgb,var(--surface) 70%,transparent)}
+.landing-body #main{filter:none!important}
+.chat-main{isolation:isolate}.chat-atmosphere{z-index:-1;display:none}
+.chat-main.is-empty .chat-atmosphere{display:block}
+.chat-main.is-empty .chat-atmosphere:after{background:radial-gradient(ellipse at 50% 50%,#fcfcfcbd,transparent 90%),linear-gradient(0deg,#fcfcfc 1%,#fcfcfc88 26%,transparent 65%)}
+:root:not([data-theme=dark]) .chat-main.is-empty .chat-atmosphere .atmosphere-poster,:root:not([data-theme=dark]) .chat-main.is-empty .chat-atmosphere .atmosphere-video{filter:saturate(.4) brightness(1.5);opacity:.16}
+:root:not([data-theme=dark]) .chat-main.is-empty .chat-atmosphere.atmosphere-playing .atmosphere-video{opacity:.16}
+:root:not([data-theme=dark]) .chat-main.is-empty .chat-atmosphere:after{background:radial-gradient(ellipse at 50% 48%,#fcfcfcdd,#fcfcfbbd 62%,#fcfcf2a8 100%),linear-gradient(0deg,#fcfcfc 0%,#fcfcf2a8 38%,#ffffff55 100%)}
+:root[data-theme=dark] .chat-main.is-empty .chat-atmosphere:after{background:radial-gradient(ellipse at 50% 50%,#0a1419b8,transparent 85%),linear-gradient(0deg,#101615 1%,#10161590 28%,transparent 75%)}
+:root[data-theme=dark] .chat-main.is-empty .welcome h1{color:#e8f1ed}
+.chat-main.is-empty .chat-header{background:transparent;border-bottom-color:transparent}
+@media(prefers-reduced-motion:reduce){.atmosphere-video{display:none;transition:none}}

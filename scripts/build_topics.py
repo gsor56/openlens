@@ -35,10 +35,12 @@ TOPICS = [
 ]
 
 
-def shell(title, content, prefix):
+def shell(title, content, prefix, canonical_path, description):
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{escape(title)} | OpenLens</title><meta name="description" content="{escape(title)}: an OpenLens technical guide.">
+<title>{escape(title)} | OpenLens</title><meta name="description" content="{escape(description)}">
+<link rel="canonical" href="https://openlens.cv/{escape(canonical_path)}">
+<script>(()=>{{try{{const t=localStorage.getItem('openlens.theme');document.documentElement.dataset.theme=t==='dark'?'dark':'light'}}catch{{document.documentElement.dataset.theme='light'}}}})()</script>
 <link rel="icon" href="{prefix}favicon.svg"><link rel="stylesheet" href="{prefix}assets/css/style.css"><link rel="stylesheet" href="{prefix}assets/css/topics.css">
 <script src="{prefix}assets/js/site.js" defer></script><script src="{prefix}assets/js/presence.js" defer></script></head>
 <body data-page="docs"><a class="skip" href="#main">Skip to content</a><header class="nav"><div class="brand-group"><button class="brand-orbit" id="motion-toggle" aria-label="Switch to dark theme" aria-pressed="false" title="Switch theme">&#9673;</button><a class="brand" href="{prefix}">OpenLens</a></div><button class="nav-toggle" aria-label="Open menu" aria-expanded="false">&#9776;</button><nav aria-label="Main"><a href="{prefix}chat/">Chat</a><a href="{prefix}architecture/">Docs</a><a href="{prefix}live/">Live</a><a href="{prefix}status/">Status</a></nav></header>
@@ -106,7 +108,7 @@ def topic(index, guide):
 <header class="guide-header"><span class="eyebrow">FIELD GUIDE {index + 1:02d} / {len(TOPICS)}</span><h1>{escape(title)}</h1><p class="topic-lead">{escape(summary)}</p></header>
 <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><strong>On this page</strong><ol>{''.join(links)}</ol></nav>
 <article class="guide-content">{''.join(body)}<p class="guide-related"><strong>Related:</strong> {siblings}</p></article></div>
-<nav class="topic-pagination" aria-label="Adjacent topics"><a href="../{previous[0]}/" rel="prev"><small>Previous</small>{escape(previous[1])}</a><a href="../{following[0]}/" rel="next"><small>Next</small>{escape(following[1])} &#8594;</a></nav>''', '../../')
+<nav class="topic-pagination" aria-label="Adjacent topics"><a href="../{previous[0]}/" rel="prev"><small>Previous</small>{escape(previous[1])}</a><a href="../{following[0]}/" rel="next"><small>Next</small>{escape(following[1])} &#8594;</a></nav>''', '../../', f'topics/{slug}/', summary)
 
 
 def hub():
@@ -124,7 +126,7 @@ def hub():
  <article id="api"><h2>API &amp; streaming</h2><p><code>/health</code> checks readiness. <code>/enqueue</code> issues a ticket, and <code>/ws/&#123;job_id&#125;</code> streams it. Presence has its own <code>/ws/presence</code> socket.</p><a href="../topics/connect-a-backend/">Endpoint contracts ↗</a></article>
  <article id="hosted-models"><h2>Third-party models</h2><p>The router can use a bounded set of hosted chat routes. Auto can switch a busy route under load only if you opt in.</p><a href="../third-party-models/">Model usage &amp; privacy ↗</a></article>
 </section><section id="guides"><h2>All 25 technical guides</h2>{cards}</section>
-<section id="terms" class="hub-terms"><h2>Usage &amp; privacy</h2><p>OpenLens is experimental and supplied as-is. Use it lawfully, respect intellectual property and privacy rights, and follow the selected model and hosting provider’s terms. Abliteration changes refusal behavior; it does not guarantee accuracy or suitability. Verify consequential claims and obtain qualified advice when needed.</p><p>Chats, connection settings and acknowledgement are stored in your browser. The selected endpoint receives prompts and limited context; search providers and public sites may receive queries or page requests. The 30B worker sees inference inputs when selected. Network operators and providers may retain their own records. OpenLens has no persistent cross-chat memory or server-side chat database. The MIT code license does not license third-party model weights or remove non-waivable rights.</p><a href="../topics/privacy-and-storage/">Data boundaries ↗</a> · <a href="../topics/model-licenses/">License inventory ↗</a></section>''', '../')
+<section id="terms" class="hub-terms"><h2>Usage &amp; privacy</h2><p>OpenLens is experimental and supplied as-is. Use it lawfully, respect intellectual property and privacy rights, and follow the selected model and hosting provider’s terms. Abliteration changes refusal behavior; it does not guarantee accuracy or suitability. Verify consequential claims and obtain qualified advice when needed.</p><p>Chats, connection settings and acknowledgement are stored in your browser. The selected endpoint receives prompts and limited context; search providers and public sites may receive queries or page requests. The 30B worker sees inference inputs when selected. Network operators and providers may retain their own records. OpenLens has no persistent cross-chat memory or server-side chat database. The MIT code license does not license third-party model weights or remove non-waivable rights.</p><a href="../topics/privacy-and-storage/">Data boundaries ↗</a> · <a href="../topics/model-licenses/">License inventory ↗</a></section>''', '../', 'architecture/', 'Technical overview of OpenLens AI chat, web research, CPU and hosted models, Cloud GPU routing, streaming, and privacy.')
 
 
 def redirect(title, target):
