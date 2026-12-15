@@ -59,7 +59,7 @@
  function syncSidebar(){
   const mobile=mobileLayout.matches, expanded=mobile?mobileSidebar:!desktopSidebarCollapsed;
   workspace.classList.toggle('sidebar-open',mobile&&expanded);workspace.classList.toggle('sidebar-collapsed',!mobile&&!expanded);
-  sidebar.hidden=!mobile&&!expanded;sidebar.inert=!expanded;sidebarScrim.hidden=!(mobile&&expanded);
+  sidebar.hidden=false;sidebar.inert=!expanded;sidebarScrim.hidden=!(mobile&&expanded);
   $('.chat-main').inert=mobile&&expanded;
   const label=(mobile?(expanded?'Close':'Open'):(expanded?'Collapse':'Expand'))+' sidebar';
   sidebarToggle.setAttribute('aria-expanded',String(expanded));sidebarToggle.setAttribute('aria-label',label);sidebarToggle.title=label;
