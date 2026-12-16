@@ -38,7 +38,7 @@ TOPICS = [
 def shell(title, content, prefix, canonical_path, description):
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenLens</title><meta name="description" content="{escape(description)}">
+<title>{escape(title)} | OpenLens</title><meta name="description" content="{escape(description)}">
 <link rel="canonical" href="https://openlens.cv/{escape(canonical_path)}">
 <script>(()=>{{try{{const t=localStorage.getItem('openlens.theme');document.documentElement.dataset.theme=t==='light'?'light':'dark'}}catch{{document.documentElement.dataset.theme='dark'}}}})()</script>
 <link rel="icon" href="{prefix}favicon.svg"><link rel="stylesheet" href="{prefix}assets/css/style.css"><link rel="stylesheet" href="{prefix}assets/css/topics.css">
