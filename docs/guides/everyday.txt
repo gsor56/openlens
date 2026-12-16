@@ -3,7 +3,7 @@ Related: writing-prompts model-and-identity connection-errors
 ## Your first turn
 Open Chat, read the usage and privacy acknowledgement, and type a short question in the composer. Press Enter to send, or Shift+Enter to make a new line. Try “Explain why a tide changes over the day in three short paragraphs” before adding web retrieval or tools. Ask a follow-up in the same conversation; it travels with recent turns from that conversation, not with information from the rest of your sidebar. Use New conversation when you want to change topics or compare two answers against a clean starting point.
 
-The scratch space, local conversation list, and preferences are served by GitHub Pages. The page itself never runs a language model. It loads the shared `config.json`, locates the OpenLens Router FastAPI router, and submits a job to its single FIFO queue. Your model choice travels with that job. A browser tab is not allowed to choose a private GPU endpoint or see the operator's worker credentials.
+The scratch space, conversation list, and preferences run in your browser. The page does not run a language model. It reads the shared `config.json`, finds the OpenLens service, and submits a job to its queue. Your model choice travels with that job. The browser cannot choose a private GPU endpoint or see worker credentials.
 ## Choose what the server should do
 | Control | What it requests | Best first use |
 | 30B GPU | Prefer a registered Qwen3-30B-A3B session, or use the available fallback | Synthesis, comparison, lengthy explanation |
@@ -56,7 +56,7 @@ OpenLens packs the newest question first, then compact evidence and recent turns
 @@ conversation-history
 Related: privacy-and-storage export-and-delete model-limitations
 ## Sidebar history is not model memory
-GitHub Pages stores conversations in browser local storage under the `openlens.` prefix. Each has an identifier, title, creation timestamp and list of messages. The active identifier controls the sidebar selection. The OpenLens Router has no persistent chat database, retrieval profile or memory store that can combine separate conversations. Opening the history list does not send that list to the router, and starting a new conversation does not cause the model to recall the previous one. If facts should carry to a new chat, supply a short explicit summary yourself.
+OpenLens stores conversations in this browser under the `openlens.` prefix. Each has an identifier, title, creation timestamp, and messages. The active identifier controls the sidebar. The service has no persistent chat database or memory store that combines separate conversations. Opening history does not send it to the service, and a new conversation cannot recall the previous one. If facts should carry over, add a short summary yourself.
 
 Origin and browser profile determine which records are visible. Clean paths such as `/chat/` and the older bookmark redirect are the same site origin, so a route change alone does not clear local history. An unrelated domain, incognito window, different browser, or blocked storage gets a different or temporary view. Local storage is not encrypted at rest by OpenLens and is not an account or a backup service.
 ## How a submitted turn is assembled
@@ -120,7 +120,7 @@ The router supplies numbered excerpt blocks to generation. It filters fabricated
 Do not confuse public links suggested in a preview with pages actually read. The Research panel groups discovered targets separately from excerpts. A link can be followed, rejected by URL safety checks, already attempted, or omitted when the step budget ends. Titles may be shared by multiple pages; use the origin and exact path to distinguish them.
 ## Example source event
 ```json
-{"type":"sources","sources":[{"index":1,"title":"Architecture Hub","url":"https://gsor56.github.io/openlens/architecture/","read_mode":"article"}]}
+{"type":"sources","sources":[{"index":1,"title":"Architecture Hub","url":"https://openlens.cv/architecture/","read_mode":"article"}]}
 ```
 
 The source index is only scoped to the job that emitted it. The reader normalizes links and removes boilerplate where possible; it does not archive a complete page in your chat. If the text you need was in a discarded section, give its heading, ask for a narrow claim and re-read, or open the URL yourself. For a changing table, note the date of access and quote only the minimum excerpt needed for verification.

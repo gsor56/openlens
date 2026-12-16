@@ -2,6 +2,33 @@
 (() => {
  const root = new URL('../../', document.currentScript.src);
  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+ const loadingLines=[
+  'Did you know? OpenLens is free and MIT licensed.',
+  'Did you know? Your chat history stays in this browser.',
+  'Did you know? OpenLens can search the live web and show its sources.',
+  'Did you know? You can export or clear saved conversations at any time.',
+  'Did you know? OpenLens brings notes, research, and developer tools together.',
+  'Did you know? You can choose a model from the chat settings.',
+  'Did you know? Research can open sources for a closer read.',
+  'Did you know? OpenLens supports both light and dark themes.',
+  'Did you know? OpenLens focuses on one flagship open-weight model at a time.',
+  'Did you know? You can connect a compatible model endpoint in Settings.',
+  'Did you know? The cloud workspace can run commands in a sandbox.',
+  'Did you know? You can keep your work local by exporting a conversation.'
+ ];
+ const loading=document.createElement('div');loading.className='page-loading';loading.setAttribute('role','status');loading.setAttribute('aria-live','polite');loading.innerHTML='<span class="page-loading-mark" aria-hidden="true">◉</span><span class="page-loading-copy"></span>';
+ document.body.append(loading);document.querySelector('#ol-preloader')?.remove();
+ function showLoading(){let line;try{line=sessionStorage.getItem('openlens.loading-line')||'';}catch{};const choices=loadingLines.filter(item=>item!==line);const next=choices[Math.floor(Math.random()*choices.length)];loading.querySelector('.page-loading-copy').textContent=next;try{sessionStorage.setItem('openlens.loading-line',next);}catch{};loading.classList.add('is-visible');}
+ function hideLoading(){loading.classList.remove('is-visible');}
+ showLoading();document.title='OpenLens';document.documentElement.classList.add('openlens-ready');
+ document.querySelectorAll('.topic-breadcrumb,.topic-pagination').forEach(element=>element.remove());
+ document.querySelector('.hero-support')?.remove();
+ const homePrompt=document.querySelector('#home-prompt');if(homePrompt){homePrompt.placeholder='What would you like to work on?';homePrompt.setAttribute('aria-label','Your question');}
+ const loadingStarted=performance.now();
+ function finishInitialLoad(){setTimeout(hideLoading,Math.max(0,420-(performance.now()-loadingStarted)));}
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',finishInitialLoad,{once:true});else finishInitialLoad();
+ document.addEventListener('click',event=>{const link=event.target.closest('a[href]');if(!link||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||link.target&&link.target!=='_self'||link.hasAttribute('download'))return;const target=new URL(link.href,location.href);if(target.origin!==location.origin||target.pathname===location.pathname&&target.search===location.search)return;event.preventDefault();showLoading();setTimeout(()=>location.assign(target.href),360);},true);
+ document.addEventListener('submit',event=>{if(event.target.id==='home-composer')showLoading();},true);
  window.OpenLensDisplayLabel=value=>String(value||'').replace(/Queued on Kaggle/g,'Queued for Cloud GPU').replace(/Kaggle/g,'Cloud GPU').replace(/Altare(?:\.gg)?/g,'OpenLens Router').replace(/InstaBox/g,'OpenLens Cloud VM').replace(/Daytona/g,'Cloud Sandbox').replace(/Cloudflare/g,'secure edge tunnel');
  const theme = document.querySelector('#motion-toggle');
  const themeColor = document.querySelector('meta[name="theme-color"]');

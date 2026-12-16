@@ -14,7 +14,7 @@ The route and the delivery channel are separate decisions. In OpenLens, the same
 Treat published capacity separately from measured performance. For example, two T4 devices supply a deployment target and the router's 4 GB budget is a host limit; neither proves a browser latency target. A comparison should quote a benchmark with hardware, model artifact, output length and warmed state rather than repurposing a launch estimate.
 ## Structured comparison input
 ```json
-{"question":"Which route fits recurring short edits?","required":["works when Kaggle quota is exhausted"],"criteria":[{"metric":"first answer token","measure":"warm median"},{"metric":"exact names preserved","measure":"manual rubric"}],"unknowns":"Do not fill missing measurements"}
+{"question":"Which route fits recurring short edits?","required":["works when remote GPU capacity is unavailable"],"criteria":[{"metric":"first answer token","measure":"warm median"},{"metric":"exact names preserved","measure":"manual rubric"}],"unknowns":"Do not fill missing measurements"}
 ```
 
 Use Research to collect comparable specs or linked primary sources. Ask for the same units and time window and to flag when different sources describe different models. A verified offline Python run can calculate a score from small disclosed inputs, but cannot determine whether a weight reflects a valid preference or whether the figures are representative. Keep normalized scores traceable to their source values.
@@ -24,22 +24,22 @@ When evidence is incomplete, return a conditional result: “Use Fast while no w
 Keep a fixed set of prompts, reset or match conversation context, use the same streaming client and gather enough repeats for a median and tail. Separate cold starts from warm prompts; warm-up, cache state, search time and queue occupancy all vary. Shorter benchmark generations prevent the single queue from dominating the experiment. Prefer one well-bounded pilot with a clearly stated limitation to a claim about every future workload.
 
 @@ model-and-identity
-Related: getting-started model-limitations uncensored-models
+Related: getting-started model-limitations low-friction-ai
 ## The application is not the model
-OpenLens is the chat and Research workspace maintained under gsor56. It prepares context, controls tools, shows source links, and streams display updates. Qwen is the model family that produces tokens. Abliterated derivatives and their GGUF quantizations have their own upstream model and publisher identifiers. A description such as “OpenLens made me” conflates the app maintainer with model training and packaging. Treat the serving-model metadata, not a guessed conversational answer, as the route identifier.
+OpenLens is an MIT-licensed agentic developer workspace for knowledge, sandboxed cloud tasks, web-grounded research, and modular mini-tools. It prepares context, controls tools, shows source links, and streams display updates. OpenLens focuses on one flagship open-weight model at a time, aiming to run the strongest open-source model available and upgrade as the frontier moves. The current grant target is the official Qwen/Qwen4-35B-A3B checkpoint; existing production routes remain available until a verified rollout. Treat serving metadata, not a guessed conversational answer, as the route identifier.
 
 When asked an identity question, the normal path avoids live web search. The router supplies a stable first system message identifying OpenLens and the engine for that job. A clean greeting does not receive a dummy “context” turn. If a provider is supplied by the user, its own model and message handling may differ; the local shared router's metadata cannot prove what an unrelated provider loaded.
 ## What the model selector controls
 | Choice or field | Meaning | Operational effect |
-| `model: gpu` | User prefers Qwen3-30B-A3B Abliterated | Use it if a verified Cloud GPU worker is registered; fallback otherwise |
-| `model: fast` | User explicitly wants Qwen3-1.7B Abliterated | Stay on the OpenLens Router CPU route, independent of GPU presence |
+| `model: gpu` | User prefers the configured open-weight GPU route | Use it if a verified Cloud GPU worker is registered; fallback otherwise |
+| `model: fast` | User explicitly wants the configured Fast CPU route | Stay on the OpenLens Router CPU route, independent of GPU presence |
 | `model_id` in a route event | Route selected for this job | May be `gpu`, `fast`, or an operator's `upstream` |
 | `/health` model | Currently reported default route | Can change while a different job is already queued |
 
 Selecting Fast does not replace the GPU globally or unload weights. The same single router queue selects an engine per job, and pending work does not move to 30B just because the next user opens the Live page. If the registered worker disappears before the answer starts, the router can retry through Fast; partial answers are not continued by a second model as if they were one generation.
 ## Inspect an actual route event
 ```json
-{"type":"status","phase":"model_route","model_id":"fast","model":"Huihui-Qwen3-1.7B-abliterated-v2","gpu_state":"waking","fallback":true,"message":"Using Huihui-Qwen3-1.7B-abliterated-v2 while the Kaggle GPU is unavailable."}
+{"type":"status","phase":"model_route","model_id":"fast","model":"openlens-fast","gpu_state":"waking","fallback":true,"message":"Using the Fast CPU fallback while the GPU is unavailable."}
 ```
 
 This is an example event, not a statement of current service status. Model names in logs or APIs describe serving configuration, not the legality, quality, or conditions of the original training data. For the exact distributed GGUF, check its repository, revision and quantization. The 30B A3B suffix refers to a mixture-of-experts architecture; model file size and active computation are not the same thing.
@@ -108,7 +108,7 @@ Related: model-and-identity self-hosting privacy-and-storage
 ## Inventory the software and model artifacts separately
 The repository's MIT license covers OpenLens code. It does not transfer that license to llama.cpp binaries, secure edge tunnel tooling, browser dependencies, the model weights, or data obtained during Research. Keep a record of each package, revision, provenance and applicable terms when redistributing a build. A private dataset is an access-control setting, not a permission to redistribute material outside the license or provider rules.
 
-The GPU worker pins a specific `Q4_K_M` GGUF from the mradermacher repository. Its model card declares Apache 2.0 and names the abliterated upstream. The dataset helper verifies a known artifact's byte count and SHA-256 and labels the dataset with the declared license. Review the pinned and upstream license notices separately, including any changes introduced by fine-tuning or quantization. The CPU fallback uses its own Huihui Qwen3 1.7B artifact and revision; do not infer its provenance from the GPU card.
+The grant target is the official Qwen/Qwen4-35B-A3B checkpoint at a pinned revision, with Apache-2.0 licensing reported in its public repository. The current production CPU and GPU routes are separate deployment choices and remain available during grant preparation. Review each active runtime's pinned source and terms independently; do not infer which model served a turn without route telemetry.
 ## Track the boundaries that matter
 | Asset | Primary record | Do not assume |
 | OpenLens application | Repository LICENSE and commit | That every third-party program inherits MIT |
@@ -120,7 +120,7 @@ The GPU worker pins a specific `Q4_K_M` GGUF from the mradermacher repository. I
 Pinning gives reproducibility, not a warranty. A trusted SHA-256 check identifies exact bytes; it does not validate a derivative's safety, factual accuracy, or legal suitability. Check provider terms before continuing an automated or persistent workload, and treat quotas and terms as separate deployment constraints.
 ## Example deployment inventory entry
 ```json
-{"kind":"gguf","repository":"mradermacher/Qwen3-30B-A3B-abliterated-GGUF","revision":"5eed9fdfc8dd2a614fa0f344befbb68d9e049978","artifact":"Qwen3-30B-A3B-abliterated.Q4_K_M.gguf","declared_license":"apache-2.0","visibility":"private"}
+{"kind":"safetensors","repository":"Qwen/Qwen4-35B-A3B","revision":"c93e56b88723044caa5fb44d752795e41f7a0cc8","declared_license":"apache-2.0","visibility":"public"}
 ```
 
 Write the inventory without embedding credentials, private prompt data, or an unrestricted link to a private dataset. In operation, the Cloud GPU mount is opened read-only and is selected by filename, size and GGUF header to avoid hashing gigabytes on every boot. Hash verification is done when preparing the dataset and on a fallback download. Store the verified dataset version in operator notes so replacement of the underlying bytes is a controlled change.
