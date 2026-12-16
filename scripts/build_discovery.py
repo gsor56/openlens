@@ -9,9 +9,9 @@ from build_topics import TOPICS
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://openlens.cv/"
 PAGES = [
-    ("", "OpenLens AI workspace", "Open-source AI chat and web research workspace."),
-    ("chat/", "AI chat and web research", "Chat with selectable local and hosted models, web search, research, and streamed answers."),
-    ("architecture/", "How OpenLens works", "Architecture, self-hosting, inference routing, privacy, APIs, and technical guides."),
+    ("", "OpenLens developer workspace", "MIT-licensed, free and ad-free workspace for notes, sandboxed cloud tasks, web research, and developer tools."),
+    ("chat/", "OpenLens workspace", "Write, research, use cloud tools, and chat in one place."),
+    ("architecture/", "How OpenLens works", "One flagship open-weight model, workspace tools, GPU turn scheduling, and privacy."),
     ("live/", "Live activity", "Current OpenLens sessions, model throughput, response latency, and GPU status."),
     ("status/", "Server status", "Live API health checks and recorded service availability."),
     ("third-party-models/", "Hosted AI models and privacy", "Hosted model routing, provider data handling, and privacy information."),
@@ -36,16 +36,17 @@ def artifacts():
     ) + "\n"
     llms = """# OpenLens
 
-> OpenLens is an open-source AI workspace for chat, web research, model routing, and self-hosting. Conversations stay in the browser; the service does not provide persistent cross-chat memory.
+> OpenLens is a free, ad-free, MIT-licensed workspace for notes, web research, sandboxed cloud tasks, and modular developer tools. It focuses on one flagship open-weight model at a time. The current grant target is the official Apache-2.0 Qwen/Qwen4-35B-A3B checkpoint; Qwen4 inference is not live. Conversations stay in the browser; the service does not provide persistent cross-chat memory.
 
 ## Product
 - [Home](https://openlens.cv/): Product overview and entry points.
-- [Chat](https://openlens.cv/chat/): AI chat, web search, research, model selection, and streamed replies.
+- [Chat](https://openlens.cv/chat/): Agentic developer workspace, web search, research, and streamed replies.
 - [Live activity](https://openlens.cv/live/): Active session estimates, response-speed summaries, and GPU state.
 - [Server status](https://openlens.cv/status/): Live health checks and recorded availability.
 
 ## Documentation
-- [Architecture Hub](https://openlens.cv/architecture/): System design, inference routing, privacy, self-hosting, and API overview.
+- [Architecture Hub](https://openlens.cv/architecture/): Product architecture, one flagship model, tool scheduling, and privacy.
+- [Public Gradio showcase](https://huggingface.co/spaces/urINSANX/openlens): Feasibility estimates, architecture, and roadmap. It does not claim to serve Qwen4.
 - [Hosted model usage and privacy](https://openlens.cv/third-party-models/): Third-party model routing and data handling.
 - [Technical guides](https://openlens.cv/sitemap.txt): Human-readable index of all public guides.
 - [XML sitemap](https://openlens.cv/sitemap.xml): Canonical public pages for search crawlers.
@@ -63,7 +64,7 @@ Contact: https://github.com/gsor56/openlens/issues
 
 /* SITE */
 Standards: HTML5, CSS, JavaScript
-Hosting: GitHub Pages
+Hosting: Static web client
 Sitemap: https://openlens.cv/sitemap.xml
 Human-readable sitemap: https://openlens.cv/sitemap.txt
 LLM guidance: https://openlens.cv/llms.txt

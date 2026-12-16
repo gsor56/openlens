@@ -1,15 +1,15 @@
 OpenLens site map
 ==================
 
-OpenLens AI workspace
+OpenLens developer workspace
   https://openlens.cv/
-  Open-source AI chat and web research workspace.
-AI chat and web research
+  MIT-licensed, free and ad-free workspace for notes, sandboxed cloud tasks, web research, and developer tools.
+OpenLens workspace
   https://openlens.cv/chat/
-  Chat with selectable local and hosted models, web search, research, and streamed answers.
+  Write, research, use cloud tools, and chat in one place.
 How OpenLens works
   https://openlens.cv/architecture/
-  Architecture, self-hosting, inference routing, privacy, APIs, and technical guides.
+  One flagship open-weight model, workspace tools, GPU turn scheduling, and privacy.
 Live activity
   https://openlens.cv/live/
   Current OpenLens sessions, model throughput, response latency, and GPU status.
@@ -54,7 +54,7 @@ Comparing options
   State your criteria and examine the tradeoffs.
 Model and identity
   https://openlens.cv/topics/model-and-identity/
-  The distinction between the OpenLens app and its underlying model.
+  OpenLens identity, model routes, and the one-flagship strategy.
 Model limitations
   https://openlens.cv/topics/model-limitations/
   Small-model errors, repetition, and unreliable answers.
@@ -64,9 +64,9 @@ Recognizing hallucinations
 Model licenses
   https://openlens.cv/topics/model-licenses/
   Separate terms for application code, weights, and dependencies.
-Uncensored models
-  https://openlens.cv/topics/uncensored-models/
-  Modified refusal behavior and responsible, lawful use.
+Low-friction AI
+  https://openlens.cv/topics/low-friction-ai/
+  Direct developer help with lightweight baseline safety controls.
 Privacy and storage
   https://openlens.cv/topics/privacy-and-storage/
   What stays in the browser and what leaves it.

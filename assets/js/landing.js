@@ -26,7 +26,7 @@
  new MutationObserver(screenshotTheme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});screenshotTheme();
  let demoTimer=null;
  document.querySelector('.demo-search').addEventListener('click',()=>{clearInterval(demoTimer);const nodes=[...document.querySelectorAll('.demo-node')];let step=0;nodes.forEach((node,index)=>node.classList.toggle('active',index===0));demoTimer=setInterval(()=>{step++;nodes.forEach((node,index)=>node.classList.toggle('active',index<=step));if(step===2)clearInterval(demoTimer);},reduced.matches?0:650);});
- const details={gpu:'A larger model, when cloud capacity is available.',fast:'A compact fallback, ready when the GPU is sleeping.',hosted:'Choose a hosted model for the task at hand.'};
+ const details={gpu:'One open-weight flagship at a time, upgraded as the frontier moves.',fast:'A compact fallback, ready when the GPU is sleeping.',hosted:'Optional existing routes remain available while the flagship is prepared.'};
  document.querySelectorAll('[data-tier]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('[data-tier]').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));document.querySelector('#tier-detail').textContent=details[button.dataset.tier];}));
  window.OpenLensPresence?.onUpdate(({data,connected})=>{
   const gpu=data?.gpu;

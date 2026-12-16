@@ -69,7 +69,7 @@
     "slug": "model-and-identity",
     "title": "Model and identity",
     "group": "Models",
-    "summary": "The distinction between the OpenLens app and its underlying model."
+    "summary": "OpenLens identity, model routes, and the one-flagship strategy."
   },
   {
     "slug": "model-limitations",
@@ -90,10 +90,10 @@
     "summary": "Separate terms for application code, weights, and dependencies."
   },
   {
-    "slug": "uncensored-models",
-    "title": "Uncensored models",
+    "slug": "low-friction-ai",
+    "title": "Low-friction AI",
     "group": "Models",
-    "summary": "Modified refusal behavior and responsible, lawful use."
+    "summary": "Direct developer help with lightweight baseline safety controls."
   },
   {
     "slug": "privacy-and-storage",

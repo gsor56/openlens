@@ -1,5 +1,21 @@
 # OpenLens build status
 
+## Human-tone copy refresh - 2026-12-16
+
+Refreshed the homepage, Chat, Architecture Hub, Live page, public README, and all 25 generated topic pages for concise, direct copy. Architecture text distinguishes planned grant-runtime controls from current production behavior and links to the public Gradio showcase. The existing hero, preloader, theme, routes, and runtime controls were preserved.
+
+Playwright checked all 30 public routes at 1440px and 390px: each returned HTTP 200 and none overflowed horizontally. Desktop and mobile captures for Home, Chat, Architecture, and Live are in `artifacts/copy-refresh-*`. The homepage and Chat appearance were visually reviewed. Browser console errors remain from the unavailable API health checks and a missing remote avatar; these are outside the copy changes. The Python-based link/topic checks could not be rerun because Python is not available in this environment; prior topic and link checks are recorded above. No deployment was performed.
+
+## Hugging Face Community GPU Grant package - 2026-12-16
+
+Updated the grant package to target the official Apache-2.0 `Qwen/Qwen4-35B-A3B` checkpoint at pinned revision `c93e56b88723044caa5fb44d752795e41f7a0cc8`. The public product and grant copy describe OpenLens as an MIT-licensed agentic developer workspace, with one flagship open-weight model at a time and a high-autonomy, low-friction developer environment with lightweight baseline guardrails. No unmoderated-endpoint claim is used.
+
+The account plan reflects no PRO and no paid Docker Spaces; the developer reports an account age over 30 days and eligibility for free Gradio/ZeroGPU, which is not independently verified. A ready-to-upload, weight-free public Gradio showcase is at `del/hf-space/gradio-app/` (`app.py`, pinned `requirements.txt`, and `sdk: gradio` Space README). It embeds the live OpenLens workspace, attributes existing production telemetry, and labels official-checkpoint benchmarks unmeasured. The grant asks Hugging Face to provision dedicated hardware for that public Space: primary L40S 48 GB, alternatives A100 80 GB or RTX PRO 6000 Blackwell 96 GB. It explicitly requests provider-side sleep after 20 idle minutes (15–30 minute target), a hard grant quota, one global generation slot, and strict per-user limits.
+
+The public checkpoint metadata lists 33 safetensors shards totaling 113,646,722,552 bytes (about 113.65 GB), greater than each proposed GPU's VRAM. Quantization/offload fit, quality, performance, and 16K–1M context behavior remain unmeasured; the positional maximum is not a usable-context claim. Earlier memory evidence for a different artifact remains identified as historical and is not attributed to Qwen4. Existing production routes/models are unchanged pending grant hardware and verified inference.
+
+Added a configurable, lightweight safety/rate-control module and documented its limits; the inference adapter remains disabled for the official checkpoint until a compatible handler is implemented. Local unit tests (8) and Python compilation passed, as did topic/discovery checks, 31-route/978-link validation, and `git diff --check`. The Gradio package was syntax/package checked but not launched because Gradio is not installed locally; no Gradio dependency was installed. No model weights were downloaded, no credentials read, no Space uploaded, no grant submitted, and no paid hardware activated. See `del/hf-space/GRANT-READINESS.md` and `del/hf-space/FINAL-CHECKLIST.md` for remaining gates.
+
 ## Dark default and deployment pass - 2026-12-15
 
 Dark mode is now the default across the homepage, Chat, Live, Architecture, and generated topic pages. A saved light preference still selects light mode. In the existing Chrome session, Playwright checked a clean preference on the local del checkout: homepage and Chat both resolved to data-theme=dark; the Chat body computed to rgb(23, 23, 23) and its sidebar to rgb(27, 29, 26). The browser theme-color follows the saved mode (#171717 dark, #FCFCFC light). Screenshot: local-ops/dark-default-home.png.
