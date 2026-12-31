@@ -209,3 +209,5 @@
 @media(max-width:1000px){.task-workspace-open .workspace .sidebar{display:flex}}
 @media(max-width:1000px){.task-workspace-open .workspace{margin-right:0}.vm-drawer{inset:20dvh 10px 10px;width:auto;max-height:80dvh;border-radius:22px;padding:18px}.vm-viewport{max-height:42dvh}.vm-heading{margin-bottom:14px}}
 @media(prefers-reduced-motion:no-preference){.vm-drawer{animation:task-enter .22s ease-out}@keyframes task-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}}
+
+.setup-capabilities{margin:7px 0 0;padding:10px 11px;border:1px solid color-mix(in srgb,var(--accent) 20%,var(--border));border-radius:10px;background:color-mix(in srgb,var(--surface) 88%,var(--accent-soft));font-size:11px;color:var(--muted)}.setup-capabilities strong{display:block;color:var(--text);font-size:12px;margin-bottom:5px}.setup-capabilities ul{margin:0 0 6px;padding-left:17px;line-height:1.55}.setup-capabilities small{display:block;line-height:1.4}.header-live,#save-chat,#header-settings,.header-tools a[aria-label="Back to OpenLens home"],#gpu-toggle,.sidebar-actions{display:none!important}

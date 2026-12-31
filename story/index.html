@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06120e">
+  <meta name="description" content="OpenLens: one focused workspace for questions, research, notes, code, and cloud work.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <title>OpenLens — Work in focus</title>
+  <link rel="stylesheet" href="./world.css?v=presentation4">
+  <script src="./vendor/gsap.min.js" defer></script>
+  <script src="./vendor/ScrollTrigger.min.js" defer></script>
+  <script src="./vendor/lenis.min.js" defer></script>
+  <script src="../assets/js/site.js" defer></script>
+  <script src="./film.js?v=presentation1" defer></script>
+</head>
+<body class="story-world">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="story-nav nav">
+    <a class="story-brand" href="./"><span aria-hidden="true">◉</span> OpenLens</a>
+    <nav aria-label="Main">
+      <a href="../chat/">Open Chat →</a>
+    </nav>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+  </header>
+  <main id="main">
+    <section id="page1" class="story-page story-hero" aria-labelledby="hero-title">
+      <video class="hero-video" muted playsinline preload="none" poster="./media/hero-poster.webp" src="./media/hero.mp4" aria-hidden="true"></video>
+      <img class="hero-scrub-image" src="./media/hero-frames/frame_001.webp" alt="" aria-hidden="true" fetchpriority="high">
+      <div class="hero-wash" aria-hidden="true"></div>
+      <div class="hero-copy">
+        <h1 id="hero-title">Ask anything.<br>Build anything.</h1>
+        <p class="hero-subtitle">One workspace for chat, research, code &amp; notes.</p>
+        <a class="story-button" href="../chat/">Start Chatting <span aria-hidden="true">↗</span></a>
+      </div>
+      <a class="scroll-note" href="#page2">Scroll to enter <span aria-hidden="true">↓</span></a>
+    </section>
+    <section id="page2" class="story-page text-page" aria-labelledby="manifesto-one">
+      <div class="text-page-inner"><h1 id="manifesto-one" class="scrub-copy" data-scrub-text>One workspace. Every signal in view.</h1></div>
+    </section>
+    <section id="page3" class="presentation-section" data-presentation="chat" aria-labelledby="chat-stage-title">
+      <div class="presentation-stage">
+        <header class="presentation-heading"><div><h2 id="chat-stage-title">A question turns into a clear answer.</h2></div></header>
+        <div class="chat-window showcase-window" aria-label="OpenLens chat presentation">
+          <div class="window-bar"><span class="window-brand"><i aria-hidden="true"></i> OpenLens</span><span class="window-status"><i aria-hidden="true"></i> Workspace ready</span></div>
+          <div class="chat-layout">
+            <aside class="chat-rail" aria-hidden="true"><span class="rail-mark">O</span><span class="rail-icon is-active">&#9673;</span><span class="rail-icon">&#9638;</span><span class="rail-icon">&#123;</span></aside>
+            <div class="conversation">
+              <div class="conversation-top"><span>New conversation</span><span aria-hidden="true">&#8943;</span></div>
+              <div class="message-stream">
+                <div class="user-message"><span class="message-label">YOU</span><p class="typed-query" data-type-text>How do Web Workers keep the interface responsive? Show a small example.</p></div>
+                <div class="search-state" data-search-state><span class="search-spinner" aria-hidden="true"></span><span>Searching live sources...</span></div>
+                <div class="source-chips" data-source-chips aria-label="Sources"><a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API" target="_blank" rel="noopener noreferrer">MDN <span>Web Workers</span> &#8599;</a><a href="https://web.dev/articles/off-main-thread" target="_blank" rel="noopener noreferrer">web.dev <span>Off main thread</span> &#8599;</a></div>
+                <article class="answer-message" data-answer><div class="answer-heading"><span class="answer-mark">&#9673;</span><strong>OpenLens</strong><span>just now</span></div><p data-answer-copy>Web Workers move CPU-heavy work off the main thread, so scrolling, typing, and painting can continue while the task runs.</p><pre class="code-sample" data-answer-code><code><span class="code-keyword">const</span> worker = <span class="code-keyword">new</span> Worker(<span class="code-string">'./worker.js'</span>);
+worker.<span class="code-method">postMessage</span>(payload);</code><span class="code-language">JS</span></pre></article>
+              </div>
+              <div class="composer-demo"><span>Ask a follow-up...</span><button type="button" tabindex="-1" aria-hidden="true">&#8593;</button></div>
+            </div>
+          </div>
+          <div class="beam-line" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+    <section id="page4" class="story-page text-page text-page-alt" aria-labelledby="manifesto-two">
+      <div class="text-page-inner"><h1 id="manifesto-two" class="scrub-copy" data-scrub-text>Notes, code, databases &amp; cloud VM. One AI workspace.</h1></div>
+    </section>
+    <section id="page5" class="presentation-section workspace-section" data-presentation="workspace" aria-labelledby="workspace-stage-title">
+      <div class="presentation-stage">
+        <header class="presentation-heading"><div><h2 id="workspace-stage-title">One thread. Three ways to work.</h2></div></header>
+        <div class="workspace-display">
+          <div class="story-cir" aria-hidden="true"><span></span></div>
+          <div class="workspace-chat showcase-window" aria-hidden="true"><div class="window-bar"><span class="window-brand"><i aria-hidden="true"></i> OpenLens</span><span class="window-status">Workspace</span></div><div class="mini-chat"><span class="message-label">YOU</span><p>Turn this idea into a plan, a working change, and a test.</p><span class="mini-reply"><i aria-hidden="true">&#9673;</i> Understood. I'll keep the work connected.</span></div><div class="mini-composer">Ask a follow-up... <span>&#8593;</span></div></div>
+          <div class="workspace-cards" aria-label="Workspace tools">
+            <article class="workspace-card notes-card" data-workspace-card><header><span class="tool-mark notes-mark">N</span><div><h3>Notes</h3><span>Plan / sprint-08</span></div><button type="button" tabindex="-1" aria-hidden="true">&#8943;</button></header><div class="note-content"><p><i></i> Confirm the migration path</p><p><i></i> Add a rollback note</p><p><i></i> Run the smoke test</p></div></article>
+            <article class="workspace-card code-card" data-workspace-card><header><span class="tool-mark code-mark">&#123;&#125;</span><div><h3>Code</h3><span>src / search.ts</span></div><span class="diff-count">+2 -1</span></header><div class="diff-content"><div class="diff-line muted-line"><span>14</span><code>const results = await search(query);</code></div><div class="diff-line removed-line"><span>-</span><code>return results.slice(0, 3);</code></div><div class="diff-line added-line"><span>+</span><code>return rank(results).slice(0, 5);</code></div><div class="diff-line muted-line"><span>15</span><code>return results;</code></div></div><footer><span>Live diff</span><span class="diff-ready"><i></i> Ready to review</span></footer></article>
+            <article class="workspace-card vm-card" data-workspace-card><header><span class="tool-mark vm-mark">&#9000;</span><div><h3>Cloud VM</h3><span>Sandbox / project</span></div><span class="vm-state"><i></i> Ready</span></header><div class="terminal-content"><div><span class="terminal-prompt">$</span> node --version</div><strong>v24.15.0</strong><p>Sample terminal output</p></div><footer><span>Isolated workspace</span><span>node</span></footer></article>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="page6" class="story-page finale" aria-labelledby="finale-title">
+      <div class="finale-inner"><h2 id="finale-title">Ask anything.<br>Build anything.</h2><form class="prompt-bar" data-story-prompt><label class="sr-only" for="story-prompt">Start a prompt</label><input id="story-prompt" name="prompt" type="text" maxlength="4000" autocomplete="off" placeholder="What are you working on?" required><button type="submit" aria-label="Open chat with prompt">↗</button></form></div>
+      <footer class="footer wrap landing-footer story-footer">
+        <div class="footer-about"><a class="brand" href="../"><span class="footer-mark" aria-hidden="true">◉</span> OpenLens</a><p>A small AI workspace.<br>Ask, explore, and check the sources.</p></div>
+        <nav class="footer-column" aria-label="Product"><h2>Product</h2><a href="../chat/">Start a chat</a><button type="button" class="menu-link" data-open-menu>Topics</button><a href="../architecture/">How it works</a><a href="../architecture/#setup">Self-hosting</a><a href="../architecture/#api">API</a></nav>
+        <nav class="footer-column" aria-label="Project"><h2>Project</h2><a href="../live/">Live activity</a><a href="../status/">Server status</a><a href="../architecture/#terms">Usage &amp; privacy</a><a href="../topics/accessibility/">Accessibility</a><a href="https://github.com/gsor56/openlens/blob/main/LICENSE">License</a><a href="https://github.com/gsor56/openlens/issues">Feedback</a><a href="https://github.com/gsor56/openlens">Source on GitHub</a></nav>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

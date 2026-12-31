@@ -7,6 +7,9 @@ OpenLens developer workspace
 OpenLens workspace
   https://openlens.cv/chat/
   Write, research, use cloud tools, and chat in one place.
+OpenLens story
+  https://openlens.cv/story/
+  A chatbot-first product story for Chat, Notes, Code, research, and workspace tools.
 How OpenLens works
   https://openlens.cv/architecture/
   One flagship open-weight model, workspace tools, GPU turn scheduling, and privacy.

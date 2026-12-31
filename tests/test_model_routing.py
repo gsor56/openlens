@@ -18,7 +18,7 @@ from backend.model_catalog import CATALOG, DEFAULT_MODEL
 from backend.presence import Presence, PresenceFrame, STALE_SEC
 from kaggle_gpu import kernel, upload_model_dataset
 
-SECRET = "fake-worker-secret-not-used-in-production"
+SECRET = "test-only-" * 6
 TUNNEL = "https://fixture-kaggle.trycloudflare.com"
 ORIGIN = "https://gsor56.github.io"
 CONFIG = gpu.KaggleConfig(SECRET, "fixture-token", "owner/openlens-gpu", "owner/qwen3-30b-a3b-gguf", "https://router.example", default_model=gpu.QWEN3)

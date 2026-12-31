@@ -12,7 +12,7 @@ from backend import inference, nvidia, server
 
 CHAT = "nvidia/nemotron-3.5-bolt-e4b"
 EMBED = "nvidia/nemotron-3.5-embed-1b"
-KEY = "nvapi-fixture-not-a-real-secret"
+KEY = "nvapi-" + "test-only-" * 4
 
 
 class NvidiaRoutes(unittest.TestCase):

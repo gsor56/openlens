@@ -1,0 +1,217 @@
+# OpenLens Technical Audit
+
+Audit date: 2026-12-15
+Scope: source, public configuration, documentation, tests, Git history, and safe live HTTP/Playwright reads. No project source was changed. No GPU job, paid inference, deployment, service restart, weight download, or credential read was performed.
+
+## A. OpenLens in one paragraph
+
+OpenLens is a public, browser-based AI workspace with a static HTML/CSS/JavaScript frontend on GitHub Pages and a separately hosted FastAPI router. It supports chat with a small self-hosted CPU model, a catalog of hosted model APIs, bounded web research, route/timing telemetry, and an optional owner-controlled persistent InstaBox VM. A private Kaggle worker can serve one of two larger Qwen GGUFs on two Tesla T4s, when the provider queue permits. Chat history is browser-local, but submitted prompts/context leave the browser and may reach OpenLens infrastructure, search/page services, NVIDIA inference, the image demo, Kaggle, or InstaBox depending on the feature and route. OpenLens is an integration/serving application today, not an original foundation-model lab.
+
+Quick lag finding: one public Playwright load of /chat/ took about 1.44 s; API health was ready with zero active jobs and zero queued jobs. This is not evidence that the router was overloaded. The live stats snapshot showed Fast at 7.82 tok/s average and 3.10 s median TTFT over 17 retained completions. The GPU was still QUEUED_ON_KAGGLE for about 522 minutes, manual_stop_hold=true, automatic_wake=false, and had no registered inference route. A selected GPU preference can therefore fall back to the slower Fast CPU route. The page also loads a roughly 1 MB looping video; its decode could contribute to laptop stutter, but this audit did not profile rendering and cannot claim that as the root cause.
+
+The site is client-facing by design: its public config points browsers to https://api.openlens.cv. CORS allows the site but is not authentication. OPENLENS_API_SECRET is optional, and there is no user login. This is an intentional public API architecture, not a private backend.
+
+## B. Features verified in source code
+
+- Chat: searchable 38-row model catalog, browser-local conversations/settings, streaming, Markdown/code display, stop, edit/resend, regenerate, export/delete, and telemetry. No OpenLens registration/account; there is a first-use consent step.
+- Search/Research: bounded search and public-page reads; up to three model-selected research actions; inspectable sources and Take over/steer controls. Optional Chromium is serialized and documented as disabled for public Research. Citations do not prove claims are supported.
+- Routing: model choice is a preference. A GPU route is used only for an exact matching registered worker. Otherwise the job can fall back to Fast/configured upstream. The actual route is reported. Opt-in Auto can reroute under load and is off by default.
+- Live: short-lived estimate of visible, interacted, non-WebDriver tabs, not unique people or authentication; GPU state and rolling speed/TTFT summaries are exposed.
+- VM task mode: explicit VM request invokes an owner-key-protected persistent InstaBox Linux desktop/bash tool. It has root inside the provider sandbox; it is not an unauthenticated personal-computer mode. docs/STATUS.md records a real create/exec/screenshot/pause verification on 2026-12-14. This audit did not query the protected live VM.
+- Image generation: one implemented route, FLUX.2 Klein 4B via the maker's public Hugging Face Space. The router validates returned image bytes and limits size; one attempt per 30 seconds and 20 per rolling day. Only the latest image description is sent. FLUX 3 is unavailable.
+- Video generation: not implemented. A video detector catalog row is unverified; video input is not enabled for the listed text-only Omni/Super VL routes.
+- End-user price: currently no OpenLens charge or subscription. This does not make the operator's compute/API quotas free or guarantee availability.
+- Differentiators: selectable local/hosted routes, actual-route telemetry, steerable web research, browser-local chat history, and an owner-controlled cloud task desktop.
+
+Sources: README.md:20-46, 48-55, 82-84; chat/index.html:33-39; assets/js/chat.js:216, 378, 512, 581, 668; docs/BACKEND.md:30-52; backend/research.py:49-87; backend/images.py:15-23; backend/vm/routes.py:20-63; backend/vm/agent.py.
+
+## C. Exact model inventory
+
+The live picker has 38 rows: three OpenLens-serving route choices plus 35 third-party catalog entries. Rows marked selectable do not necessarily represent usable general chat models. At audit time Fast was ready; neither GPU had a registered route. The NVIDIA catalog is dated 2026-12-11, and its statuses are not a fresh full live probe of every entry.
+
+OpenLens-serving choices (3):
+1. fast: Huihui-Qwen3-1.7B-abliterated-v2, Q4_K_S default, about 1.06 GB. Runs on Altare CPU; also supports lightweight agent/planner work. Not trained by OpenLens.
+2. qwen3-30b-a3b: Qwen3-30B-A3B-abliterated, pinned Q4_K_M GGUF, 18,556,686,304 bytes, 16K context, private Kaggle dataset. Not live at audit time.
+3. qwen4-35b-a3b: Qwen4-35B-A3B-abliterated, pinned Mix-33G GGUF, 33,102,024,960 bytes, 16K context, gated upstream repository. Not live; API showed queued/held. Tracked model metadata omits license and an explicit quantization field for this artifact.
+
+Third-party general-chat entries (15): 13 tagged working/intermittent and two unavailable. All standard chat models route through NVIDIA Integrate API rather than running on OpenLens.
+
+Working (11):
+- minimaxai/minimax-m3.1-flash - MiniMax M3.1 Flash
+- mistralai/mistral-large-4-1t-a52b - Mistral Large 4
+- nvidia/nemotron-3-nano-omni-30b-a3b-reasoning - Nemotron 3 Nano Omni (text only)
+- nvidia/nemotron-3-ultra-550b-a55b - Nemotron 3 Ultra
+- nvidia/nemotron-3.5-bolt-e4b - Nemotron 3.5 Bolt
+- nvidia/nemotron-3.5-lightning-30b-a3b - Nemotron 3.5 Lightning
+- nvidia/nemotron-3.5-super-vl-120b-a12b - Nemotron 3.5 Super VL (text only)
+- poolside/laguna-xs-2.1 - Laguna XS 2.1
+- stepfun-ai/step-5-preview - Step 5 Preview
+- thinkingmachines/inkling-2-mini - Inkling 2 Mini (text only)
+- thinkingmachines/inkling-2-small - Inkling 2 Small (text only)
+
+Intermittent (2):
+- moonshotai/kimi-k3.1-pro - Kimi K3.1 Pro; successful stream probe, earlier failures, excluded from Auto fallback.
+- z-ai/glm-5.3-flash - GLM 5.3 Flash; a live attempt timed out and retry first text arrived about 49.44 s later.
+
+Unavailable general chat (2): google/gemma-3-12b-it and google/gemma-3-4b-it.
+
+Other third-party entries (20):
+- Image generation: black-forest-labs/flux.2-klein-4b (working via maker's public HF Space, not NVIDIA text inference); black-forest-labs/flux-3-image-klein (unavailable).
+- API-only, not chat: nvidia/nemotron-3.5-embed-1b; nvidia/nemotron-3.5-embed-8b; fastino/gliner2-pii.
+- Specialized: nvidia/ising-calibration-1.5-31b; nvidia/llama-3.1-nemotron-safety-guard-8b-v3; nvidia/nemotron-3.5-content-safety; nvidia/riva-translate-4b-instruct-v2.
+- Unverified: nvidia/ai-synthetic-video-detector; nvidia/llama-3.1-nemoguard-8b-topic-control.
+- Unavailable: bigcode/starcoder2-15b; nvidia/cosmos-reason2-8b; nvidia/embed-qa-4; nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1; nvidia/llama-3.2-nv-embedqa-1b-v1; nvidia/nv-embedqa-mistral-7b-v2; nvidia/nvclip; perplexity-ai/pplx-decider-v1.3; snowflake/arctic-embed-l.
+
+Parameter counts are included in names/IDs where provided; these are upstream claims, not OpenLens measurements. A3B is not the total parameter count. Current picker/API statuses may change. “Working” is a successful probe, not an uptime promise.
+
+Evidence: public Playwright found 38 .model-option rows; backend/nvidia_models.json; backend/nvidia.py:19, 28-44, 88-120; backend/gpu_catalog.py; backend/model_catalog.py:35-59; kaggle_gpu/models.json:3-21; docs/STATUS.md:63-69, 184-197, 201-228.
+
+## D. Current infrastructure diagram
+
+    Browser
+      |-- static frontend, config, local history --> GitHub Pages (openlens.cv)
+      |-- public API, WebSocket tickets, presence --> Cloudflare Tunnel (api.openlens.cv)
+                                                     |
+                                                     v
+                                         Altare FastAPI Router (:8000)
+                                           |-- in-memory jobs/events
+                                           |-- Fast CPU llama.cpp (:8080), 1.7B
+                                           |-- NVIDIA Integrate API
+                                           |-- search and public-page reads
+                                           |-- FLUX.2 public HF Space
+                                           |-- owner-authenticated InstaBox VM
+                                           '-- authenticated relay --> Kaggle worker
+                                                                         |-- 2 x Tesla T4
+                                                                         '-- one private Qwen GGUF
+
+Altare's documented target has 4 GB RAM, 1.25 CPU cores, 15 GB disk and no GPU. Most job queues, presence, and leases are process-local; multiple router replicas would duplicate state without shared coordination.
+
+Source: README.md:29-40, 48-55; backend/INFRASTRUCTURE.md:3-19; docs/BACKEND.md:3-18, 54-74; backend/start.sh:71-72.
+
+## E. GPU requirements and bottlenecks
+
+Architecture: Kaggle private script kernel; two T4 devices, 15,360 MiB each; one chosen model/run, llama.cpp CUDA, layer split and tensor split 1,1, --parallel 1, 16K context. The GPUs are distinct devices; VRAM is not automatically pooled. Fit depends on split, KV cache and runtime overhead.
+
+Model storage: private datasets contain 18.56 GB Qwen3 and 33.10 GB Qwen4 artifacts. Worker reads mounted datasets, stages a scratch copy only when space allows, otherwise prefetches and loads without mmap. Altare keeps the 1.7B Fast model. The worker's maximum load deadline is 600 seconds; warm-up is 180 seconds for Qwen4, 90 for Qwen3; it idles out after 900 seconds. These are limits/policies, not measured cold-start guarantees.
+
+Bottlenecks:
+- Altare has about 1.25 vCPU / 4 GB RAM and no GPU.
+- Fast has one semaphore-controlled inference slot. Hosted pool defaults to three, at most one job per hosted model; retrieval/tools serialize. MAX_JOBS=100 is an active-plus-pending cap, not concurrency.
+- Hosted API limits default to 40 requests/minute and 250/day; upstream provider queues are invisible. Some retained model metrics have long TTFT samples, too few to predict service level.
+- Live snapshot: 0 active/0 queued jobs and model_ready=true; GPU was QUEUED_ON_KAGGLE, held, no registered route. Retained Fast average was 7.82 tok/s, median TTFT 3.10 s (17 completions). The aggregate has no last-updated timestamp, so treat as a snapshot, not a controlled benchmark.
+- Historical only: docs/STATUS.md records a 21.795 tok/s GPU measurement and explicitly says it was not newly measured. Dec 12 browser test recorded Fast 8.19 tok/s and MiniMax 36.12 tok/s; a different earlier Qwen3 preflight took 74.467 s to first text on two T4s. These are different routes/tests, not sustained throughput. An earlier 10-client burst had four active jobs and hosted reroutes, not a capacity guarantee.
+- Playwright /chat load was 1.438 s; its video resource was about 1.04 MB and 1.03 s. API was idle. No rendering CPU profile or load test occurred. Video decode may affect a slower laptop but is unconfirmed; reply delay is consistent with CPU fallback/provider TTFT.
+
+Grant sizing:
+- Smallest practical one-GPU target for 30B-35B is a 48 GB class card (e.g. L40S) for one model at a time, subject to a measured 16K KV/runtime fit. Qwen4's 33.1 GB artifact leaves less margin than Qwen3.
+- Lower-risk request: one A100 80 GB for a time-bounded pilot. 16/24 GB T4/L4/A10G may be useful for 1.7B or smaller demos but do not reliably cover current 18.56-33.10 GB artifacts plus 16K cache. Don't claim nominal VRAM alone proves fit.
+- Current HF docs list L40S 48 GB at $1.80/hour and A100 large 80 GB at $2.50/hour. Three hours/day for 30 days is about $162 L40S or $225 A100 at listed rates (excluding other fees); five hours/day is about $270/$375. Configure sleep; upgraded Spaces run indefinitely by default. Rates may change.
+- A quantized 70B model may fit some 80 GB setups at low context/concurrency, but this depends on exact quant, KV and serving setup; multi-GPU or more VRAM may be required for comfortable service. This is hosting, not training.
+
+## F. Privacy and licensing assessment
+
+Data flow/storage:
+- Chat, active conversation, preferences, model choice, consent and client ID are browser localStorage. It is not encrypted by OpenLens. Router holds submitted messages/context, evidence, job state and event buffers in RAM while active; jobs expire. No server chat database or persistent cross-chat memory.
+- Persisted router records include aggregate numeric model metrics and GPU/wake lifecycle state, not conversations. Presence is ephemeral. Image artifacts are short-lived in memory.
+- Fast prompts reach Altare and its local model; GPU prompts relay to Kaggle; hosted selections send submitted prompt/context to NVIDIA API; Search sends derived queries and public URLs outward; FLUX image description reaches the public BFL Space; VM context/actions/screenshots reach InstaBox. Custom OpenAI-compatible settings send directly from the browser to the chosen endpoint. Providers have distinct retention terms.
+- Do not describe this as zero processing or promise that prompts stay local. A private model dataset protects weights, not user messages.
+
+Licensing:
+- LICENSE is MIT for OpenLens code only.
+- OpenLens does not publish model weights. Fast and GPU models are upstream GGUF artifacts; GPU datasets are private. The Qwen3 model guide declares Apache-2.0 for the pinned Qwen3 artifact. Qwen4 is gated and tracked model metadata has no license field; verify exact upstream terms and access permission before a public demo or redistribution. Do not infer Qwen4 terms from Qwen3.
+- Hosted APIs, HF image demo, llama.cpp, cloudflared, browser dependencies and source-page content have separate terms. Python requirements use version ranges, not a lockfile. Add an SBOM/license inventory. The ocean video is described as user-provided; preserve permission/provenance.
+- No CONTRIBUTING.md, Code of Conduct or security disclosure file found. README has test commands and issue routing; add contributor/test/model-data intake instructions before claiming a mature contributor program.
+
+Sources: LICENSE:1-21; backend/requirements.txt; backend/model_catalog.py:35-59; kaggle_gpu/models.json:3-21; docs/guides/models.txt:106-130; docs/guides/data.txt:3-25, 84-95; assets/media/CREDITS.md; assets/model-marks/SOURCES.md.
+
+## G. Safety and guardrail assessment
+
+Implemented: request schema/body/prompt/conversation bounds; short job expiry/cancellation; one pending job per client ID, up to ten pending per IP bucket, 100 total jobs; 40/min and 250/day hosted quotas; image throttles; exact-origin/CORS/WebSocket checks; private worker relay key and one-use GPU wake grant; no duplicate GPU push; owner-key enforcement on VM endpoints and VM-mode streaming; optional Python only after actual bubblewrap/seccomp probe with 512 MiB, 10 s and three runs; research URL validation and DNS pinning to public addresses; schema-limited research actions; read-only optional server file access.
+
+Gaps:
+- API_SECRET is optional; if unset, public enqueue/job controls lack bearer authentication. CORS is not auth, and client_id is not identity. Public health and stats are open. Add abuse controls that also cover direct non-browser HTTP.
+- Verify Cloudflare visitor IP extraction behind the loopback Tunnel; if the backend sees all requests as the proxy IP, a per-IP pending limit can bucket users together. Trust forwarded headers only from the trusted local proxy.
+- Presence-based GPU wake is a heuristic, not authentication. Public wake can consume scarce quota; require spend/session limits and a kill switch.
+- Root bash in a persistent VM is high impact despite provider isolation. Add narrow egress, runtime/cost caps, secret-safe audit trail, reset/backup policy and explicit task warnings.
+- No universal model moderation is implemented. Preserve benign model/refusal exploration but document acceptable use, abuse reporting, route-specific safety results, and proportionate blocks for illegal/credible harm.
+
+Improvements: robust public API rate limits/WAF; queue-age and per-route p50/p95 metrics; Cloudflare IP verification; bounded queue wait; provider-sharing notices; VM egress and owner-key rotation; public safety evals and vulnerability policy. Do not use blanket filters to block ordinary discussion of safety/refusal behavior.
+
+## H. 70B MoE roadmap feasibility
+
+Today: inference/router code, pinned upstream GGUFs, a 1.7B CPU fallback, two 30B/35B MoE-derived candidates, Research/tools, and image integration. No training code, training dataset, tokenizer/model architecture project, optimizer/checkpoints, original model weights, or 70B run found.
+
+- Hosting an existing 70B: obtain licensed weights and serve them. This is deployment, not authorship.
+- Fine-tuning: update a licensed base with a curated lawful dataset/objective; requires data rights, training code, compute, evaluations and safety review.
+- New MoE architecture: implement experts/router/model design and training/evaluation stack; architecture work is not a trained model.
+- Pretraining from scratch: initialize and train on a large documented corpus for many tokens, then evaluate/align/release. A 70B-class run is a major multi-GPU, data and engineering project; one Space GPU grant is not credible full-pretraining funding.
+
+Present 70B as a long-term aspiration, not current work or grant deliverable. Prioritize reliable open-model inference, reproducible evaluation and license/provenance work first.
+
+## I. Hugging Face grant strengths and weaknesses
+
+Strengths: working public product; clear educational use for comparing model scale/refusal behavior with route and latency labels; open code; demonstrable research and privacy boundaries; a bounded one-model pilot can be evaluated and reported.
+
+Weaknesses/rejection risks: product integration may not read as model research; no original model or community training/eval program; current GPU is queued/held; 21.795 tok/s is historical; many of the 38 rows are not working chat; 13 third-party chat routes rely on NVIDIA APIs; Qwen4 is gated and its tracked license is missing; no HF Space demo exists; current public API auth/abuse limits need work. A 70B training ambition presented as immediate would weaken credibility.
+
+Spaces feasibility: yes for a bounded demo. Gradio Spaces expose API/queue/streaming and Docker Spaces can host a custom FastAPI endpoint, but OpenLens's ticketed WebSocket/job protocol needs an adapter. Do not assume the current backend works unchanged. HF Spaces network egress allows ports 80/443/8080; the current cloudflared Tunnel requires outbound 7844, so this exact tunnel topology will not work from Spaces without an allowed alternative. Use a supported Space URL/API and exact CORS or another approved route.
+
+Storage/lifecycle: default Space disk is ephemeral across restarts. Use read-only model/dataset repo volumes or persistent Storage Buckets for caches/metadata; keep one model artifact and allow scratch/runtime headroom. Qwen3 is 18.56 GB and Qwen4 33.10 GB; 50 GB default disk can be tight if a second staging copy is made. L40S Space lists 380 GB hardware disk, but hardware disk is not persistent. Free ZeroGPU is quota-limited and unsuitable for sustained 30B-35B service. Paid/upgraded Spaces bill by running minute and run indefinitely unless configured to sleep.
+
+Current Hugging Face docs place a Community GPU Grant application in a Space's hardware Settings and say project/demo upgrades may be requested; that is an application path, not approval or unlimited compute. Request a capped/sleep-enabled pilot, not perpetual service.
+
+## J. Recommended first GPU deployment
+
+Create one dedicated Docker or Gradio Space as inference-only demo; do not migrate production Altare/Kaggle traffic first. Keep GitHub Pages as frontend. Request one L40S 48 GB for one 30B-35B quantized model at a time; start with Qwen3 30B because its pinned Q4 artifact/license record is clearer and it is ungated in config. Measure memory, 16K context, cold start, p50/p95 TTFT, decode tok/s, quality and safety. Move to A100 80 GB if Qwen4's 33.1 GB artifact + cache/runtime headroom does not fit comfortably.
+
+Ask for a 30-day, sleep-enabled pilot around 3 hours/day (current listed equivalent ~$162 L40S or ~$225 A100, before storage/other fees), with a small queue, quotas, exact provenance and published measurements. Use a Space API adapter; do not claim 24/7 compute or a 70B training run.
+
+## K. Missing documentation and technical improvements
+
+- Reconcile README's sequential GPU verification with current blocked/held GPU and honest queue messaging; avoid “Waking” after hours queued.
+- Publish one dated model inventory with actual readiness, route/provider, test date, kind, ID, size/quant/revision/license and gated status.
+- Pin dependency versions, add SBOM and model/software license notices; separate app release from weight revisions.
+- Add CONTRIBUTING.md, Code of Conduct, security reporting, model onboarding and safe test/evaluation instructions.
+- Run controlled mock and budget-approved live load tests reporting p50/p95 queue wait/TTFT/throughput. Add queue-age/per-route observability and bounded queue wait.
+- Explain localStorage, provider routing, browser endpoint keys, and deletion limits; keep external retention disclosures explicit.
+- Add public API abuse/WAF/auth design and validate trusted Cloudflare IP extraction. Do not run multiple router replicas until queue/lease state is shared.
+- For VM: narrow outbound egress, cost/time caps, key rotation and persistent workspace reset policy.
+- For HF: prototype API streaming, persistence, sleep, CORS, auth and cold start before migration.
+- Crawler setup is already good; indexing is never guaranteed just by allowing bots.
+
+## L. Claims to correct before a grant application
+
+1. Not “38 working models”: picker has 38 rows, but 13 third-party chat routes are tagged working/intermittent; 11 Working, 2 Intermittent. Other rows are API-only, specialized, unavailable, unverified or image-only.
+2. Not “13 OpenLens-hosted models”: only Fast plus two conditional GPU choices are served by OpenLens; standard third-party chat runs via NVIDIA API. One route was ready at audit time.
+3. Do not say Qwen3/Qwen4 are live now. No registered GPU; Qwen4 queued/held, Qwen3 sleeping; actual fallback is Fast.
+4. Do not present 21.795 tok/s as current/sustained. Attach exact model, quant, hardware, date, output length and method or omit it.
+5. No 70B training run or original weights exist in this repo.
+6. OpenLens is MIT-licensed software, not a library of OpenLens-published weights. Current GPU datasets are private; many selectable models are API-only.
+7. MIT does not cover model weights. Qwen3 guide declares Apache-2.0; exact Qwen4 license/access terms are not recorded and must be verified.
+8. Prompts are not entirely local and processing is not zero: routes send context to router/provider; research, image and VM use external services.
+9. Image generation exists through one route; video generation does not.
+10. A grant does not promise unlimited/24x7 compute or 70B pretraining; billable running time needs sleep and budget controls.
+11. Presence is estimated browser sessions, not unique users or authentication.
+12. OpenLens needs no user signup; Hugging Face GPU grant/Space compute still uses a Hugging Face account and is subject to approval/quotas.
+13. The public API is client-facing but has no required user login; API_SECRET is optional and CORS alone is not security.
+
+## Bots and crawlers
+
+Yes. Live Playwright GETs returned HTTP 200 for robots.txt, sitemap.xml, sitemap.txt, llms.txt and humans.txt. robots.txt says User-agent: * / Allow: / and points to the XML sitemap. The sitemap lists home, chat, architecture, live, status, third-party models and public guides. This permits OpenAI's OAI-SearchBot and GPTBot under normal robots rules; OAI-SearchBot is OpenAI's documented crawler for ChatGPT search. This does not guarantee indexing/ranking or citation in ChatGPT. No crawler change was needed. Private VM endpoints and chat content are not public sitemap pages.
+
+## External sources consulted
+
+Official Hugging Face docs checked 2026-12-15: Using GPU Spaces (hardware, rates, grant settings, billing/sleep); Spaces Overview; Spaces as API Endpoints; Storage Buckets; Spaces networking. Official Cloudflare Tunnel firewall requirements. OpenAI official crawler documentation distinguishing OAI-SearchBot, GPTBot and ChatGPT-User. Provider rates and rules can change.
+
+## Executive summary to paste into ChatGPT for grant preparation
+
+OpenLens is an MIT-licensed independently built AI workspace combining browser-local chat history, a self-hosted Qwen3 1.7B CPU fallback, route/latency telemetry, steerable web research and an optional private dual-T4 worker for one larger Qwen model at a time. GPU compute matters because the current 30B/35B quantized artifacts cannot be served reliably on the 1.25-vCPU/4-GB Altare router; the live Kaggle worker is presently queued/held, and historical token rates are not sustained benchmarks. The near-term grant request should be one L40S 48 GB (or A100 80 GB if measured Qwen4 memory headroom requires it) for a 30-day, sleep-enabled, capped pilot, starting with one licensed Qwen3 30B Q4 model. Publish exact artifact/license provenance, context/VRAM fit, cold start, p50/p95 TTFT, decode tok/s, answer-quality/safety results, quotas and data-flow disclosures. The current project integrates models; it has no original weights, 70B model, training pipeline or pretraining run. Keep GitHub Pages as the frontend and prototype a Hugging Face Space API adapter before migrating production. The site permits crawlers, but search inclusion is not guaranteed.
+
+## Qwen4 Hugging Face grant preparation (2026-12-15)
+
+I audited the pinned Qwen4 model and repository without opening .env, reading an HF token, downloading weights, enabling paid hardware, creating a Space, or submitting a grant. The public Hugging Face page identifies orcarouter/Qwen4-35B-A3B-abliterated-GGUF, derived from Qwen/Qwen4-35B-A3B, gated behind acceptance of access conditions, and labels the license Apache-2.0. Its model card limits intended use to legitimate research (AI safety/refusal study, interpretability, red-teaming and robustness) and asks deployment owners to add safety, moderation and abuse controls. Exact gate terms were unavailable while signed out, so public-serving compatibility needs model-owner/account-holder and guardian review before deployment.
+
+The pinned Mix-33G artifact is 33,102,024,960 bytes. The card lists Mix-33G/Mix-31G mixed quantizations, not Q8_0 or FP8. Its upstream 22.5 GB GPU-use estimate at 32K context keeps an 11.5 GB n-gram table on SSD; this is not an OpenLens measurement. A 48 GB L40S is plausible but fit, host RAM/disk peak and startup time remain unverified. The requested quantization is unavailable in the chosen pinned repository; do not substitute a different checkpoint without approval.
+
+Readiness detail: del/hf-space/GRANT-READINESS.md. No runnable adapter/tests or deployment were added because gated conditions, public-use suitability and grant hardware are unverified. No production changes, local weight downloads, account changes or billable resources were made. Next gates: verify access and public-serving terms; guardian review; obtain an actual grant/hardware authorization; implement and mock-test an isolated adapter; run real benchmarks only on authorized grant hardware; separately approve Space deployment.
+

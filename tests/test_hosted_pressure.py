@@ -11,7 +11,7 @@ import httpx
 from backend import images, nvidia, server
 
 
-KEY = "nvapi-fixture-not-a-real-secret"
+KEY = "nvapi-" + "test-only-" * 4
 FIRST_IMAGE = "black-forest-labs/flux.2-klein-4b"
 SECOND_IMAGE = "black-forest-labs/flux-3-image-klein"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8MEAAAAASUVORK5CYII=")

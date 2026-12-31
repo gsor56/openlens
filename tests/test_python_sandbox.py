@@ -20,7 +20,7 @@ class PythonSandboxTests(unittest.IsolatedAsyncioTestCase):
             execute.assert_awaited_once()
 
     async def test_capture_strips_environment_and_bounds_merged_output(self):
-        with patch.dict(os.environ, {"KAGGLE_API_TOKEN": "fake-fixture-only"}):
+        with patch.dict(os.environ, {"KAGGLE_API_TOKEN": "test-secret"}):
             run = await python_sandbox.execute([sys.executable, "-c",
                 "import os; print(os.environ.get('KAGGLE_API_TOKEN')); print(input())"], "42")
         self.assertEqual(run.status, "ok")

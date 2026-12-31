@@ -1,0 +1,2 @@
+# Gradio is provided by the Hugging Face Space SDK version declared in README.md.
+spaces

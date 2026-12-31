@@ -1,0 +1,11 @@
+{
+  "repository": "Qwen/Qwen4-35B-A3B",
+  "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+  "license": "Apache-2.0",
+  "architecture": "Qwen4MoeForConditionalGeneration",
+  "weight_format": "official safetensors",
+  "shard_count": 33,
+  "safetensors_total_bytes": 113646722552,
+  "gated": false,
+  "download_policy": "never download during free showcase; only remote grant runtime after approval"
+}

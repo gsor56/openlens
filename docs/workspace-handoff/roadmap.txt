@@ -1,0 +1,129 @@
+OpenLens — Complete Product Blueprint & 3-Layer Roadmap
+Project: OpenLens (https://openlens.cv | https://github.com/gsor56/openlens)
+License & Model: MIT-licensed, 100% free, ad-free open-source developer workspace
+Design Philosophy: Apple-level UX (calm spacing, crisp typography, smooth motion, zero clutter) + Full Notion feature parity + Native Sandboxed Cloud VM + MCP Ecosystem + Single Flagship Open-Weight Model
+Primary Flagship Model Target: Official Apache-2.0 Qwen/Qwen4-35B-A3B (upgraded automatically as stronger open-weight flagship models release), paired with low-friction developer steering and lightweight baseline safety guardrails
+Public Showcase Space: https://huggingface.co/spaces/urINSANX/openlens
+1. Strategic Positioning & Core Differentiator
+Notion pioneered the "shared brain" workspace through composable blocks, multi-view relational databases, and workspace-aware AI assistants. However, production workflows remain hindered by structural platform constraints: advanced agent capabilities, autonomous research modes, and custom automation agents are locked behind expensive tiers ($20 per user per month on Business plans) alongside supplementary credit add-on fees ($10 per 1,000 credits). The underlying platform remains entirely proprietary and closed-source, providing no native execution environment or cloud virtual machine within document canvases.
+
+OpenLens resolves this architectural gap by uniting minimalist, Apple-grade interface design with comprehensive workspace capabilities and native computational runtime:
+
+Unrestricted Unified Workspace: Integrates full Notion block and database parity into an MIT-licensed, local-first open-source core without seat licensing or subscription tiers.
+In-Page Sandboxed Execution: Embeds interactive Linux Cloud VMs directly within documents, allowing users and autonomous models to write specifications, execute scripts, and verify web applications side-by-side.
+Bi-Directional Tool Integration: Implements the Model Context Protocol (MCP) to serve simultaneously as an extensible client for third-party developer platforms and as an intelligent workspace context provider for external coding agents.
+Deterministic Agentic Decomposition: Runs multi-step tasks powered by flagship open-weight inference, releasing compute resources during execution pauses to maximize hardware efficiency.
+2. Layer 1 — Apple-Clean Core Workspace Foundation (Ship First)
+Layer 1 establishes a rock-solid, zero-GPU baseline optimized for instantaneous browser execution, rigorous typography, and distraction-free document authoring.
+Workspace Navigation & Chrome
+Structural Shell: Collapsible Apple-inspired sidebar featuring a nested, drag-and-drop page hierarchy with infinite depth.
+Wayfinding: Global pin/favorite sections, dynamic breadcrumb trails, and unified Cmd/Ctrl + K spotlight switcher for full-workspace indexing and rapid command execution.
+Theming: Cohesive light and dark color schemes built with CSS variables to ensure zero flash of unstyled content (FOUC), complemented by custom page icons and full-bleed header covers.
+Composable Block Editor
+Slash Commands (/): Fast command palette providing instant access to H1–H3 headers, styled paragraphs, standard and numbered lists, interactive checklists, collapsible toggle lists, callout panels, pull quotes, and visual dividers.
+Code Blocks: Multi-language syntax highlighting, manual language pickers, inline copy mechanisms, and configurable line numbers.
+Layout Blocks: Clean inline tables, embedded media, sub-page links, and multi-column block structures.
+Interaction Models: Native Markdown keyboard shortcuts, persistent block drag handles for seamless reordering, and a contextual floating toolbar for rich inline formatting.
+Local-First Storage & Instant Exports
+Persistence Engine: Zero-latency offline read/write capability powered by browser-native IndexedDB storage, with optional external cloud synchronization hooks.
+Revision Snapshots: Granular local version history capturing point-in-time document states.
+Interoperability: Lossless one-click export and import pipelines supporting clean Markdown, HTML, CSV, raw JSON schemas, and rendered print-ready PDFs.
+Inline AI & Suggested Edits
+Contextual Editing: Slash-command /ai integrations and highlighted text palettes for drafting, structural rewriting, summarization, checklist generation, and code explanation.
+Line-by-Line Suggested Edits: Native git-style inline change visualization enabling granular acceptance or rejection of individual model suggestions directly inside document canvases.
+3. Layer 2 — Full Notion Parity, Databases, Cloud VM & Agentic Subtasks
+Layer 2 introduces a relational data engine, embedded cloud computing infrastructure, and multi-step agentic execution patterns.
+Unified Database Engine (All 8 Notion Views)
+A centralized relational state engine renders the same underlying schema across eight dedicated views:
+
+Table View: Dense spreadsheet layout equipped with compound multi-column filtering, multi-level sorting, dynamic column resizing, and row grouping.
+Board View: Kanban-style visual lane system supporting drag-and-drop status transitions across custom sprint cycles and development pipelines.
+Calendar View: Date-indexed planning interface mapping records against multi-day intervals, milestone dates, and launch schedules.
+Timeline / Gantt View: Horizontal dependency tracking displaying dynamic milestone intervals, parent-child task breakdowns, and critical path linkages.
+Gallery View: Media-rich grid designed for design assets, documentation cover cards, component libraries, and visual mood boards.
+List View: Minimalist, high-density index optimized for technical documentation, reading lists, and quick-access registries.
+Chart View: Analytical visualizer translating numeric database properties into real-time bar, line, scatter, and donut charts.
+Dashboard View: Composable canvas aggregating high-level project KPIs, live charts, and filtered database subsets into a unified operational console.
+Full Database Properties & Intelligence
+Standard Schemas: Text, Number, Date, Single Select, Multi-Select, Boolean Checkbox, URL, Email, and File/Media attachments.
+Relational Mapping: Two-way database relations linking records across collections, complemented by rollup properties that compute sums, averages, and status tallies.
+Computational Fields: Subtask trees with hard dependency tracking alongside natural-language mathematical and conditional formulas.
+AI Autofill Attributes: Asynchronous background columns configured to populate summaries, entity extractions, categorization tags, and sentiment flags automatically upon row creation.
+Embedded Sandboxed Cloud VM
+Interactive In-Page Runtimes: Sandboxed Linux container instances embedded directly inside documents, providing a low-latency shell terminal, visual file tree explorer, and streaming browser environment.
+Execution Bridges: Allows users and automated agents to install command-line dependencies, execute build scripts, test client-side applications, capture headless browser screenshots, and pipe outputs directly into block elements or database properties.
+Multi-Step Agentic Engine & Subtasks
+Decomposed Subtask Execution: Deconstructs complex user prompts into discrete, streamable micro-steps (e.g., inspect canvas context, scrape external reference pages, compile source code within the VM sandbox, validate runtime exit codes, and append verified summaries into the target database).
+Research Mode: In-depth web retrieval architecture uniting public search indices with local workspace documents, complete with direct URL citations.
+Turn-Based GPU Release & Prefix Caching: Automatically deallocates GPU execution slots during prolonged VM compilations, network queries, and external tool execution pauses, allowing a single 48 GB accelerator to serve 10 to 20 concurrent user streams while maintaining prompt KV-cache states.
+4. Layer 3 — Full Ecosystem: MCP, Custom Agents, Skills & Complete Mini-Tools Suite
+Layer 3 expands OpenLens into an extensible ecosystem featuring external protocol integration, custom event-driven agents, public publishing, and built-in developer tooling.
+Model Context Protocol (MCP) Hub (Bi-Directional)
+OpenLens as MCP Client: Connects workspace agents to arbitrary external MCP servers (such as GitHub, Linear, Slack, Google Drive, Figma, PostgreSQL, and SQLite), governed by granular permission policies (Always Allow, Prompt, or Deny).
+OpenLens as MCP Server: Surface workspace documents, schema architectures, and executable skills outward via standardized MCP interfaces, enabling external developer environments (VS Code, Cursor, Codex, Claude Code) to query identical project contexts without prompt duplication.
+Custom Agents, Reusable Skills (SKILL.md) & Code Workers
+Skills Library (SKILL.md): Declarative, version-controlled markdown specifications defining reusable operational routines (e.g., Pull Request Audit, Release Notes Compilation, Architecture RFC Translation) stored natively within the workspace.
+Autonomous Event-Driven Agents: Automated worker routines triggered via cron intervals, manual dispatches, or database property adjustments (e.g., advancing a task card to "Testing" initiates automated unit tests in the VM and appends runtime logs).
+Custom Code Workers: Isolated JavaScript and Python worker runtimes allowing users to construct ad-hoc tooling, call third-party APIs, and process database records programmatically.
+Full Notion-Parity Mini-Apps
+OpenLens Sites: Static publishing tool compiling pages into public URLs with custom slugs, SEO metadata injection, and integrated theme toggles.
+OpenLens Forms: Interactive form constructor routing external user inputs directly into structured rows within linked workspace databases.
+OpenLens Calendar: Operational scheduling hub synchronizing internal task milestones bidirectionally with external CalDAV, ICS, and Google Calendar endpoints.
+OpenLens Notetaker: Audio transcription system offering speaker separation, meeting summarization, and action item extraction mapped to project databases.
+OpenLens Mail / Inbox Bridge: Inbound webhook pipeline mapping incoming emails to structured database entries for automated triage and labeling.
+Presentation Mode: Turnkey projection tool converting structured documents into standardized slide decks.
+Developer Mini-Tools Pack (Native Embedded Blocks)
+REST/API Tester: In-canvas HTTP client for composing requests, inspecting headers, and testing API payloads.
+Data Formatters: Integrated formatters, validators, and schema diffing tools for JSON, YAML, and CSV structures.
+Expression Labs: Interactive playgrounds for validating regular expressions and evaluating cron schedules.
+Diagramming Engine: Native rendering canvas for Mermaid charts, system architectures, and flow state diagrams.
+Web Sandbox: Live, sandboxed preview frame evaluating HTML, CSS, and modern JavaScript blocks in isolation.
+Unified Search: Real-time semantic and lexical search indexing all blocks, databases, VM logs, and MCP data sources.
+5. Technical Requirements & Implementation Matrix
+Subsystem
+Recommended Open-Source Stack
+Hosting / Compute Requirement
+Priority Layer
+Frontend Workspace & Block Editor
+TypeScript + React/Vite + TipTap (or BlockNote) + Tailwind CSS
+Static hosting (GitHub Pages / Cloudflare Pages — $0)
+ Layer 1
+Local-First State & Databases
+IndexedDB (Dexie.js) + SQLite-WASM / JSON schema engine
+Runs 100% in user browser ($0, zero server lag)
+ Layer 1–2
+API Gateway, Auth & Rate Limiting
+Lightweight Node/FastAPI gateway + Cloudflare Turnstile & WAF
+Existing lightweight VPS + Cloudflare Free ($0)
+ Layer 1–2
+Sandboxed Cloud VM
+Container/microVM REST API (e.g., agent-browser Linux sandbox with idle auto-suspend)
+Free sandbox tier / capped container host
+ Layer 2
+Flagship Native AI Inference
+Official Qwen/Qwen4-35B-A3B via OpenAI-compatible server (llama.cpp / vLLM) with prefix caching
+1x 48 GB+ GPU (L40S 48GB / A100 80GB / RTX PRO 6000) with 20-min sleep-on-idle via Grant or Sponsor
+ Layer 2
+MCP Hub & Custom Workers
+Official Model Context Protocol SDK (@modelcontextprotocol/sdk) + sandboxed worker runtime
+Runs on gateway + VM ($0 extra infra)
+ Layer 3
+Safety & Traffic Protection
+Non-preachy developer system prompt + lightweight hard-line abuse filter + strict per-user daily caps + FIFO queue
+Built into gateway middleware ($0)
+ Layer 1–3
+
+Hard Constraints & Non-Negotiables
+Zero Cost Barriers: No mandatory billing mechanisms, credit card collection flows, or Hugging Face PRO requirements.
+Zero Local Model Footprint: No forced local weight downloads or excessive memory burdens on end-user hardware.
+Transparent Quota Governance: Explicit, deterministic per-user request limits established at launch rather than retroactive throttling.
+White-Labeled Presentation: Strict isolation of private API credentials, infrastructure names, and internal cloud routing from frontend clients.
+Objective Model Lineage: Explicit reliance on official upstream Apache-2.0 release weights paired with lightweight standard safety rails, avoiding unofficial or unstable checkpoint branches.
+6. Execution Playbook (Build Order to Win Users, Stars & GPU Sponsors)
+Cleanup & Deploy (Immediate): Purge all deprecated modal copy and obsolete classification flags across the production domain (openlens.cv) and the Hugging Face showcase space (huggingface.co/spaces/urINSANX/openlens). Push and verify zero infrastructure data leaks.
+Ship Layer 1 (Core Apple-Clean Editor): Build and ship the navigation shell, nested file structures, / slash-menu editor, IndexedDB local persistence layer, and inline /ai Suggested Edits. Ensure fluid desktop and mobile interaction.
+Ship Layer 2 MVP (Databases + VM-in-a-Page + Subtasks): Deploy functional Table and Board database layouts alongside in-page Sandboxed Cloud VM instances and the multi-step execution engine. Record a high-resolution, unedited 30–45 second product demo showing an end-to-end task run to completion.
+Controlled Community Beta (30–50 Testers First): Roll out access to a gated cohort of early developer testers to audit concurrency bottlenecks and stress-test the job queues before wide release. Fix reported issues and seed organic GitHub repository metrics.
+Apply for GPU Grants & Indie Sponsors with Proof: Submit applications to the Hugging Face Community GPU Grant program highlighting sleep-on-idle optimizations and turn-based GPU deallocation. Pitch 10–15 independent inference and cloud hardware providers using verified platform metrics and working beta demonstrations.
+Expand Layer 3 (MCP + Skills + Mini-Tools): Roll out the bi-directional MCP gateway, declarative SKILL.md configurations, public Sites publishing, Forms, Calendar integrations, and embedded Developer Mini-Tools in incremental updates once core layers are stable.
+

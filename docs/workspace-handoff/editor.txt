@@ -1,0 +1,293 @@
+ROLE
+You are a senior front-end + Node engineer. Build a real, original
+browser IDE workspace for OpenLens (https://openlens.cv) that looks and
+behaves like VS Code. This is NOT a wrapper, NOT an iframe of
+code-server/OpenVSCode/vscode.dev, and NOT a single Monaco box with a
+toolbar. You are rebuilding the workbench itself (layout, explorer, tabs,
+panels, palette, keybindings, settings, themes) and using Monaco only as
+the text-editing component inside it.
+
+PERMISSIONS
+- You may install packages and create/edit/delete files ONLY inside
+  DEV_DIR (= <REPLACE WITH YOUR FOLDER>).
+- Allowed: local npm install, npm scripts, dev server, tests, linters.
+- Not allowed: global installs, sudo, edits outside DEV_DIR, git push,
+  deleting files you did not create. If something outside DEV_DIR must
+  change, list it for me instead.
+
+STACK (use exactly these unless something is impossible; tell me why)
+- Language: TypeScript, strict mode.
+- Bundler: Vite. UI: vanilla TS web components or Preact (small, no heavy
+  framework). No iframe-based IDEs.
+- Editor component: monaco-editor (configure web workers properly).
+- Terminal: @xterm/xterm + @xterm/addon-fit + @xterm/addon-search +
+  @xterm/addon-web-links.
+- File tree: build my own virtualized tree component (react-arborist only
+  if you choose React). Must handle 10k+ nodes smoothly.
+- File icons: material-icon-theme (map extensions and folder names to
+  SVGs, lazy-loaded).
+- Client virtual FS: OPFS as the local cache, behind a clean
+  `IFileSystem` interface. @zenfs/core is allowed for a Node-like API.
+- Git: isomorphic-git against the virtual FS.
+- Zip export/import: fflate.
+- Backend (in DEV_DIR/server): Node + ws + node-pty for real terminals,
+  plus a small HTTP/WebSocket file API for syncing a workspace folder on
+  my server. Auth via a bearer token from an env var. Bind to localhost
+  by default, configurable via WS_URL in Settings.
+- Extensions: Open VSX (open-vsx.org API) for DECLARATIVE extensions
+  only: color themes, icon themes, snippets, language configuration.
+  Do not attempt a full extension host. Clearly label this limit in the UI.
+
+ARCHITECTURE (this is the important part)
+Build a small service-based core, like VS Code's own design:
+- Services (singletons, dependency-injected, event-emitter based):
+  FileSystemService, WorkspaceService, EditorService (models, tabs,
+  groups, view state), CommandService, KeybindingService,
+  ContextKeyService (e.g. editorFocus, explorerFocus, terminalFocus),
+  ThemeService (CSS variables only), SettingsService (JSON, user +
+  workspace scopes, live-apply), SearchService (Web Worker),
+  GitService, TerminalService, NotificationService, ExtensionService,
+  AIService.
+- Everything user-triggerable is a registered Command with an id, title,
+  optional keybinding and "when" context. Menus, palette and shortcuts
+  all read from the same registry.
+- UI is composed of "parts" (ActivityBar, SideBar, EditorArea, Panel,
+  StatusBar, TitleBar/MenuBar) that talk to services, never directly to
+  each other.
+- Layout state (sizes, visible parts, open tabs, groups, scroll/cursor
+  positions) persists per workspace and restores on reload.
+
+UI SPEC (match the real VS Code experience and feel)
+1. Title bar with a working menu bar: File, Edit, Selection, View, Go,
+   Run, Terminal, Help (each item bound to commands, shows shortcuts).
+2. Activity bar (left icon rail): Explorer, Search, Source Control, Run &
+   Debug (preview/disabled state OK), Extensions, AI (Ask OpenLens),
+   Settings gear and Accounts slot at the bottom. Badges (e.g. git
+   change count). Clicking the active icon toggles the sidebar.
+3. Side bar views:
+   - Explorer: collapsible sections (Open Editors, Workspace tree,
+     Outline, Timeline). Inline new file/folder, rename (F2), delete,
+     duplicate, copy/cut/paste, drag-and-drop move, multi-select, context
+     menu, file decorations (git status colors, error counts), sticky
+     folders, filter-as-you-type.
+   - Search: query + replace, regex/case/whole-word toggles, include/
+     exclude globs, grouped results with line previews, replace-all with
+     preview.
+   - Source Control: changed files list, stage/unstage, commit box, diff
+     on click, branch in status bar, history view. Mark experimental.
+   - Extensions: search Open VSX, install/uninstall declarative
+     extensions, show installed list.
+4. Editor area:
+   - Tab groups with split right/down, drag tabs between groups, preview
+     tabs (italic) vs pinned, dirty dot, overflow scroll with
+     scroll-into-view, tab context menu (close others, close saved, copy
+     path, reveal in explorer).
+   - Breadcrumbs (path > symbol) that are clickable.
+   - Minimap, sticky scroll, bracket-pair colorization, indent guides,
+     code folding, multi-cursor, find/replace widget, go to line (Ctrl+G),
+     go to symbol (Ctrl+Shift+O), format document, snippets.
+   - Diff editor and a Welcome tab (recent workspaces, open folder, new
+     file, keyboard shortcuts link).
+   - Image, Markdown preview (side-by-side live), SVG, and binary
+     "cannot display" viewers.
+5. Bottom panel with tabs: Terminal (multiple instances, split, rename,
+   kill, connects to my server via WebSocket + node-pty, falls back to a
+   clearly-labeled local mock shell when offline), Problems (Monaco
+   markers, click to jump), Output, Debug Console (placeholder).
+   Panel can maximize, move to the right, and be resized.
+6. Status bar: branch, sync state, errors/warnings count, Ln/Col,
+   selection count, indentation (click to change), encoding, EOL,
+   language mode (click to change), notifications bell, remote/server
+   connection indicator (green/red).
+7. Command palette (Ctrl+Shift+P) and Quick Open (Ctrl+P) with real fuzzy
+   scoring, recent files, ">" commands, ":" go to line, "@" symbols, "#"
+   workspace symbols. Settings UI (form view + JSON view) with search.
+   Keyboard shortcuts editor (view and rebind, saved as keybindings.json).
+8. Resizable sashes (drag + double-click to reset), smooth but respects
+   prefers-reduced-motion. Toast notifications with actions, modal
+   dialogs for confirmations, progress indicator in status bar.
+9. Themes: Dark+ (default, close to OpenLens #171717 palette), Light+,
+   High Contrast, plus loading VS Code-format JSON color themes (from
+   Open VSX) mapped onto Monaco and the workbench CSS variables. File
+   icon theme switchable.
+10. Responsive: desktop full layout; tablet collapses side bar to a
+    drawer; phone gets a single-pane mode with bottom tab bar
+    (Files / Editor / Terminal / AI).
+11. Accessibility: ARIA roles (tree, tablist, menu, dialog), full
+    keyboard navigation, visible focus, screen-reader labels, Monaco
+    accessibility mode toggle.
+
+SERVER (DEV_DIR/server)
+- ws endpoint /term: spawn node-pty shell per terminal id, resize
+  messages, binary-safe streaming, idle timeout, max sessions per token.
+- REST endpoints for workspace sync: list, read, write, delete, rename,
+  mkdir, with path sanitization (no traversal outside the workspace root)
+  and size limits.
+- Config via .env: PORT, AUTH_TOKEN, WORKSPACE_ROOT, ALLOWED_ORIGINS.
+- Write a Dockerfile and a short hardening note (run as non-root, no
+  host mounts beyond WORKSPACE_ROOT, rate limiting, TLS via reverse
+  proxy).
+
+AI INTEGRATION
+- Ask OpenLens side panel (chat with file/selection/workspace context),
+  inline "edit with AI" (Ctrl+I) that streams a proposed change into a
+  diff the user must accept/reject, and a "fix this problem" lightbulb
+  on diagnostics. Endpoint is an OpenAI-compatible URL set in Settings.
+- Expose window.OpenLensEditor: listFiles, readFile, writeFile,
+  openFile, getSelection, applyEdit, runCommand(id, ...args).
+
+PROCESS
+1. Inspect the repo and DEV_DIR. Write a short plan and the folder
+   structure BEFORE coding.
+2. Build in this order and verify each by running it:
+   a) core services + layout parts + theming
+   b) Monaco editor area with tabs/groups + OPFS file system
+   c) explorer + context menus + drag-and-drop
+   d) command registry, palette, quick open, keybindings, settings
+   e) search worker, then status bar and breadcrumbs
+   f) server + real terminal, then panel features
+   g) git, extensions (declarative), previews
+   h) AI panel, responsive mode, accessibility pass
+3. Write tests for: fuzzy matcher, keybinding resolver, context-key
+   evaluation, path sanitization on the server, tree operations.
+4. Write DEV_DIR/README.md: run, build, deploy (static client to
+   GitHub Pages or my server, server via Docker), env vars, how to add
+   a command, a view, and a theme.
+
+QUALITY BAR
+- It should feel like VS Code: no layout jumps, instant tab switching,
+  60fps resizing, no UI freezes on large folders (virtualize, use
+  workers).
+- No dead buttons. Anything not implemented must be hidden or clearly
+  marked "Coming soon", never silently broken.
+- No console errors. Handle OPFS quota, permission, and server
+  disconnect cases with visible, recoverable messages.
+- Do not copy Microsoft's proprietary code, icons, or branding. Use
+  original UI assets or the MIT/Apache libraries listed above. The
+  project license stays MIT-compatible.
+
+FINAL REPORT
+List: files created, dependencies (name, version, license), what works,
+what is partial, known limitations, and the next 10 improvements.
+
+Add-on 1: Language servers (real IntelliSense)
+
+Add language server support to the existing OpenLens IDE in DEV_DIR.
+Install only inside DEV_DIR. Use monaco-languageclient (or
+@codingame/monaco-vscode-languageclient) on the client and a WebSocket
+LSP bridge in DEV_DIR/server (vscode-ws-jsonrpc). Spawn one server per
+language per workspace, with idle shutdown and a max-process limit.
+Support: TypeScript/JavaScript (typescript-language-server), Python
+(pyright), JSON, HTML, CSS, Rust (rust-analyzer), Go (gopls), each
+optional and auto-detected if installed on the server. Features:
+completions, hover, signature help, go to definition, find references,
+rename symbol, code actions, formatting, diagnostics in the Problems
+panel, and the Outline view. Add a Settings page listing language
+servers with install status and enable/disable toggles. Handle server
+crashes with a visible "restart" notification.
+
+Add-on 2: Run and debug
+
+Add Run & Debug to the OpenLens IDE. Implement a Debug Adapter Protocol
+client over WebSocket with the adapter process spawned on my server.
+Start with Node.js (js-debug) and Python (debugpy). Features: breakpoint
+gutter (toggle, conditional, logpoints), launch.json editor with
+templates, Run and Debug sidebar (Variables, Watch, Call Stack,
+Breakpoints), step over/into/out/continue, debug toolbar, inline
+variable values, Debug Console REPL. Also add tasks.json support and a
+"Run Task" command that runs in a dedicated terminal. Persist
+breakpoints per workspace.
+
+Add-on 3: Real-time collaboration
+
+Add live collaboration to the OpenLens IDE using Yjs + y-monaco and a
+y-websocket server added to DEV_DIR/server. Features: shareable session
+link with token, remote cursors and selections with names and colors,
+presence list in the status bar, follow-a-user mode, shared terminal
+(read-only or read-write chosen by the host), and per-file conflict-free
+editing. Persist documents on the server only when the host enables it.
+Include permission levels (viewer/editor) and a kill-session button.
+
+Add-on 4: Ports, preview and containers
+
+Add a Ports panel and live preview to the OpenLens IDE. The server
+detects listening ports from the terminal's processes and exposes them
+through an authenticated reverse proxy at a per-session subdomain or
+path. Add a Ports tab (forward, open in browser, open in editor-side
+preview iframe, visibility toggle). Add hot reload for static projects,
+and project templates (Node, Vite, Python Flask, static HTML) in a "New
+Project" flow, each with a one-click Run command. Keep sandboxing strict:
+no access to the host beyond WORKSPACE_ROOT.
+
+Add-on 5: Real extension host (advanced, optional)
+
+Evaluate and then implement web-extension support in the OpenLens IDE
+using @codingame/monaco-vscode-api's extension service, running
+extensions in a Web Worker extension host. Install from Open VSX only,
+show each extension's declared capabilities and permissions before
+install, and allow only extensions with a "browser" entry point. Report
+which popular extensions work and which don't. If the integration
+conflicts with my custom workbench, document the conflict and propose
+an alternative instead of forcing it.
+
+Add-on 6: Polish and testing pass
+
+Audit the OpenLens IDE against real VS Code behavior. Make a checklist
+of 100 common user actions (open folder, rename file, split editor,
+multi-cursor, find in files, terminal split, etc.), test each in the
+running app with Playwright, fix failures, and report a pass/fail
+table. Add performance tests: open a 5,000-file workspace, a 5 MB file,
+and 10 terminals. Fix any freezes. Run an accessibility check with
+axe-core and fix all serious issues.
+
+# OPENLENS — LAYER 3 MEGA BUILD: MCP HUB, CUSTOM AGENTS & SKILLS, MINI-APPS & DEV MINI-TOOLS
+
+Apply the installed `apple-design` skill (web build track, HIG typography/spacing/materials/dark mode/motion) and run an `impeccable` UI polish pass after building.
+
+Preserve everything working from Layers 1 & 2 (Notes & Code modes, Monaco, split editor, AI diff flow, language-server service, 8-view databases, `/vm` block, multi-step subtask runner, and all existing routes). Keep the interface calm and Apple-clean using progressive disclosure (clean `/` commands, drawers, and segmented tabs — never button bloat).
+
+## 0. FINISH REMAINING LAYER 2 UX POLISH (QUICK CLEANUP FIRST)
+- Complete the Notes `+` menu, consolidate the Code explorer menu, finish Trash restore/permanent-delete controls, and verify full drag-and-drop persistence across page reloads.
+
+## 1. BI-DIRECTIONAL MODEL CONTEXT PROTOCOL (MCP) HUB
+- **OpenLens as MCP Client:**
+  - Add a clean **Connections / MCP** panel in Workspace Settings where users can register external MCP servers (HTTP/SSE or gateway-bridged servers such as GitHub, Linear, Slack, Google Drive, Figma, SQLite/Postgres, or local dev servers).
+  - Display discovered tools/resources cleanly with **per-tool permission controls (`Allow`, `Ask`, `Deny`)** so workspace agents and subtasks can invoke approved MCP tools directly.
+- **OpenLens as MCP Server:**
+  - Expose an authenticated, standards-compliant **OpenLens MCP Server** endpoint (JSON-RPC / `@modelcontextprotocol/sdk` compatible) so external coding agents (VS Code, Codex, Cursor, Claude Code) can query Notes pages, Database rows, and `SKILL.md` files as shared project context.
+
+## 2. CUSTOM AGENTS, REUSABLE SKILLS (`SKILL.md`) & CODE WORKERS
+- **Skills Library (`SKILL.md`):**
+  - Add a clean **Skills** section where users can create, edit, version, import, and export repeatable workflows stored as `SKILL.md` files (YAML frontmatter `name`, `description`, `triggers` + Markdown instructions).
+  - Allow invoking any saved skill via `/skill` in Notes, Chat, or Code.
+- **Custom Autonomous Agents & Triggers:**
+  - Let users configure custom agents bound to a `SKILL.md`, selected MCP/workspace tools, and a trigger mode (**Manual**, **On Database Property Change** e.g. Kanban status moved to `In Review`, or **Scheduled/Cron** rule), with a clean **Run History** log.
+- **Custom Code Workers:**
+  - Let users author sandboxed JS/Python worker scripts directly in **Code** mode to create custom agent tools, call external APIs, or automate database updates inside the sandboxed VM/worker runner.
+
+## 3. FULL NOTION-PARITY MINI-APPS
+Integrate these cleanly without cluttering the main canvas:
+- **OpenLens Sites:** One-click **"Publish Site"** modal on any Note/Wiki page that generates a clean standalone static site preview & exportable HTML bundle (custom slug, light/dark toggle, favicon, SEO title/description).
+- **OpenLens Forms:** Add a **Form** builder view to any Database; submissions automatically create new structured rows in that database (with clean preview & embeddable HTML export).
+- **OpenLens Calendar (Unified Schedule):** Workspace-wide calendar view aggregating Date properties across databases, plus `.ics` import/export compatible with Google Calendar and Apple Calendar.
+- **OpenLens Notetaker:** Clean meeting/audio notes panel supporting transcript paste or browser audio capture hook, generating speaker-labeled summaries with one-click **"Extract Action Items → Database Tasks"**.
+- **OpenLens Mail / Inbox Bridge:** Webhook / JSON-email intake endpoint + Inbox triage view that turns incoming messages into structured database rows with optional AI labeling/routing.
+- **Presentation Mode:** One-click **Present** button on any Note page that turns headings (`H1`/`H2` and dividers) into a smooth, Apple-clean full-screen slide deck with keyboard navigation (`←`/`→`, `Esc`).
+
+## 4. DEVELOPER MINI-TOOLS PACK (EMBEDDED `/` BLOCKS & QUICK TOOL DRAWER)
+Add these native, zero-lag developer blocks directly in the `/` menu (and accessible from Code mode):
+- `/api` **REST / API Tester:** Method, URL, headers, JSON body, formatted response viewer, status badge, and latency readout.
+- `/json` **JSON / YAML / CSV Formatter, Validator & Diff Viewer.**
+- `/regex` **Regex & Cron Lab:** Live match highlighting + plain-English cron schedule breakdown.
+- `/diagram` **Mermaid / Architecture Diagram Block:** Live SVG render, source toggle, and SVG export.
+- `/sandbox` **Live HTML / CSS / JS Preview Block:** Sandboxed `iframe` with instant live reload.
+- **Upgraded `Cmd/Ctrl + K` Unified Search:** Fast fuzzy + full-text search across Notes pages, Database rows, Code files, Skills, and connected MCP resources with category tabs and full keyboard navigation.
+
+## 5. HARD CONSTRAINTS & VERIFICATION
+- **Zero** mentions of `"uncensored"`, `"abliterated"`, or third-party infra names (`Altare`, `Kaggle`, `InstaBox`, `Daytona`, `Cloudflare`, `GitHub Pages`) anywhere in UI, modals, or docs.
+- Do NOT activate paid services, expose `.env` secrets, download model weights locally, or deploy/push automatically.
+- Run JS/TS syntax checks, `npm run test:editor`, `npm run build`, and Playwright verification on **desktop (1440×900)** and **mobile (390×844)**:
+  1. Verify Notes `+` menu, Code explorer consolidation, Trash restore/delete, and drag/drop persistence across reload.
+  2. Verify MCP Hub UI (register mock server, toggle `Allow`/`Ask`/`Deny`), `SKILL.md` creation + `/skill` invocation, and Custom Agent run log.
+  3. Verify Sites preview/export, Forms submission → new database row, Presentation Mode slide navigation, and all 5 Developer Mini-Tool blocks (`/api`, `/json`, `/regex`, `/diagram`, `/sandbox`) + upgraded `Cmd/Ctrl + K` search.
+  4. Run an `impeccable` visual polish audit on desktop & mobile screenshots under `artifacts/` (do not commit screenshots) and summarize all modified files.

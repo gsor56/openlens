@@ -1,0 +1,51 @@
+# OPENLENS — LAYER 2 MEGA BUILD: FULL DATABASES (8 VIEWS), CLOUD VM-IN-A-PAGE & AGENTIC SUBTASKS
+
+Apply the installed `apple-design` skill (web build track, HIG typography/spacing/materials/dark mode/motion) and run an `impeccable` UI polish pass after building.
+
+Build Layer 2 cleanly on top of Layer 1 inside `/chat/` without breaking any Layer 1 editor features, existing routes, or backend endpoints. Keep the interface calm, fluid, and uncluttered — progressive disclosure over button bloat.
+
+## 1. UNIFIED DATABASE ENGINE (ALL 8 NOTION VIEWS)
+Build a single local-first relational database engine (persisted in IndexedDB with JSON/CSV import & export) usable both as an **inline `/db` block inside any page** and as a **full-page database** in the sidebar.
+Support instant switching between all **8 views** over the exact same dataset:
+1. **Table View:** Resizable columns, inline cell editing, multi-column sorting, compound filtering, grouping, and footer aggregations (Count, Sum, Avg, Filled/Empty).
+2. **Board (Kanban) View:** Smooth drag-and-drop cards across Select/Status columns, customizable card property previews, and quick `+ New` inside each lane.
+3. **Calendar View:** Month/week calendar bound to any Date property; drag items to reschedule and click any date to create a row.
+4. **Timeline (Gantt) View:** Horizontal date-range bars with draggable start/end handles, visual **Subtasks**, and **Dependency** links.
+5. **Gallery View:** Apple-clean responsive card grid with optional cover image/tint and clean property badges.
+6. **List View:** Minimal, high-signal compact index.
+7. **Chart View:** Live Bar, Line, and Donut charts generated directly from database properties (group by category/date, aggregate count/sum/avg).
+8. **Dashboard View:** Multi-widget layout combining KPI metric cards, charts, and filtered database mini-views on one clean page.
+
+### Full Database Properties & Intelligence
+Support these property types cleanly:
+- **Core:** Text, Number (plain / currency / percent / progress bar), Date (single or start–end range), Select, Multi-Select, Checkbox, URL, Email, Files/Media reference, Owner/People.
+- **Relational & Structural:** **Subtasks** (nested child rows), **Dependencies** (blocking/blocked-by links), **Relations** (link rows across two databases), and **Rollups** (count/sum/avg/unique across related rows).
+- **Formulas & AI Autofill:** Safe expression **Formula** property (plus a natural-language "Generate Formula" helper) and **AI Autofill** columns that populate summaries, tags, or extractions per row using the active backend model endpoint.
+
+## 2. EMBEDDED SANDBOXED CLOUD VM (`/vm` BLOCK)
+Wire a clean, Apple-styled **Cloud VM Block** directly into workspace pages (and an optional expandable right-hand drawer) connected to OpenLens's existing VM backend adapter:
+- Clean segmented tabs inside the block: **Terminal**, **Files**, and **Live Preview / Desktop**.
+- One-click **"Insert into Page"** action to save terminal outputs, generated files, or summaries directly into workspace blocks or database rows.
+- Graceful, honest states when the VM backend is idle, booting, or offline (never crash or leak internal host/provider names).
+
+## 3. MULTI-STEP AGENTIC ENGINE, SUBTASKS & RESEARCH MODE
+Upgrade the AI runner in `/chat/` and workspace pages for real 30–90 second work sessions:
+- **Visible Subtask Runner:** When executing a multi-step goal, display a calm, collapsible subtask checklist streaming live progress (e.g., `1. Read workspace context → 2. Search live web → 3. Run & verify in Cloud VM → 4. Draft page/database updates`).
+- **Workspace-Aware Actions & Suggested Edits:** Let the agent read the active page/database, propose structured block edits or new database rows, and present changes with clear **Accept / Reject** controls before mutating user data.
+- **Research Mode:** Combine automatic web search with open workspace pages/databases to produce structured, cited syntheses cleanly (keeping the single auto-search UX with no duplicate search buttons).
+- **Work-Friendly Inference & Traffic Architecture (Backend Adapter):**
+  - **Turn-based GPU release:** Release the inference slot during every VM command, web fetch, or tool wait instead of holding a connection open for 60+ seconds.
+  - **KV-cache prefix stability:** Keep the static system + workspace prefix consistent across multi-step agent turns for fast prefix reuse.
+  - **Safe concurrency & guardrails:** Support 90–120s multi-step jobs with 1 active agent job per user, instant Stop/Abort, per-user rate/token caps, and lightweight baseline abuse guardrails.
+
+## 4. HARD CONSTRAINTS & PRESERVATION
+- Preserve all Layer 1 editor features, `/` slash commands, `@` mentions, existing routes (`/`, `/architecture/`, `/live/`, topic pages), and working backend endpoints.
+- **Zero** mentions of `"uncensored"`, `"abliterated"`, or third-party infra names (`Altare`, `Kaggle`, `InstaBox`, `Daytona`, `Cloudflare`, `GitHub Pages`) anywhere in UI, modals, or docs.
+- Do NOT activate paid hardware, expose `.env` tokens, download model weights locally, or deploy/push automatically.
+
+## 5. VERIFICATION
+- Run syntax/build checks and Playwright verification on **desktop (1440×900)** and **mobile (390×844)**:
+  1. Create a database, add items with core + Relation/Rollup/Formula/Subtask properties, and verify all **8 views** render, switch cleanly, and survive an IndexedDB reload.
+  2. Verify inline `/db` and `/vm` blocks render cleanly inside a page without layout overflow or console errors.
+  3. Verify the multi-step subtask runner UI streams steps cleanly and handles Stop/Abort and Accept/Reject Suggested Edits.
+  4. Run an `impeccable` visual polish review on desktop & mobile screenshots under `artifacts/` (do not commit screenshots) and summarize all modified files.

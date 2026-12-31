@@ -37,3 +37,11 @@ Altare measured better decode with `-t 1 -tb 2 --poll 0 --poll-batch 0` (`OMP_NU
 The selected server-side upstream receives prompts and evidence. Keep GPU and provider keys out of client config, logs and browser storage. Only the 20-minute, model-bound wake token may enter the private Kaggle revision; never embed account, manual pairing or inference keys. Manual launches may use Kaggle Secrets. Weights and GPU runtimes belong only on Kaggle; the client laptop and Altare must not download the GGUF. Prewarm is heuristic rather than abuse-resistant; retain the durable single-worker lock, cooldown and idle shutdown. Do not label fixture output, advertised GPU throughput or estimated boot time as live results.
 
 Do not equate the first event with the first model token. Measure time to the first `thinking` and `token` frames separately, and use llama's timing logs for native decode throughput. Verify the transport with the public tunnel and a real Pages origin before claiming unbuffered delivery.
+
+## Workspace interaction requirements
+
+The user requires smooth, reversible entrances and exits for newly built chat and workspace surfaces. Use the shared OpenLensMotion helper for disclosures, wait for exits before hiding/removing surfaces, preserve focus and keyboard access, and provide reduced-motion feedback. Keep hover targets stationary and transition their colors on both enter and leave. Outside-click checks must use the event composed path so rendering a clicked page does not accidentally dismiss the workspace. Keep the workspace within the chat area with conversation context visible behind it.
+
+## Image inspection
+NEVER pass raw image attachments in chat messages. Whenever the user mentions an image path or screenshot, run python tools/see_image.py <path> first to read its contents.
+

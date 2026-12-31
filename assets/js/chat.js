@@ -7,7 +7,7 @@
  let launchHandoff=null,launchHandoffReady=false;try{launchHandoff=JSON.parse(sessionStorage.getItem('openlens_handoff')||'null');sessionStorage.removeItem('openlens_handoff');}catch{try{sessionStorage.removeItem('openlens_handoff');}catch{}}
  const id = () => crypto.randomUUID?.() || Date.now().toString(36)+Math.random().toString(36).slice(2);
  let settings=read('settings', {provider:'openlens',endpoint:'',apiKey:'',model:''}), chats=read('chats',[]), activeId=read('active',null), busy=false, controller=null, discovery=[], healthTimer, pendingTicket=null, stopRequested=false, cancelResult=null;
- let activeRequest=null, researchView=null;
+ let activeRequest=null, researchView=null, selectedFiles=[];
  let discoveryReady=false, checkingHealth=false;
  let modelHealth=null, modelConnection=null, presenceState=null, editing=null, stickToBottom=true;
  let setupMode=false, setupPreviousModel=null;
@@ -24,7 +24,7 @@
  let nvidiaViews=new Map(), lastModelRelease='';
  const scrollBox=$('#messages-scroll'), jump=$('#jump-bottom'), introEvent='openlens:chat-state', presence=window.OpenLensPresence;
  const workspace=$('#workspace'), sidebar=$('#chat-sidebar'), sidebarToggle=$('#sidebar-toggle'), sidebarDismiss=$('#sidebar-dismiss'), sidebarScrim=$('#sidebar-scrim');
- const setupButton=document.createElement('button');setupButton.type='button';setupButton.className='setup-agent';setupButton.id='setup-agent';setupButton.setAttribute('aria-pressed','false');setupButton.textContent='Set up this chat with AI';$('#new-chat').after(setupButton);
+ const setupButton=document.createElement('button');setupButton.type='button';setupButton.className='setup-agent';setupButton.id='setup-agent';setupButton.setAttribute('aria-pressed','false');setupButton.textContent='Set up this chat with AI';$('#new-chat').after(setupButton);const setupCapabilities=document.createElement('div');setupCapabilities.className='setup-capabilities';setupCapabilities.hidden=true;setupCapabilities.innerHTML='<strong>AI setup can change</strong><ul><li>Web search</li><li>Read full pages</li><li>Research mode</li><li>Model choice</li></ul><small>Tell OpenLens what you want in your next message.</small>';setupButton.after(setupCapabilities);
  const mobileLayout=matchMedia('(max-width:767px)');
  let mobileSidebar=false, desktopSidebarCollapsed=read('sidebar-collapsed',false)===true;
  const DEFAULT_CONVERSATION_MESSAGES=20;
@@ -40,13 +40,14 @@
  autoToggle.addEventListener('change',()=>write('auto-route',autoToggle.checked));
  if(!Array.isArray(chats))chats=[];if(settings.endpointOverride===undefined){settings.endpointOverride=settings.provider==='openai'||Boolean(settings.endpoint&&!/\.trycloudflare\.com(?:[/:]|$)/i.test(settings.endpoint));}
  let clientId=read('client',null); if(!clientId){clientId=id();write('client',clientId);}
+ function renderChatFiles(){const host=$('#chat-attachments');if(!host)return;host.replaceChildren();selectedFiles.forEach((file,index)=>{const chip=document.createElement('span');chip.className='chat-file-chip';chip.textContent=file.name;const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label','Remove '+file.name);remove.textContent='×';remove.onclick=()=>{selectedFiles.splice(index,1);renderChatFiles();};chip.append(remove);host.append(chip);});host.hidden=!selectedFiles.length;}
  function toast(text){$('#toast').textContent=text;$('#toast').hidden=false;setTimeout(()=>$('#toast').hidden=true,4000);}
  function setSetupMode(enabled,{restoreModel=true}={}){
   setupMode=enabled;setupButton.setAttribute('aria-pressed',String(enabled));
   setupButton.textContent=enabled?'Cancel AI setup':'Set up this chat with AI';
   setupButton.title=enabled?'Use the 1.7B Fast CPU assistant to apply only the chat settings you ask for.':'Ask the 1.7B Fast CPU assistant to configure this chat.';
   $('#prompt').placeholder=enabled?'Tell OpenLens what to turn on, turn off, or use…':'Message OpenLens';
-  if(!enabled&&setupPreviousModel){if(restoreModel)selectModel(setupPreviousModel);setupPreviousModel=null;}
+  setupCapabilities.hidden=!enabled;if(!enabled&&setupPreviousModel){if(restoreModel)selectModel(setupPreviousModel);setupPreviousModel=null;}
  }
  setupButton.addEventListener('click',()=>{
   if(busy)return toast('Stop the current reply before changing chat setup.');
@@ -414,9 +415,11 @@
   else status('Waiting for a job ticket so the server can cancel it…');
  }
  async function send(text,revision=editing?.chat===activeId?editing.index:null){
-  if(busy||!text.trim())return;
+  if(!busy&&window.OpenLensSkills?.handlePrompt?.(text))return;
+  if(!busy&&window.OpenLensAgents?.handlePrompt?.(text))return;
+  if(busy||(!text.trim()&&!selectedFiles.length))return;
   if(modelUnavailable())return toast(nvidiaViews.get(modelChoice)?.note||'The shared model is not ready yet.');
-  const question=text.trim(), configuring=setupMode;
+  const fileContext=selectedFiles.length?'\n\nAttached file contents:\n'+selectedFiles.map(file=>'--- '+file.name+' ---\n'+file.text).join('\n\n'):'';const question=(text.trim()||(selectedFiles.length?'Please review the attached files.':'' )).trim()+fileContext, configuring=setupMode; if(Array.from(question).length>4000||new TextEncoder().encode(question).length>12000)return toast('The prompt and attached text are too large. Attach fewer or smaller files.');
   if(configuring&&settings.provider!=='openlens'){setSetupMode(false);return toast('AI setup is available with the shared OpenLens connection. No settings were changed.');}
   if(atConversationLimit(revision))return toast('Conversation limit reached. Start a new conversation.');
   if(Array.from(question).length>4000||new TextEncoder().encode(question).length>12000)return toast('Please shorten your message to 4,000 characters and 12,000 UTF-8 bytes or fewer.');
@@ -444,7 +447,7 @@
    const content=Array.from(message.content).slice(-4000).join(''),bytes=new TextEncoder().encode(content).length;
    if(historyBytes+bytes>12000)break;history.unshift({role:message.role,content});historyBytes+=bytes;
   }
-  const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);
+  const answer={role:'assistant',content:'',sources:[]};chat.messages.push(answer);selectedFiles=[];renderChatFiles();$('#search-status').hidden=true;
   $('#prompt').value='';$('#prompt').style.height='auto';setBusy(true);save();render(true);
   const liveText=$('#messages .assistant:last-child .message-content');
   const liveRoute=$('#messages .assistant:last-child .assistant-route');
@@ -460,6 +463,7 @@
    if(event.type==='workspace'&&event.kind?.startsWith('vm_'))window.OpenLensVM?.event(event);
    if(event.type==='queue'&&event.position>0)queue(event.position,event.eta_sec,event.heavy_load);
    if(event.type==='status'){
+    if(/searching|search|looking up/i.test(event.message||'')){const pill=$('#search-status');pill.hidden=false;pill.textContent='Searching the web…';}
     if(event.phase==='model_route'){
      if(typeof event.model==='string'){
       answer.route={name:event.model.slice(0,160),auto:event.auto_routed===true,fallback:event.fallback===true};
@@ -481,7 +485,7 @@
    if(event.type==='workspace'&&event.kind==='python')recordActivity(answer,event.title,event.excerpt||event.text||event.title);
    if(event.type==='metrics'){answer.metrics=event;showMetrics($('#messages .assistant:last-child .telemetry-pill'),event);}
     if(event.type==='thinking'&&!configuring)addThinking(answer,event);
-   if(event.type==='sources')answer.sources=event.sources||[];
+   if(event.type==='sources'){answer.sources=event.sources||[];if(answer.sources.length){const pill=$('#search-status');pill.hidden=false;pill.textContent='Sources · '+answer.sources.length;}}
    if(event.type==='image'&&typeof event.artifact_id==='string'&&/^[a-z0-9_-]{32}$/i.test(event.artifact_id))artifactId=event.artifact_id;
     if(event.type==='token'){
      if(configuring){answer.content+=event.content||'';return;}
@@ -490,7 +494,7 @@
     if(frame===null)frame=requestAnimationFrame(paintAnswer);
    }
    if(event.type==='error')throw new Error(event.message||event.detail||'The server could not complete this response.');
-   if(event.type==='done'){gotDone=true;$('#queue-banner').hidden=true;}
+   if(event.type==='done'){gotDone=true;$('#queue-banner').hidden=true;if(!answer.sources?.length)$('#search-status').hidden=true;}
   };
   try{
    if(vmMode){
@@ -533,7 +537,7 @@
     }
    }
    if(stopRequested)throw new DOMException('Stopped','AbortError');
-   if(!gotDone)throw new Error('Connection ended before the response completed.');
+   if(!gotDone)throw new Error('Connection ended before the response completed.');document.dispatchEvent(new CustomEvent('openlens:response-complete',{detail:{text:answer.content}}));
    if(artifactId){
     status('Loading image…');
     const response=await request(connection.base+'/artifacts/'+artifactId,{headers:connection.headers,cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
@@ -685,14 +689,14 @@
  function visibleModelOptions(){return modelOptions.filter(option=>!option.disabled&&!option.hidden);}
  function closeModelMenu(restoreFocus=false){
   if(modelMenu.hidden)return;
-  modelMenu.hidden=true;modelTrigger.setAttribute('aria-expanded','false');
+  window.OpenLensMotion?.visible(modelMenu,false,{offset:5,scale:.985});modelTrigger.setAttribute('aria-expanded','false');
   if(restoreFocus)modelTrigger.focus();
  }
  function openModelMenu(edge){
   if(modelTrigger.disabled)return;
   modelSearch.value='';filterModels();
   const options=visibleModelOptions();
-  modelMenu.hidden=false;modelTrigger.setAttribute('aria-expanded','true');
+  window.OpenLensMotion?.visible(modelMenu,true,{offset:5,scale:.985});modelTrigger.setAttribute('aria-expanded','true');
   const target=edge==='last'?options.at(-1):edge==='first'?options[0]:modelSearch;
   (target||modelSearch).focus();
  }
@@ -739,7 +743,7 @@
   followDefault=false;modelChoice=model;write('model-choice',model);renderModelControls();updateComposer();
   return true;
  }
- modelTrigger.addEventListener('click',()=>modelMenu.hidden?openModelMenu():closeModelMenu(true));
+ modelTrigger.addEventListener('click',()=>window.OpenLensMotion?.isOpen(modelMenu)?closeModelMenu(true):openModelMenu());
  modelPicker.addEventListener('focusout',event=>{if(!modelPicker.contains(event.relatedTarget))closeModelMenu();});
  document.addEventListener('pointerdown',event=>{if(!modelPicker.contains(event.target))closeModelMenu();});
  modelPicker.addEventListener('keydown',event=>{
@@ -865,6 +869,7 @@
   else if(busy){event.preventDefault();stopResponse();}
  });
  $('#save-chat').addEventListener('click',()=>{const chat=current();if(!chat?.messages.length)return toast('Start a conversation first.');const blob=new Blob([JSON.stringify({application:'OpenLens',exportedAt:new Date().toISOString(),conversation:chat},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='openlens-chat-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);});
+ $('#composer-add').addEventListener('click',()=>$('#chat-file-input').click());$('#chat-attachments').hidden=true;$('#chat-file-input').addEventListener('change',async e=>{const files=[...e.target.files||[]];if(!files.length)return;for(const file of files){if(selectedFiles.length>=5){toast('Attach up to five files per message.');break;}if(file.size>1024*1024){toast(file.name+' is larger than 1 MB.');continue;}try{const text=await file.text(),remaining=Math.max(0,3200-selectedFiles.reduce((n,item)=>n+item.text.length,0));if(!remaining){toast('Attached text is full. Remove a file to add another.');break;}selectedFiles.push({name:file.name,text:text.slice(0,remaining)});if(text.length>remaining)toast(file.name+' was shortened to fit this message.');}catch{toast(file.name+' could not be read.');}}renderChatFiles();e.target.value='';});
  $('#composer').addEventListener('submit',e=>{e.preventDefault();if(busy){if(e.submitter===$('#send-button'))stopResponse();return;}send($('#prompt').value);});$('#prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy)send($('#prompt').value);}});$('#prompt').addEventListener('input',()=>{updateComposer();});$('#daily-prompts').addEventListener('click',event=>{const button=event.target.closest('[data-prompt]');if(!button||busy)return;$('#prompt').value=button.dataset.prompt;$('#web-toggle').checked=true;updateToggles();updateComposer();$('#prompt').focus();});$('#new-chat').addEventListener('click',newChat);
  sidebarToggle.addEventListener('click',()=>{
   if(mobileLayout.matches){mobileSidebar=!mobileSidebar;syncSidebar();(mobileSidebar?sidebarDismiss:sidebarToggle).focus({preventScroll:true});}
@@ -893,5 +898,5 @@
   launchHandoff=null;send(handoff.prompt);
  }
  if(new URLSearchParams(location.search).get('qa')==='1'){window.OpenLensQA={seed(messages){chats=[{id:'qa',title:'How does browser grounding work?',messages,createdAt:new Date().toISOString()}];activeId='qa';save();render(true);},queue(position,eta){queue(position,eta,true);},status,settings:openSettings};}
- syncSidebar();updateToggles();init();
+ window.OpenLensChat={sendMessage(text){const p=$('#prompt');p.value=text;send(text);}};syncSidebar();updateToggles();init();
 })();

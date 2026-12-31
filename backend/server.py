@@ -33,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
-from . import images, inference, research, telemetry
+from . import images, inference, mcp, research, telemetry
 from .gpu import GPU, WAKE_LEDGER_FILE, WAKE_OPERATOR_ONLY_FILE, KaggleConfig
 from .gpu_wake import STORAGE_ERRORS
 from .gpu_catalog import GPU_MODELS, MODEL_IDS
@@ -1793,6 +1793,27 @@ async def health():
             "gpu": presence.snapshot()["gpu"], "python_tool": python_sandbox.available,
             "agent_mode": True,
             "event_polling": True, "websocket": True, "max_conversation_messages": MAX_CONVERSATION_MESSAGES}
+
+
+@app.get("/mcp", dependencies=[Depends(authorize)])
+async def mcp_discovery():
+    """Describe the authenticated, read-only OpenLens MCP endpoint."""
+    return mcp.discovery()
+
+
+@app.post("/mcp", dependencies=[Depends(authorize)])
+async def mcp_rpc(request: Request):
+    """Handle one authenticated MCP JSON-RPC request."""
+    try:
+        message = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON."}}, status_code=400)
+    if not isinstance(message, dict):
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "A single JSON-RPC request object is required."}}, status_code=400)
+    result, status = mcp.handle(message, root=research.workspace_root(bool(API_SECRET)))
+    if status == 204:
+        return Response(status_code=204)
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/live/stats")

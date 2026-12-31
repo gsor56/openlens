@@ -1,0 +1,381 @@
+/* Story route: the existing OpenLens landing language with a scroll-video layer. */
+.story-landing {
+  --story-line: color-mix(in srgb, var(--text) 16%, transparent);
+  --story-soft: color-mix(in srgb, var(--surface) 78%, transparent);
+}
+
+.story-hero-art {
+  position: absolute;
+  inset: 12px 18px 16px;
+  z-index: 0;
+  overflow: hidden;
+  border: 1px solid var(--story-line);
+  border-radius: 24px;
+  background: var(--surface);
+  box-shadow: 0 26px 90px color-mix(in srgb, #000 22%, transparent), inset 0 1px color-mix(in srgb, #fff 12%, transparent);
+  pointer-events: none;
+}
+
+.story-hero-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 4%, transparent), color-mix(in srgb, var(--bg) 76%, transparent));
+}
+
+.story-hero-art > .story-hero-poster,
+.story-hero-art > .story-hero-ocean,
+.story-hero-art > .story-hero-chat {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.story-hero-art > .story-hero-poster {
+  opacity: .30;
+  filter: saturate(.66) contrast(.94) brightness(.62);
+}
+
+.story-hero-art > .story-hero-ocean {
+  opacity: .30;
+  mix-blend-mode: screen;
+  filter: saturate(.68) contrast(.92) brightness(.72);
+}
+
+.story-hero-art > .story-hero-chat {
+  opacity: .34;
+  mix-blend-mode: screen;
+  filter: saturate(.70) contrast(.92) brightness(.78);
+}
+
+.story-hero-keyframes {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+
+.story-hero-keyframe {
+  position: absolute;
+  width: clamp(150px, 17vw, 260px);
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  box-shadow: 0 18px 54px color-mix(in srgb, #000 36%, transparent), inset 0 1px color-mix(in srgb, #fff 14%, transparent);
+  opacity: .78;
+  transform-style: preserve-3d;
+  filter: saturate(.72) contrast(.96);
+}
+
+.hero .story-hero-keyframe img {
+  position: static;
+  inset: auto;
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
+.story-hero-keyframe::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 42%, color-mix(in srgb, var(--bg) 72%, transparent));
+}
+
+.story-hero-keyframe figcaption {
+  position: absolute;
+  right: 9px;
+  bottom: 7px;
+  z-index: 1;
+  color: color-mix(in srgb, var(--text) 68%, transparent);
+  font-size: 8px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.story-hero-keyframe-start {
+  right: 7%;
+  top: 13%;
+  transform: rotate(5deg) translateZ(28px);
+}
+
+.story-hero-keyframe-end {
+  right: 15%;
+  top: 31%;
+  transform: rotate(-4deg) translateZ(56px);
+}
+
+.story-hero-label {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 2;
+  color: color-mix(in srgb, var(--text) 58%, transparent);
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.story-scroll-rail {
+  position: relative;
+  height: 340vh;
+  border-block: 1px solid var(--story-line);
+  background: var(--bg);
+}
+
+.story-scroll-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  min-height: 620px;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--bg);
+}
+
+.story-scroll-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+  perspective: 1400px;
+}
+
+#story-scroll-canvas,
+.story-scroll-poster {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+#story-scroll-canvas {
+  opacity: 0;
+  transition: opacity 420ms ease;
+}
+
+#story-scroll-canvas.is-ready { opacity: 1; }
+
+.story-scroll-poster {
+  opacity: .20;
+  filter: saturate(.52) contrast(.94) brightness(.58);
+  transition: opacity 420ms ease;
+}
+
+.story-scroll-stage.has-sequence .story-scroll-poster { opacity: .08; }
+
+/* Keep the frame sequence as atmosphere; the four live clips carry the story. */
+.story-scroll-stage.has-sequence #story-scroll-canvas {
+  opacity: .14;
+  filter: saturate(.58) contrast(.92) brightness(.48);
+}
+
+.story-scroll-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--bg) 90%, transparent) 0%, color-mix(in srgb, var(--bg) 32%, transparent) 45%, color-mix(in srgb, var(--bg) 52%, transparent) 100%),
+    linear-gradient(0deg, color-mix(in srgb, var(--bg) 80%, transparent), transparent 38%, color-mix(in srgb, var(--bg) 28%, transparent));
+}
+
+.story-media-orbit {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+
+.story-media-card {
+  position: absolute;
+  width: clamp(210px, 25vw, 360px);
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  box-shadow: 0 26px 80px color-mix(in srgb, #000 42%, transparent), inset 0 1px color-mix(in srgb, #fff 11%, transparent);
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+  transition: opacity 520ms cubic-bezier(.22,.61,.36,1), border-color 420ms ease, box-shadow 520ms ease, filter 520ms ease;
+  filter: saturate(.78) contrast(.95) brightness(.76);
+}
+
+.story-media-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 35%, color-mix(in srgb, var(--bg) 78%, transparent));
+}
+
+.story-media-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  height: 2px;
+  transform: scaleX(var(--chapter-progress, 0));
+  transform-origin: left center;
+  background: var(--accent);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 80%, transparent);
+  opacity: .72;
+  transition: transform 180ms linear, opacity 300ms ease;
+}
+
+.story-media-card.is-active {
+  z-index: 4;
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--text));
+  box-shadow: 0 30px 96px color-mix(in srgb, #000 48%, transparent), 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent), inset 0 1px color-mix(in srgb, #fff 18%, transparent);
+  filter: saturate(1) contrast(1) brightness(.98);
+}
+
+.story-media-card.is-past { filter: saturate(.62) contrast(.94) brightness(.62); }
+.story-media-card.is-upcoming { filter: saturate(.68) contrast(.94) brightness(.70); }
+
+.story-media-card video,
+.story-media-card img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  object-position: center;
+  background: #0a0d0c;
+}
+
+.story-media-card figcaption {
+  position: absolute;
+  left: 13px;
+  right: auto;
+  bottom: 11px;
+  z-index: 1;
+  color: color-mix(in srgb, var(--text) 84%, transparent);
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.story-media-chat { top: 15%; right: 9%; }
+.story-media-research { top: 26%; right: 22%; }
+.story-media-live { top: 54%; right: 10%; }
+.story-media-vm { top: 62%; right: 29%; }
+
+.story-scroll-status {
+  position: absolute;
+  right: clamp(18px, 4vw, 58px);
+  bottom: 22px;
+  z-index: 3;
+  margin: 0;
+  color: color-mix(in srgb, var(--text) 58%, transparent);
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.story-scroll-copy {
+  position: absolute;
+  z-index: 3;
+  left: clamp(20px, 8vw, 120px);
+  top: 50%;
+  width: min(420px, calc(100vw - 40px));
+  transform: translateY(-50%);
+  color: var(--text);
+}
+
+.story-scroll-eyebrow {
+  margin: 0 0 18px;
+  color: var(--accent);
+  font-size: 10px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+
+.story-scroll-copy h2 {
+  max-width: 10ch;
+  margin: 0;
+  font-size: clamp(38px, 5.3vw, 74px);
+  font-weight: 500;
+  letter-spacing: -2.6px;
+  line-height: 1.02;
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+
+.story-scroll-copy > p[data-scroll-body] {
+  max-width: 34ch;
+  margin: 20px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.75;
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+
+.story-scroll-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 28px;
+}
+
+.story-scroll-steps span {
+  padding: 7px 10px;
+  border: 1px solid var(--story-line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  transition: color 220ms ease, border-color 220ms ease, background 220ms ease, transform 220ms ease;
+}
+
+.story-scroll-steps span.is-active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--story-line));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  transform: translateY(-2px);
+}
+
+.story-scroll-rail + .showcase { position: relative; z-index: 1; }
+
+@media (max-width: 767px) {
+  .story-hero-art { inset: 8px 9px 12px; border-radius: 18px; }
+  .story-hero-art > .story-hero-poster { object-position: 52% top; opacity: .23; }
+  .story-hero-art > .story-hero-ocean,
+  .story-hero-art > .story-hero-chat { opacity: .24; }
+  .story-hero-keyframe { width: min(43vw, 170px); opacity: .58; }
+  .story-hero-keyframe-start { right: 3%; top: 14%; }
+  .story-hero-keyframe-end { right: 13%; top: 31%; }
+  .story-scroll-rail { height: 300vh; }
+  .story-scroll-sticky { min-height: 560px; }
+  .story-scroll-sheen { background: linear-gradient(0deg, color-mix(in srgb, var(--bg) 92%, transparent) 0%, color-mix(in srgb, var(--bg) 40%, transparent) 62%, color-mix(in srgb, var(--bg) 28%, transparent)); }
+  .story-scroll-copy { left: 20px; right: 20px; top: auto; bottom: 52px; width: auto; transform: none; }
+  .story-scroll-copy h2 { max-width: 11ch; font-size: clamp(38px, 12vw, 58px); letter-spacing: -1.9px; }
+  .story-scroll-copy > p[data-scroll-body] { font-size: 14px; }
+  .story-scroll-status { right: 20px; bottom: 18px; font-size: 9px; }
+  .story-media-card { width: min(60vw, 240px); border-radius: 12px; }
+  .story-media-chat { top: 12%; right: 7%; }
+  .story-media-research { top: 25%; right: 10%; }
+  .story-media-live { top: 47%; right: 8%; }
+  .story-media-vm { top: 57%; right: 14%; }
+  .story-media-card figcaption { left: 9px; bottom: 8px; font-size: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #story-scroll-canvas,
+  .story-scroll-poster,
+  .story-scroll-copy h2,
+  .story-scroll-copy > p[data-scroll-body] { transition: none; }
+}
